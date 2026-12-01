@@ -418,6 +418,14 @@ async function appScrollY(page) {
   });
 }
 
+// 当前横向 pager 页号（0/1/2），用于断言拖动图表不会切页。
+async function pagerIndex(page) {
+  return page.evaluate(() => {
+    const el = document.getElementById('app');
+    return Math.round(el.scrollLeft / (el.clientWidth || 1));
+  });
+}
+
 // 截图前回到顶部，避免 Playwright 的 fullPage 把 fixed 底栏画在滚动后的位置
 async function shot(page, name) {
   await appScrollTo(page, 0);
@@ -806,6 +814,54 @@ try {
     (await page.locator('#page_overview .chart svg[aria-hidden="true"]').count()) === 1,
     '概览：图表按装饰性处理'
   );
+  // 概览估算图与历史趋势图共用 ChartSurface：选中后横向拖动切换读数，不触发切页。
+  const ovChart = page.locator('#page_overview .chart');
+  await ovChart.scrollIntoViewIfNeeded();
+  await ovChart.locator('circle.pt[data-i="1"]').dispatchEvent('click');
+  await page.waitForFunction(
+    () => {
+      const el = document.querySelector('#page_overview .panel .det');
+      return el && /mAh/.test(el.textContent);
+    },
+    null,
+    { timeout: 3000 }
+  );
+  const ovTouch = await ovChart.evaluate((el) => getComputedStyle(el).touchAction);
+  check(ovTouch === 'pan-y', '概览：选中后图表接管横向手势', ovTouch);
+  const ovDrag = await page.evaluate(() => {
+    const chart = document.querySelector('#page_overview .chart');
+    const ring = chart.querySelector('circle.pt-sel');
+    const box = chart.querySelector('svg').viewBox.baseVal;
+    const cx = ring ? Number(ring.getAttribute('cx')) : box.width / 2;
+    return cx < box.width / 2 ? { from: 0.2, to: 0.9 } : { from: 0.8, to: 0.1 };
+  });
+  const ovDetBefore = await page.locator('#page_overview .panel .det').innerText();
+  const ovPageBefore = await pagerIndex(page);
+  const ovBox = await ovChart.boundingBox();
+  const ovY = ovBox.y + ovBox.height / 2;
+  await page.mouse.move(ovBox.x + ovBox.width * ovDrag.from, ovY);
+  await page.mouse.down();
+  await page.mouse.move(ovBox.x + ovBox.width * ovDrag.to, ovY, { steps: 10 });
+  await page.mouse.up();
+  await page.waitForFunction(
+    (before) => {
+      const el = document.querySelector('#page_overview .panel .det');
+      return el && el.textContent !== before;
+    },
+    ovDetBefore,
+    { timeout: 3000 }
+  );
+  check(
+    (await page.locator('#page_overview .panel .det').innerText()) !== ovDetBefore,
+    '概览：拖动估算图切换读数'
+  );
+  check((await pagerIndex(page)) === ovPageBefore, '概览：拖动图表不切页', String(ovPageBefore));
+  await sleep(320);
+  await ovChart.click({ position: { x: 4, y: 4 } });
+  check(
+    (await page.locator('#page_overview .panel .det .hint').count()) === 1,
+    '概览：点空白清除图表选中'
+  );
   check(
     (await page.locator('#page_overview .cell[role="button"]').count()) === 1,
     '概览：可信度格可交互语义'
@@ -885,6 +941,11 @@ try {
     socBar.charge && socBar.discharge ? socBar.charge.color + ' / ' + socBar.discharge.color : ''
   );
   check((await page.locator('#page_history .hist-chips--single').count()) === 1, '历史：筛选单行');
+  const chipsOverscroll = await page
+    .locator('#page_history .hist-chips')
+    .first()
+    .evaluate((el) => getComputedStyle(el).overscrollBehaviorX);
+  check(chipsOverscroll === 'contain', '历史：筛选横向滚动不传给 pager', chipsOverscroll);
   check(
     (await page.locator('#page_history .hist-chips').getAttribute('aria-label')) ===
       'Time range and record type',
@@ -1117,6 +1178,45 @@ try {
   });
   check(ringInside, '趋势：顶部点高亮圈不被裁切');
   await shot(page, 'trends-top-tap.png');
+
+  // 选中后横向拖动应像 seekbar 一样切换读数，而不是切页；touch-action 必须由
+  // 图表接管为 pan-y（纵向滚动仍可用）。
+  const capDrag = await capHero.evaluate((el) => {
+    const ring = el.querySelector('circle.pt-sel');
+    const box = el.querySelector('svg').viewBox.baseVal;
+    const cx = ring ? Number(ring.getAttribute('cx')) : box.width / 2;
+    // 终点放到选中点相反的一端，确保最近下标一定变化。
+    return cx < box.width / 2 ? { from: 0.2, to: 0.9 } : { from: 0.8, to: 0.1 };
+  });
+  const capTouch = await capHero
+    .locator('.chart')
+    .evaluate((el) => getComputedStyle(el).touchAction);
+  check(capTouch === 'pan-y', '趋势：选中后图表接管横向手势', capTouch);
+  const capDetBefore = await capHero.locator('.trend-det').innerText();
+  const capPageBefore = await pagerIndex(page);
+  await capHero.locator('.chart').scrollIntoViewIfNeeded();
+  const capBox = await capHero.locator('.chart').boundingBox();
+  const capY = capBox.y + capBox.height / 2;
+  await page.mouse.move(capBox.x + capBox.width * capDrag.from, capY);
+  await page.mouse.down();
+  await page.mouse.move(capBox.x + capBox.width * capDrag.to, capY, { steps: 10 });
+  await page.mouse.up();
+  await page.waitForFunction(
+    (before) => {
+      const el = document.querySelector('#page_history .trend-hero .trend-det');
+      return el && el.textContent !== before;
+    },
+    capDetBefore,
+    { timeout: 3000 }
+  );
+  const capDetAfter = await capHero.locator('.trend-det').innerText();
+  check(
+    capDetAfter !== capDetBefore && /mAh/.test(capDetAfter),
+    '趋势：拖动容量图切换读数',
+    capDetBefore + ' -> ' + capDetAfter
+  );
+  check((await pagerIndex(page)) === capPageBefore, '趋势：拖动图表不切页', String(capPageBefore));
+  await sleep(320); // 等拖动后的 click 抑制窗口结束，再点空白清除选中
   await capHero.locator('.chart').click({ position: { x: 4, y: 4 } });
 
   // 长期容量档案：独立于范围筛选的主卡（150 天前仍有点），标题、永久保留说明与
@@ -1194,6 +1294,59 @@ try {
   );
   check(sesReset === 0, '趋势：再点同一会话柱取消选中', String(sesReset));
   await shotNoScroll(page, 'trends-session-clear.png');
+
+  // 拖动会话柱：经过当前柱时不能被 toggle 掉，松手后仍保持选中。
+  await sesHero.locator('rect.pt[data-i="1"]').dispatchEvent('click');
+  await page.waitForFunction(
+    () => {
+      const el = document
+        .querySelectorAll('#page_history .trend-hero')[2]
+        .querySelector('.trend-det');
+      return el && /SOC/.test(el.textContent);
+    },
+    null,
+    { timeout: 3000 }
+  );
+  const sesDetBefore = await sesHero.locator('.trend-det').innerText();
+  await sesHero.locator('.chart').scrollIntoViewIfNeeded();
+  const sesBox = await sesHero.locator('.chart').boundingBox();
+  const sesY = sesBox.y + sesBox.height / 2;
+  await page.mouse.move(sesBox.x + sesBox.width * 0.2, sesY);
+  await page.mouse.down();
+  await page.mouse.move(sesBox.x + sesBox.width * 0.8, sesY, { steps: 10 });
+  await page.mouse.up();
+  await page.waitForFunction(
+    (before) => {
+      const el = document
+        .querySelectorAll('#page_history .trend-hero')[2]
+        .querySelector('.trend-det');
+      return el && el.textContent !== before;
+    },
+    sesDetBefore,
+    { timeout: 3000 }
+  );
+  const sesDetAfter = await sesHero.locator('.trend-det').innerText();
+  check(
+    sesDetAfter !== sesDetBefore && /SOC/.test(sesDetAfter),
+    '趋势：拖动会话柱切换读数并保持选中',
+    sesDetBefore + ' -> ' + sesDetAfter
+  );
+  await sleep(300); // 等拖动后的 click 抑制窗口结束，再点选中柱取消
+  const selBar = await sesHero.evaluate((el) => {
+    const bars = [...el.querySelectorAll('rect.bar')];
+    return bars.findIndex((b) => /--accent/.test(b.getAttribute('style') || ''));
+  });
+  await sesHero.locator('rect.pt[data-i="' + selBar + '"]').dispatchEvent('click');
+  await page.waitForFunction(
+    () => {
+      const el = document
+        .querySelectorAll('#page_history .trend-hero')[2]
+        .querySelector('.trend-det');
+      return el && !/SOC/.test(el.textContent);
+    },
+    null,
+    { timeout: 3000 }
+  );
   await appScrollTo(page, 0);
   await sleep(150);
 
@@ -1215,6 +1368,35 @@ try {
     '趋势：展开大图点按读数'
   );
   check((await openTile.locator('circle.pt-sel').count()) === 1, '趋势：展开大图选中高亮');
+  // 展开大图同样可拖动：读数跟着最近点走，且不会把卡片收起。
+  const tileTouch = await openTile
+    .locator('.trend-big')
+    .evaluate((el) => getComputedStyle(el).touchAction);
+  check(tileTouch === 'pan-y', '趋势：展开大图接管横向手势', tileTouch);
+  const tileDetBefore = await openTile.locator('.trend-det').innerText();
+  await openTile.locator('.trend-big').scrollIntoViewIfNeeded();
+  const tileBox = await openTile.locator('.trend-big').boundingBox();
+  const tileY = tileBox.y + tileBox.height / 2;
+  await page.mouse.move(tileBox.x + tileBox.width * 0.2, tileY);
+  await page.mouse.down();
+  await page.mouse.move(tileBox.x + tileBox.width * 0.8, tileY, { steps: 10 });
+  await page.mouse.up();
+  await page.waitForFunction(
+    (before) => {
+      const el = document.querySelector('#page_history .trend-tile.is-open .trend-det');
+      return el && el.textContent !== before;
+    },
+    tileDetBefore,
+    { timeout: 3000 }
+  );
+  check(
+    (await openTile.locator('.trend-det').innerText()) !== tileDetBefore,
+    '趋势：拖动展开大图切换读数'
+  );
+  check(
+    (await page.locator('#page_history .trend-tile.is-open').count()) === 1,
+    '趋势：拖动不收起大图'
+  );
   await shot(page, 'trends.png');
 
   await page.click('#nav_settings');

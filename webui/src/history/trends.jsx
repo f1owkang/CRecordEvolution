@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'preact/hooks';
-import { tapIndex, selectedText } from '../chartTap.js';
+import { selectedText } from '../chartTap.js';
+import { ChartSurface } from '../ui/ChartSurface.jsx';
 import { useTr } from '../ui/index.js';
 import { buildTrendModel } from './trendsModel.js';
 
@@ -17,10 +18,6 @@ function TrendTile(props) {
       e.preventDefault();
       if (clickable) props.onToggle();
     }
-  }
-  function onBigClick(e) {
-    e.stopPropagation();
-    props.onSelect(tapIndex(e, props.bigCount));
   }
   return (
     <div
@@ -42,10 +39,14 @@ function TrendTile(props) {
       )}
       {clickable && props.open && props.big ? (
         <div>
-          <div
-            class="trend-big"
-            onClick={onBigClick}
-            dangerouslySetInnerHTML={{ __html: props.big }}
+          <ChartSurface
+            className="trend-big"
+            html={props.big}
+            count={props.bigCount}
+            scrubbable={props.det != null}
+            onSelect={props.onSelect}
+            onScrub={props.onSelect}
+            stopPropagation
           />
           <TrendDet text={props.det} hint={props.hint} />
         </div>
@@ -57,9 +58,6 @@ function TrendTile(props) {
 
 // 大图卡片：容量与充电会话共用；extra 是容量卡独有的估算变化行。
 function TrendHero(props) {
-  function onClick(e) {
-    props.onSelect(tapIndex(e, props.points.length));
-  }
   return (
     <section class="trend-hero">
       <div class="trend-head">
@@ -67,7 +65,14 @@ function TrendHero(props) {
         <span class="trend-value">{props.value}</span>
       </div>
       {props.svg ? (
-        <div class="chart" onClick={onClick} dangerouslySetInnerHTML={{ __html: props.svg }} />
+        <ChartSurface
+          className="chart"
+          html={props.svg}
+          count={props.points.length}
+          scrubbable={props.det != null}
+          onSelect={props.onSelect}
+          onScrub={props.onScrub || props.onSelect}
+        />
       ) : (
         <div class="trend-empty">{props.empty}</div>
       )}
@@ -133,13 +138,16 @@ function TrendsView({ trends, openTile, onToggleTile }) {
 
   const hint = t('tap_hint');
   function selectCap(index) {
-    setSel((old) => ({ ...old, cap: index }));
+    setSel((old) => (old.cap === index ? old : { ...old, cap: index }));
   }
   function selectArchive(index) {
-    setSel((old) => ({ ...old, archive: index }));
+    setSel((old) => (old.archive === index ? old : { ...old, archive: index }));
   }
-  // 会话柱没有可点空白（命中槽铺满整张图），再点同一柱即取消选中；
-  // 选中状态下其他柱已淡化，重复点按不会让人误以为没响应。
+  // 拖动用 setSes（只切到最近柱），点按用 selectSes（再点同一柱取消）；
+  // 两种入口共用同一选中状态，但拖动经过当前柱时不能把它 toggle 掉。
+  function setSes(index) {
+    setSel((old) => (old.ses === index ? old : { ...old, ses: index }));
+  }
   function selectSes(index) {
     setSel((old) => ({ ...old, ses: old.ses === index ? null : index }));
   }
@@ -167,6 +175,7 @@ function TrendsView({ trends, openTile, onToggleTile }) {
     det: selectedText(model.capRows, model.capFormat, sel.cap),
     hint,
     onSelect: selectCap,
+    onScrub: selectCap,
   };
   const archiveHero = {
     title: t('hist_trend_archive'),
@@ -178,6 +187,7 @@ function TrendsView({ trends, openTile, onToggleTile }) {
     det: selectedText(model.archiveRows, model.archiveFormat, sel.archive),
     hint,
     onSelect: selectArchive,
+    onScrub: selectArchive,
   };
   const sessionsHero = {
     title: t('hist_trend_sessions'),
@@ -190,6 +200,7 @@ function TrendsView({ trends, openTile, onToggleTile }) {
     det: selectedText(model.sesRows, model.sesFormat, sel.ses),
     hint,
     onSelect: selectSes,
+    onScrub: setSes,
   };
   const tiles = model.tiles.map(function (tile) {
     const open = openTile === tile.key;

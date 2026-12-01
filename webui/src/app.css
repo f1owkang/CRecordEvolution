@@ -680,6 +680,8 @@ html[data-bar='classic'] .page {
   display: flex;
   gap: 6px;
   overflow-x: auto;
+  /* 滚到端头不要继续传给外层 pager：否则在筛选条上继续横拖会误切页。 */
+  overscroll-behavior-x: contain;
   padding: 0 1px 2px;
   scrollbar-width: none;
 }
@@ -1054,6 +1056,19 @@ html[data-theme='light'] .pill.warn {
 .trend-big {
   display: none;
   margin-top: 3px;
+}
+/* 选中后的图表可横向拖动切换点/柱：touch-action:pan-y 把横向手势交给 JS，
+   纵向滚动不受影响；未选中时不加该类，横滑仍用于切页。 */
+.chart.is-scrubbable,
+.trend-big.is-scrubbable {
+  touch-action: pan-y;
+  user-select: none;
+  -webkit-user-select: none;
+  cursor: ew-resize;
+}
+.chart.is-scrubbable:active,
+.trend-big.is-scrubbable:active {
+  cursor: grabbing;
 }
 .trend-tile.is-open .trend-spark {
   display: none;

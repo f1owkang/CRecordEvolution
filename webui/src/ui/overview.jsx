@@ -1,6 +1,6 @@
 import { useState, useEffect } from 'preact/hooks';
 import { fmtInt, fmtTs } from '../core.js';
-import { tapIndex } from '../chartTap.js';
+import { ChartSurface } from './ChartSurface.jsx';
 import { useTr } from './context.js';
 import { buildOverviewModel } from './overviewModel.js';
 
@@ -25,14 +25,13 @@ function ChartCard(props) {
     <section class="panel">
       <div class="ptitle">{props.title}</div>
       {hasSvg ? (
-        <div
-          class="chart"
-          onClick={function (e) {
-            setIdx(tapIndex(e, points.length));
-          }}
-          dangerouslySetInnerHTML={{
-            __html: props.svg(selected),
-          }}
+        <ChartSurface
+          className="chart"
+          html={props.svg(selected)}
+          count={points.length}
+          scrubbable={selected != null}
+          onSelect={setIdx}
+          onScrub={setIdx}
         />
       ) : (
         <div class="row empty">{props.empty}</div>
