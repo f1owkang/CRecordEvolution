@@ -1,7 +1,7 @@
 id=CRecordEvolution
 name=CRecord Evolution
-version=1.4.1
-versionCode=41
+version=1.4.2
+versionCode=42
 author=f1owkang、hcnk3HrzQe
 description=电池健康与容量实时写入模块描述｜Battery health & capacity live in the module description
 updateJson=https://raw.githubusercontent.com/f1owkang/CRecordEvolution/main/update.json
