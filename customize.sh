@@ -193,10 +193,13 @@ if [ "$inplace" = 1 ]; then
 	say "$(L "恢复模式安装：无法判断降级/跨通道，旧数据不会保留" "In-place install: cannot detect downgrade/channel; previous data will not be kept")"
 fi
 
-# 保留旧学习数据；失败不阻断安装，也不谎报“已保留”。
-# 旧 daemon 仍在跑并写 WAL 库：先按锁文件里的 pid 尽力优雅结束（必须确认是
-# 本模块 batteryd），避免 cp 到「主库 + 半截 WAL」的撕裂状态；复制先落到
-# 临时目录、成功后再整体替换，失败清理，绝不让半份 data 变成正式库。
+# 保留旧学习数据：旧 daemon 仍在跑并写 WAL 库，直接 cp 会拿到
+# 「主库 + 半截 WAL」的撕裂状态。流程改为：
+#   1. 按锁文件 pid 发 SIGTERM，轮询确认进程真正退出（最多 10s），仍存活才 SIGKILL；
+#   2. 非数据库文件直接复制，数据库本身用 `batteryd backup` 做 SQLite 一致性
+#      快照（VACUUM INTO）并校验完整性 + 会话行数；
+#   3. 任一步失败即 abort，旧模块与旧数据原样保留（管理器不会替换模块目录）。
+# 复制先落到临时目录、成功后再整体替换，绝不让半份 data 变成正式库。
 kept=0
 if [ "$inplace" = 0 ] && [ -d "$oldmod/data" ]; then
 	oldpid=`cat "$oldmod/data/batteryd.lock" 2>/dev/null | tr -d '\r\n'`
@@ -205,27 +208,54 @@ if [ "$inplace" = 0 ] && [ -d "$oldmod/data" ]; then
 	*)
 		if [ -r "/proc/$oldpid/cmdline" ] && grep -q 'batteryd' "/proc/$oldpid/cmdline" 2>/dev/null; then
 			kill -TERM "$oldpid" 2>/dev/null
-			sleep 1
+			_n=0
+			while [ "$_n" -lt 10 ] && [ -d "/proc/$oldpid" ]; do
+				sleep 1
+				_n=$((_n + 1))
+			done
+			if [ -d "/proc/$oldpid" ]; then
+				kill -KILL "$oldpid" 2>/dev/null
+				sleep 1
+			fi
+			if [ -d "/proc/$oldpid" ]; then
+				die "$(L "旧采集进程仍在运行，已中止安装" "Previous collector is still running; install aborted")"
+			fi
 		fi
 		;;
 	esac
 	tmpdata="$MODPATH/data.new.$$"
-	if mkdir -p "$tmpdata" 2>/dev/null && cp -a "$oldmod/data/." "$tmpdata/" 2>/dev/null; then
-		# -shm 是进程共享内存文件，按新库重建即可；-wal 必须保留（含已提交数据）。
-		rm -f "$tmpdata"/*-shm 2>/dev/null
-		if mv "$tmpdata" "$MODPATH/data" 2>/dev/null; then
-			kept=1
-		else
-			rm -rf "$MODPATH/data" 2>/dev/null
-			if mv "$tmpdata" "$MODPATH/data" 2>/dev/null; then
-				kept=1
-			else
-				rm -rf "$tmpdata" 2>/dev/null
+	olddb="$oldmod/data/battery.db"
+	ok=0
+	rm -rf "$tmpdata" 2>/dev/null
+	if mkdir "$tmpdata" 2>/dev/null; then
+		ok=1
+		for entry in "$oldmod/data/"* "$oldmod/data/".[!.]* "$oldmod/data/"..?*; do
+			[ -e "$entry" ] || [ -L "$entry" ] || continue
+			case "${entry##*/}" in
+			battery.db|battery.db-wal|battery.db-shm|battery.db-journal) continue ;;
+			esac
+			if ! cp -a "$entry" "$tmpdata/" 2>/dev/null; then
+				ok=0
+				break
 			fi
-		fi
-	else
-		rm -rf "$tmpdata" 2>/dev/null
+		done
 	fi
+	if [ "$ok" = 1 ] && [ -e "$olddb" ]; then
+		if ! chmod 0755 "$MODPATH/bin/batteryd" 2>/dev/null ||
+			! "$MODPATH/bin/batteryd" backup "$olddb" "$tmpdata/battery.db" >/dev/null 2>&1 ||
+			[ ! -f "$tmpdata/battery.db" ]; then
+			ok=0
+		fi
+	fi
+	if [ "$ok" != 1 ]; then
+		rm -rf "$tmpdata" 2>/dev/null
+		die "$(L "历史数据备份失败，已中止安装（旧数据未改动）" "Backup of existing data failed; install aborted (previous data untouched)")"
+	fi
+	if ! rm -rf "$MODPATH/data" 2>/dev/null || ! mv "$tmpdata" "$MODPATH/data" 2>/dev/null; then
+		rm -rf "$tmpdata" 2>/dev/null
+		die "$(L "写入数据目录失败，已中止安装（旧数据未改动）" "Failed to write data directory; install aborted (previous data untouched)")"
+	fi
+	kept=1
 fi
 
 # 只给二进制设权限；不要给 webroot 加 chmod/set_perm。
@@ -237,7 +267,7 @@ fi
 
 rule
 if [ "$kept" = 1 ]; then
-	say "$(L "安装完成 · 旧数据已保留 · 重启后生效" "Done · previous data kept · reboot to activate")"
+	say "$(L "安装完成 · 旧数据已校验保留 · 重启后生效" "Done · previous data verified & kept · reboot to activate")"
 else
 	say "$(L "安装完成 · 重启后生效" "Done · reboot to activate")"
 fi
