@@ -58,6 +58,19 @@ func runDesign(args []string) error {
 		return fmt.Errorf("定位可执行文件失败：%w", err)
 	}
 	dataDir := filepath.Join(deriveModdir(exe), "data")
+	// 手动校准会改变设计容量的可靠结论：同时清掉持久化裁决，避免用户删掉
+	// 覆盖文件后又被旧锁钉在旧值上（下一次 resolveDesignCapacity 会重新裁决）。
+	st, sErr := OpenStore(filepath.Join(dataDir, "battery.db"))
+	if sErr != nil {
+		return fmt.Errorf("打开数据库失败：%w", sErr)
+	}
+	defer st.Close()
+	clearLock := func() error {
+		if err := st.KVSet(designLockKV, ""); err != nil {
+			return fmt.Errorf("清除设计容量锁定失败：%w", err)
+		}
+		return nil
+	}
 	switch args[0] {
 	case "set":
 		if len(args) != 2 {
@@ -70,6 +83,9 @@ func runDesign(args []string) error {
 		if err := writeDesignOverride(dataDir, mah); err != nil {
 			return err
 		}
+		if err := clearLock(); err != nil {
+			return err
+		}
 		fmt.Printf("已设置设计容量 %d mAh（once 立即刷新描述；采样进程在下次状态变化/周期刷新时采用新值）\n", mah)
 		return nil
 	case "clear":
@@ -77,6 +93,9 @@ func runDesign(args []string) error {
 			return fmt.Errorf("用法: batteryd design clear")
 		}
 		if err := clearDesignOverride(dataDir); err != nil {
+			return err
+		}
+		if err := clearLock(); err != nil {
 			return err
 		}
 		fmt.Println("已恢复自动裁决设计容量")

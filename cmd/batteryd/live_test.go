@@ -263,7 +263,7 @@ func TestBuildLiveInfoPartialAndMissing(t *testing.T) {
 func TestDaemonHeartbeatRoundTrip(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "data", daemonFile)
 	now := int64(1_700_000_100)
-	if err := writeDaemonHeartbeat(path, "1.3.8(37)", now-12); err != nil {
+	if err := writeDaemonHeartbeat(path, "1.3.8(37)", now-12, now-3600, now-30); err != nil {
 		t.Fatalf("写心跳: %v", err)
 	}
 	// 权限 0644（Windows 无 POSIX 权限位，只有 Android/Linux 上可断言），且不留临时文件
@@ -292,6 +292,9 @@ func TestDaemonHeartbeatRoundTrip(t *testing.T) {
 	if hb.Version != "1.3.8(37)" || hb.Pid != os.Getpid() || hb.TS != now-12 {
 		t.Fatalf("心跳内容不符: %+v", hb)
 	}
+	if hb.StartedTs != now-3600 || hb.LastSampleTs != now-30 {
+		t.Fatalf("心跳存活/采样时刻不符: %+v", hb)
+	}
 
 	info := readDaemonInfo(path, now, "1.3.8(37)")
 	if info == nil {
@@ -302,6 +305,12 @@ func TestDaemonHeartbeatRoundTrip(t *testing.T) {
 	}
 	if info.AgeSec == nil || *info.AgeSec != 12 {
 		t.Fatalf("age_sec = %v, want 12", info.AgeSec)
+	}
+	if info.StartedTs == nil || *info.StartedTs != now-3600 || info.UptimeSec == nil || *info.UptimeSec != 3600 {
+		t.Fatalf("uptime 字段不符: %+v", info)
+	}
+	if info.LastSampleTs == nil || *info.LastSampleTs != now-30 || info.SampleAgeSec == nil || *info.SampleAgeSec != 30 {
+		t.Fatalf("last_sample_ts 字段不符: %+v", info)
 	}
 	if info.Stale {
 		t.Fatal("版本一致不应标记 stale")

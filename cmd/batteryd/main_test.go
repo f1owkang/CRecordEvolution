@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestDeriveModdir(t *testing.T) {
@@ -46,13 +47,28 @@ func TestTickStrikeToleratesThenFatalAtFive(t *testing.T) {
 	}
 }
 
-func TestTickStrikeSettleErrorImmediate(t *testing.T) {
-	streak, dead := tickStrike(2, &SettleError{Err: errors.New("db 损坏")})
-	if !dead {
-		t.Fatal("结算落库错误应立即致命")
+// 结算类错误不再「一次就退出」：先按退避原地重试，连败到 settleRetryMax 才判死，
+// 交给 service.sh 的监督循环重启。
+func TestTickStrikeSettleErrorRetriesThenFatal(t *testing.T) {
+	se := &SettleError{Err: errors.New("database is locked")}
+	streak, dead := tickStrike(0, se)
+	if dead {
+		t.Fatal("首次结算失败应先退避重试")
 	}
-	if streak != 2 {
-		t.Fatalf("结算错误不应推进计数, streak=%d", streak)
+	for i := 1; i < settleRetryMax; i++ {
+		streak, dead = tickStrike(streak, se)
+	}
+	if !dead || streak != settleRetryMax {
+		t.Fatalf("连败 %d 次应判死, streak=%d dead=%v", settleRetryMax, streak, dead)
+	}
+}
+
+func TestSettleRetryBackoffIncreases(t *testing.T) {
+	if settleRetryBackoff(1) != 5*time.Second || settleRetryBackoff(2) != 20*time.Second {
+		t.Fatalf("退避应为 5s/20s, got %s/%s", settleRetryBackoff(1), settleRetryBackoff(2))
+	}
+	if settleRetryBackoff(3) <= settleRetryBackoff(2) || settleRetryBackoff(9) != settleRetryBackoff(3) {
+		t.Fatalf("退避应收敛到 60s 上限, got %s/%s", settleRetryBackoff(3), settleRetryBackoff(9))
 	}
 }
 

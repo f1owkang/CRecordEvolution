@@ -16,6 +16,15 @@ type SettledSession struct {
 	// 节点不可读或刻度异常，回退 AccUAs 电流积分口径。
 	CounterUAh int64
 	DesignUAh  int64
+	// 会话质量证据（供 Stable 自适应权重使用）：
+	//   CounterKnown 电量计节点本会话是否可读（区分「没有电量计」与「有但被拒」）；
+	//   Calibrated   电流单位是否已确定（已学刻度或 charge_full 锚点可判）；
+	//   CurrentStdUA 会话期电流幅值标准差（µA，未知时 0）；
+	//   MissingSecs  因休眠/采样中断未计入积分的秒数。
+	CounterKnown bool
+	Calibrated   bool
+	CurrentStdUA int64
+	MissingSecs  int64
 }
 
 // fullCapacityUAh 由会话推算满容量（µAh）：电量计差分优先，缺失时回退电流积分
@@ -41,6 +50,10 @@ type EstUpdate struct {
 	Changed bool
 	// SigmaMah 置信区间 σ（mAh 域，RLS φᵀPφ 推出；stable 无 P 矩阵恒为 0）
 	SigmaMah float64
+	// Weight/WeightNote 本次会话并入 EMA 的实际权重与质量摘要：
+	// 仅用于结算日志/诊断，不落库；种子会话（首笔）无权重时为 0。
+	Weight     float64
+	WeightNote string
 }
 
 // Estimator 是容量估计器接口：每个有效会话调用一次 OnSession。

@@ -2,7 +2,9 @@ package main
 
 import (
 	"errors"
+	"math"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -32,6 +34,101 @@ func baseSession() Session {
 func kvString(t *testing.T, st *Store, key string) (string, bool) {
 	t.Helper()
 	return st.KVGet(key)
+}
+
+// 自适应权重：各质量分项独立降权，离群阻尼压到上限，权重
+// 夹在 [0.02, 0.35]。
+func TestStableSessionWeightQuality(t *testing.T) {
+	good := SettledSession{
+		Session: Session{
+			StartCap: 20, EndCap: 100, TempMin: 25, TempMax: 33,
+			AvgI: 2_000_000, Duration: 1000,
+		},
+		CounterUAh: 3_000_000, CounterKnown: true, Calibrated: true,
+		CurrentStdUA: 100_000, // CV 0.05
+	}
+	const ema = int64(4_000_000)
+	const est = int64(4_000_000)
+	base := stableSessionWeight(good, ema, 10, est)
+	if math.Abs(base.Weight-0.30) > 1e-9 || base.Note != "" {
+		t.Fatalf("高质量满充会话权重 = %+v, want 0.30 无备注", base)
+	}
+
+	cases := []struct {
+		name   string
+		modify func(SettledSession) SettledSession
+		want   float64
+		note   string
+	}{
+		{"SOC 幅度 20 点降权", func(s SettledSession) SettledSession {
+			s.StartCap = 80
+			s.EndCap = 100
+			return s
+		}, 0.21, "soc"},
+		{"温度波动 30 度", func(s SettledSession) SettledSession {
+			s.TempMin, s.TempMax = 15, 45
+			return s
+		}, 0.21, "temp"},
+		{"电流 CV 1.2", func(s SettledSession) SettledSession {
+			s.CurrentStdUA = 2_400_000
+			return s
+		}, 0.27, "current"},
+		{"缺失 30%", func(s SettledSession) SettledSession {
+			s.MissingSecs = 300
+			return s
+		}, 0.21, "gap"},
+		{"有电量计但被拒", func(s SettledSession) SettledSession {
+			s.CounterUAh = 0
+			return s
+		}, 0.21, "integral"},
+		{"电流单位未校准", func(s SettledSession) SettledSession {
+			s.Calibrated = false
+			return s
+		}, 0.24, "uncalibrated"},
+	}
+	for _, tc := range cases {
+		got := stableSessionWeight(tc.modify(good), ema, 10, est)
+		if math.Abs(got.Weight-tc.want) > 1e-9 {
+			t.Fatalf("%s: 权重 = %v, want %v", tc.name, got.Weight, tc.want)
+		}
+		if !strings.Contains(got.Note, tc.note) {
+			t.Fatalf("%s: 备注 = %q, 应包含 %q", tc.name, got.Note, tc.note)
+		}
+	}
+
+	// 离群阻尼：samples≥5 且隐含容量偏离 EMA 30% 以上 ⇒ 权重上限 0.05。
+	outlier := stableSessionWeight(good, ema, 10, 6_000_000)
+	if math.Abs(outlier.Weight-stableOutlierWeight) > 1e-9 || !strings.Contains(outlier.Note, "outlier") {
+		t.Fatalf("离群会话权重 = %+v, want %.2f(outlier)", outlier, stableOutlierWeight)
+	}
+	// 样本不足 5 个不做离群比较（仍在建立基线）。
+	if w := stableSessionWeight(good, ema, 4, 6_000_000); math.Abs(w.Weight-0.30) > 1e-9 {
+		t.Fatalf("样本不足时不应阻尼, got %v", w.Weight)
+	}
+
+	// 全部分项叠加后夹到下界 0.02（用未满充会话，基准权重 0.10）。
+	worst := good
+	worst.StartCap, worst.EndCap = 80, 98
+	worst.TempMin, worst.TempMax = 15, 45
+	worst.CurrentStdUA = 4_000_000
+	worst.MissingSecs = 800
+	worst.CounterUAh = 0
+	worst.Calibrated = false
+	if w := stableSessionWeight(worst, ema, 10, est); math.Abs(w.Weight-stableWeightMin) > 1e-9 {
+		t.Fatalf("最差会话权重 = %v, want 下界 %.2f", w.Weight, stableWeightMin)
+	}
+}
+
+// 首笔会话是种子，不经过 EMA 融合，权重应为 0（日志不显示权重）。
+func TestStableSeedHasNoWeight(t *testing.T) {
+	est, _ := newTestStable(t)
+	upd, err := est.OnSession(SettledSession{Session: baseSession(), AccUAs: 8208000000, DesignUAh: 4000000})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if upd.Weight != 0 || upd.WeightNote != "" {
+		t.Fatalf("种子会话权重 = (%v,%q), want (0,\"\")", upd.Weight, upd.WeightNote)
+	}
 }
 
 func TestOnSessionRejectsTempOutOfRange(t *testing.T) {
@@ -197,8 +294,13 @@ func TestOnSessionEMAAcrossSessions(t *testing.T) {
 	if !upd2.Changed {
 		t.Fatal("接受时 Changed 应为 true")
 	}
-	if upd2.EstUAh != 2650000 {
-		t.Fatalf("第二会话 EstUAh = %d, want 2650000((2000000*7+4166667*3)/10 向下取整)", upd2.EstUAh)
+	// 自适应权重：满充基准 0.30 × SOC 幅度 delta20 的 0.70 ×
+	// 未校准 0.80 = 0.168；(2000000*0.832 + 4166667*0.168) ≈ 2364000。
+	if upd2.EstUAh != 2364000 {
+		t.Fatalf("第二会话 EstUAh = %d, want 2364000(质量权重 0.168)", upd2.EstUAh)
+	}
+	if math.Abs(upd2.Weight-0.168) > 1e-9 || upd2.WeightNote != "soc,uncalibrated" {
+		t.Fatalf("权重 = (%.3f, %q), want (0.168, soc,uncalibrated)", upd2.Weight, upd2.WeightNote)
 	}
 	if upd2.Samples != 2 {
 		t.Fatalf("第二会话 Samples = %d, want 2", upd2.Samples)
@@ -206,8 +308,8 @@ func TestOnSessionEMAAcrossSessions(t *testing.T) {
 	if v, ok := kvString(t, st, "samples"); !ok || v != "2" {
 		t.Fatalf(`kv[samples] = (%q,%v), want ("2",true)`, v, ok)
 	}
-	if v, ok := kvString(t, st, "ema_ua"); !ok || v != "2650000" {
-		t.Fatalf(`kv[ema_ua] = (%q,%v), want ("2650000",true)`, v, ok)
+	if v, ok := kvString(t, st, "ema_ua"); !ok || v != "2364000" {
+		t.Fatalf(`kv[ema_ua] = (%q,%v), want ("2364000",true)`, v, ok)
 	}
 }
 
@@ -234,12 +336,16 @@ func TestOnSessionPartialWeightReduced(t *testing.T) {
 	if err != nil {
 		t.Fatalf("未满充会话应被接受（不作门控）: %v", err)
 	}
-	// est=4166667，降权融合：(2000000*9+4166667)/10 = 2216666
-	if want := int64(2216666); upd2.EstUAh != want {
+	// 未满充基准 0.10 × SOC delta20 的 0.70 × 未校准 0.80 = 0.056；
+	// (2000000*0.944 + 4166667*0.056) ≈ 2121333。
+	if want := int64(2121333); upd2.EstUAh != want {
 		t.Fatalf("未满充会话 EstUAh = %d, want %d", upd2.EstUAh, want)
 	}
-	if v, _ := st.KVGet(kvKeyEmaUAh); v != "2216666" {
-		t.Fatalf(`kv[ema_ua] = %q, want "2216666"`, v)
+	if math.Abs(upd2.Weight-0.056) > 1e-9 {
+		t.Fatalf("未满充权重 = %v, want 0.056", upd2.Weight)
+	}
+	if v, _ := st.KVGet(kvKeyEmaUAh); v != "2121333" {
+		t.Fatalf(`kv[ema_ua] = %q, want "2121333"`, v)
 	}
 }
 

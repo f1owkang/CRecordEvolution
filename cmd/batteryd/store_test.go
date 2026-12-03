@@ -2,6 +2,8 @@ package main
 
 import (
 	"database/sql"
+	"errors"
+	"io/fs"
 	"math"
 	"path/filepath"
 	"testing"
@@ -596,5 +598,153 @@ func TestScaleResistanceInRange(t *testing.T) {
 	}
 	if _, err := s.ScaleResistanceInRange(200, 100, 2); err == nil {
 		t.Fatal("反向区间应返回错误")
+	}
+}
+
+// 采样行保留原始读数与刻度元数据：原始值、归一值、来源、校准版本与电量计
+// 原始读数分开往返，供日后重新归一化历史数据。
+func TestSamplesRawMetadataRoundtrip(t *testing.T) {
+	s := openTestStore(t, filepath.Join(t.TempDir(), "samples.db"))
+	defer func() { _ = s.Close() }()
+
+	want := SampleRow{
+		TS: 1_800_000_000, UA: 2_400_000, UV: 4_100_000, Cap: 42, CounterUAh: 3_000_000,
+		TempC: 31, Screen: screenOn,
+		RawUA: 2_400_000, ScaleMilli: 1_000_000, Src: "learned", Flags: 0, CalVer: 3,
+		CounterRaw: 3_000, CounterScale: 1000,
+	}
+	if err := s.InsertSampleFull(want); err != nil {
+		t.Fatalf("InsertSampleFull: %v", err)
+	}
+	rows, err := s.SamplesRange(want.TS, want.TS)
+	if err != nil || len(rows) != 1 {
+		t.Fatalf("SamplesRange = %d 行, err=%v", len(rows), err)
+	}
+	got := rows[0]
+	if got != want {
+		t.Fatalf("往返不一致:\n got=%+v\nwant=%+v", got, want)
+	}
+}
+
+// 历史电流量纲修复要保留原始读数并置修复标记：ua 被 ÷1000，raw_ua 保存原值，
+// 后续可据此重算；重复执行时标记位保持。
+func TestRepairSampleUnitsPreservesRawAndFlags(t *testing.T) {
+	s := openTestStore(t, filepath.Join(t.TempDir(), "repair.db"))
+	defer func() { _ = s.Close() }()
+	const ts = int64(1_800_000_000)
+	if err := s.InsertSampleFull(SampleRow{
+		TS: ts, UA: 2_400_000_000, UV: 4_100_000, Cap: 50,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	// OpenStore 已落一次性标记；清掉后手动重跑修复。
+	if err := s.KVSet(kvSamplesUnitRepair, "0"); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.repairSampleUnits(); err != nil {
+		t.Fatalf("repairSampleUnits: %v", err)
+	}
+	rows, err := s.SamplesRange(ts, ts)
+	if err != nil || len(rows) != 1 {
+		t.Fatalf("SamplesRange = %d, err=%v", len(rows), err)
+	}
+	r := rows[0]
+	if r.UA != 2_400_000 || r.RawUA != 2_400_000 || r.ScaleMilli != 1000 {
+		t.Fatalf("修复后 ua/raw/scale = %d/%d/%d, want 2400000/2400000/1000",
+			r.UA, r.RawUA, r.ScaleMilli)
+	}
+	if r.Flags&sampleFlagCurrentRepaired == 0 {
+		t.Fatalf("修复行应带 current-repaired 标记, flags=%d", r.Flags)
+	}
+}
+
+// 刻度回填优先用 raw_ua × 新刻度重算，并更新 scale_milli/cal_ver；没有原始
+// 读数的旧行按 oldScale 反推 raw、用 factor 缩放归一值。
+func TestScaleSamplesRecomputesFromRaw(t *testing.T) {
+	s := openTestStore(t, filepath.Join(t.TempDir(), "scale.db"))
+	defer func() { _ = s.Close() }()
+	const tsRaw, tsOld = int64(1_800_000_000), int64(1_800_000_060)
+	if err := s.InsertSampleFull(SampleRow{
+		TS: tsRaw, UA: 2_400_000_000, RawUA: 2_400_000, ScaleMilli: 1_000_000, CalVer: 1,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.InsertSampleFull(SampleRow{TS: tsOld, UA: 2_400_000}); err != nil {
+		t.Fatal(err)
+	}
+	n, err := scaleSamplesWithMeta(s.db, tsRaw, tsOld, 0.001, 1000, 1, 2)
+	if err != nil || n != 2 {
+		t.Fatalf("scaleSamplesWithMeta = (%d,%v), want (2,nil)", n, err)
+	}
+	rows, err := s.SamplesRange(tsRaw, tsOld)
+	if err != nil || len(rows) != 2 {
+		t.Fatalf("SamplesRange = %d, err=%v", len(rows), err)
+	}
+	raw := rows[0]
+	if raw.UA != 2_400_000 || raw.RawUA != 2_400_000 || raw.ScaleMilli != 1000 || raw.CalVer != 2 {
+		t.Fatalf("有原始读数的行重算结果不符: %+v", raw)
+	}
+	old := rows[1]
+	if old.UA != 2_400 || old.RawUA != 2_400 || old.ScaleMilli != 1000 || old.CalVer != 2 {
+		t.Fatalf("旧行反推/缩放结果不符: %+v", old)
+	}
+}
+
+// 只读连接必须真正拒绝写语句：WebUI 的 json/history/diag 走的就是这条路径，
+// 旧实现会在查询时跑迁移/回填/重复清理，与 daemon 抢写锁（清单第 2 项）。
+func TestOpenStoreReadOnlyRejectsWrites(t *testing.T) {
+	dbPath := filepath.Join(t.TempDir(), "battery.db")
+	w := openTestStore(t, dbPath)
+	if err := w.KVSet("k", "v"); err != nil {
+		t.Fatalf("预置 kv: %v", err)
+	}
+	if err := w.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	ro, err := OpenStoreReadOnly(dbPath)
+	if err != nil {
+		t.Fatalf("OpenStoreReadOnly: %v", err)
+	}
+	defer ro.Close()
+	if !ro.IsReadOnly() {
+		t.Fatal("只读连接应启用 query_only")
+	}
+	if v, ok := ro.KVGet("k"); !ok || v != "v" {
+		t.Fatalf("只读连接应能读取数据, got %q ok=%v", v, ok)
+	}
+	if err := ro.KVSet("k", "changed"); err == nil {
+		t.Fatal("只读连接不应允许 KVSet")
+	}
+	if _, err := ro.InsertSession(Session{StartTs: 1, EndTs: 2}); err == nil {
+		t.Fatal("只读连接不应允许 InsertSession")
+	}
+	if err := ro.InsertEvent("x", "y"); err == nil {
+		t.Fatal("只读连接不应允许 InsertEvent")
+	}
+	// 写连接仍可读回原值，证明只读连接的写尝试没有落库。
+	rw := openTestStore(t, dbPath)
+	defer rw.Close()
+	if v, _ := rw.KVGet("k"); v != "v" {
+		t.Fatalf("kv 不应被只读连接修改, got %q", v)
+	}
+}
+
+func TestOpenStoreReadOnlyMissingOrIncomplete(t *testing.T) {
+	missing := filepath.Join(t.TempDir(), "absent.db")
+	if _, err := OpenStoreReadOnly(missing); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("缺失文件应返回 fs.ErrNotExist, got %v", err)
+	}
+	// 空库（无业务表）按「尚未初始化」处理，调用方据此 bootstrap 一次。
+	empty := filepath.Join(t.TempDir(), "empty.db")
+	db, err := sql.Open("sqlite", "file:"+filepath.ToSlash(empty))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec("CREATE TABLE t(x)"); err != nil {
+		t.Fatal(err)
+	}
+	_ = db.Close()
+	if _, err := OpenStoreReadOnly(empty); !errors.Is(err, errStoreUninitialized) {
+		t.Fatalf("空库应返回 errStoreUninitialized, got %v", err)
 	}
 }

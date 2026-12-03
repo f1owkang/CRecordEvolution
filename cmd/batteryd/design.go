@@ -45,9 +45,22 @@ const (
 	// 明确用大值做分母并留 20% 的门槛，兼顾「不漏判口径错位」和「不误动正常机」。
 	designMismatchPct = 20
 	// designMaxImpliedHealth 是「采纳某个设计容量后允许的实测/设计比」上限。
-	// 电池不可能充进比设计容量多一成的电（少量出厂冗余除外），所以设备树值
-	// 若比实测满充容量还小，说明它不是本机的设计容量，不能采纳。
-	designMaxImpliedHealth = 1.1
+	// 设计容量是出厂规格值，电池当前能充进的电量不可能明显超过它；设备树候选值
+	// 若比实测满充容量还小，说明它不是本机的设计容量。旧值 1.1 允许 110%，
+	// 这是错误的定向依据：一块真正老化的电池（真实设计 5000mAh、实测 3600mAh、
+	// 错误候选 3500mAh）会被裁决成 3500mAh，健康度从 72% 变成 102.9%——老化被
+	// 掩盖成「比设计容量还大」。收紧到 1.02 后，只有实测满充不高于候选设计值
+	// 2% 才允许切换（覆盖出厂标定的少量上浮），上面这种「候选小于实测」的情形
+	// 一律保留 ABI 值。真正的老化由 designLock 持久化兜住（不随实测漂移）。
+	designMaxImpliedHealth = 1.02
+	// designLockKV 持久化「已确认的设计容量」：`v1|uah|source|sysfs|dtb`。
+	// 设计容量是规格值，不应随电池老化（实测锚下降）自动改变——旧实现每次
+	// 启动都按当下实测锚重新裁决，电池越老越容易把较小的错误候选选成设计值。
+	// 落锁后只有设备配置变化（sysfs 值/设备树值改变）或用户主动校准
+	// （design set/clear、新电池档案）才重新裁决。锚不参与指纹，正是为了
+	// 让老化不触发重裁。
+	designLockKV = "design_uah_lock"
+	designLockV  = "v1"
 
 	// 设计容量来源取值（进事件 detail 与 diag，不直接面向用户）。
 	designSrcSysfs   = "sysfs"
@@ -73,6 +86,8 @@ var designDtbProbe = readDTBatteryCapacity
 // DesignChoice 是一次设计容量裁决的结果。UAh 为最终采用值，Source 为来源
 // （sysfs/dtb/manual/missing），SysfsUAh/DtbUAh/AnchorUAh 保留原始读数供事件
 // 与诊断，Mismatch 表示两侧口径分歧已触发裁决，Note 是附加说明。
+// Locked 表示本次直接复用了持久化裁决（设备配置未变、未重新按实测锚定向），
+// 只用于诊断与测试，不参与展示文案。
 type DesignChoice struct {
 	UAh       int64
 	Source    string
@@ -81,6 +96,74 @@ type DesignChoice struct {
 	AnchorUAh int64
 	Mismatch  bool
 	Note      string
+	Locked    bool
+}
+
+// designLock 是持久化到 kv 的裁决结果：只含「配置指纹 + 结论」，不含实测锚——
+// 锚随电池老化下降，正是旧实现反复改判的来源。
+type designLock struct {
+	UAh      int64
+	Source   string
+	SysfsUAh int64
+	DtbUAh   int64
+}
+
+// String 序列化为 `v1|uah|source|sysfs|dtb`；source 不含「|」，无需转义。
+func (l designLock) String() string {
+	return fmt.Sprintf("%s|%d|%s|%d|%d", designLockV, l.UAh, l.Source, l.SysfsUAh, l.DtbUAh)
+}
+
+// parseDesignLock 解析持久化记录；格式/版本不符即视为缺失（下次重新裁决）。
+func parseDesignLock(raw string) (designLock, bool) {
+	parts := strings.Split(raw, "|")
+	if len(parts) != 5 || parts[0] != designLockV {
+		return designLock{}, false
+	}
+	uah, err1 := strconv.ParseInt(parts[1], 10, 64)
+	sysfs, err2 := strconv.ParseInt(parts[3], 10, 64)
+	dtb, err3 := strconv.ParseInt(parts[4], 10, 64)
+	if err1 != nil || err2 != nil || err3 != nil || uah <= 0 || parts[2] == "" {
+		return designLock{}, false
+	}
+	return designLock{UAh: uah, Source: parts[2], SysfsUAh: sysfs, DtbUAh: dtb}, true
+}
+
+// readDesignLock 读持久化裁决；键缺失或内容损坏返回 ok=false。
+func readDesignLock(st KVStore) (designLock, bool) {
+	raw, ok := st.KVGet(designLockKV)
+	if !ok || raw == "" {
+		return designLock{}, false
+	}
+	return parseDesignLock(raw)
+}
+
+// writeDesignLock 覆盖持久化裁决。写失败只影响下次重算，不阻断启动。
+func writeDesignLock(st KVStore, r DesignChoice) error {
+	return st.KVSet(designLockKV, designLock{
+		UAh: r.UAh, Source: r.Source, SysfsUAh: r.SysfsUAh, DtbUAh: r.DtbUAh,
+	}.String())
+}
+
+// stillApplies 判断持久化裁决是否仍适用于当前配置：两侧读到的候选值必须与锁
+// 一致；单侧瞬时读成 0（节点未就绪）或两侧都读不到时继续沿用，避免把一次
+// 启动抖动当成「换电池/换机型」触发重裁。
+func (l designLock) stillApplies(sysfsUAh, dtbUAh int64) bool {
+	if l.UAh <= 0 {
+		return false
+	}
+	if l.SysfsUAh == sysfsUAh && l.DtbUAh == dtbUAh {
+		return true
+	}
+	if sysfsUAh == 0 && dtbUAh == 0 {
+		return true
+	}
+	if sysfsUAh == 0 && l.SysfsUAh > 0 && l.DtbUAh == dtbUAh {
+		return true
+	}
+	if dtbUAh == 0 && l.DtbUAh > 0 && l.SysfsUAh == sysfsUAh {
+		return true
+	}
+	return false
 }
 
 // pickDesignUAh 在 sysfs 的 charge_full_design 与设备树容量之间裁决可信设计
@@ -175,9 +258,14 @@ func readDesignOverrideUAh(dataDir string) (int64, error) {
 // cachedDTBatteryCapacity 读设备树容量，结果按 kv 缓存一次。未找到时按
 // designDtbRetrySecs 节流重试（节点缺失通常是机型不支持，不必每次轮询都跑
 // find）；找到后永久使用，不需要重试。now 为 Unix 秒，供测试注入。
-func cachedDTBatteryCapacity(st KVStore, now int64) int64 {
+// allowWrite=false（WebUI 的只读查询）时不探测也不落缓存：查询进程只消费
+// daemon/once 已经缓存的结论，避免读命令跑 find 与写 kv。
+func cachedDTBatteryCapacity(st KVStore, now int64, allowWrite bool) int64 {
 	if v := kvInt(st, kvDesignDtbUAh); v > 0 {
 		return v
+	}
+	if !allowWrite {
+		return 0
 	}
 	if ts := kvInt(st, kvDesignDtbTs); ts > 0 && now-ts < designDtbRetrySecs {
 		return 0
@@ -193,10 +281,26 @@ func cachedDTBatteryCapacity(st KVStore, now int64) int64 {
 	return v
 }
 
-// resolveDesignCapacity 组装可信设计容量：手动覆盖 > sysfs/设备树裁决。
-// 所有子步骤失败都只降级，不阻断启动（设计容量缺失时描述与估算按可用字段
-// 降级，见 newApp 注释）。
-func resolveDesignCapacity(st *Store, dataDir string, sysfsUAh, anchorUAh, now int64) DesignChoice {
+// designShouldLock 判断一次新裁决是否足够可靠、值得持久化：两侧一致、只有一侧
+// 有值，或已用实测锚完成定向，都算可靠；「口径分歧但无锚」暂时无法定向，
+// 不落锁，等 charge_full/估算锚出现后再裁一次（否则会把 sysfs 的错误口径固化）。
+func designShouldLock(r DesignChoice) bool {
+	if r.UAh <= 0 {
+		return false
+	}
+	if !r.Mismatch {
+		return true
+	}
+	return r.AnchorUAh > 0
+}
+
+// resolveDesignCapacity 组装可信设计容量：手动覆盖 > 持久化裁决 > sysfs/设备树
+// 重新裁决。所有子步骤失败都只降级，不阻断启动（设计容量缺失时描述与估算按
+// 可用字段降级，见 newApp 注释）。
+//
+// allowWrite=false 用于 WebUI 的 json/history/diag：只读缓存与已落锁的结论，
+// 不跑设备树 find、不写 kv（查询进程不得修改数据库）。
+func resolveDesignCapacity(st *Store, dataDir string, sysfsUAh, anchorUAh, now int64, allowWrite bool) DesignChoice {
 	overrideUAh, oerr := readDesignOverrideUAh(dataDir)
 	if overrideUAh > 0 {
 		return DesignChoice{
@@ -207,9 +311,28 @@ func resolveDesignCapacity(st *Store, dataDir string, sysfsUAh, anchorUAh, now i
 			Note:      "override",
 		}
 	}
-	r := pickDesignUAh(sysfsUAh, cachedDTBatteryCapacity(st, now), anchorUAh)
+	dtbUAh := cachedDTBatteryCapacity(st, now, allowWrite)
+	if lock, ok := readDesignLock(st); ok && lock.stillApplies(sysfsUAh, dtbUAh) {
+		r := DesignChoice{
+			UAh:       lock.UAh,
+			Source:    lock.Source,
+			SysfsUAh:  lock.SysfsUAh,
+			DtbUAh:    lock.DtbUAh,
+			AnchorUAh: anchorUAh,
+			Mismatch:  designMismatch(lock.SysfsUAh, lock.DtbUAh),
+			Locked:    true,
+		}
+		if oerr != nil {
+			r.Note = "override_bad"
+		}
+		return r
+	}
+	r := pickDesignUAh(sysfsUAh, dtbUAh, anchorUAh)
 	if oerr != nil {
 		r.Note = "override_bad" // 覆盖文件写错：不覆盖，但要让 diag 能看出来
+	}
+	if allowWrite && designShouldLock(r) {
+		_ = writeDesignLock(st, r)
 	}
 	return r
 }

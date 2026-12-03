@@ -107,6 +107,121 @@ func TestPickDesignUAhRejectsDesignBelowFullCharge(t *testing.T) {
 	}
 }
 
+// 老化掩盖回归（用户报告的现场）：真实设计 5000mAh、错误候选 3500mAh、当前
+// 实测 3600mAh。旧门控 1.1 允许「实测 ≤ 候选×1.1」（3600 ≤ 3850），会把错误
+// 候选裁成设计值，健康度显示 102.9%；收紧到 1.02 后（3600 > 3570）必须保留
+// 5000mAh，健康度 72%。
+func TestPickDesignUAhKeepsRealDesignForAgedBattery(t *testing.T) {
+	got := pickDesignUAh(5_000_000, 3_500_000, 3_600_000)
+	if got.Source != designSrcSysfs || got.UAh != 5_000_000 {
+		t.Fatalf("候选小于实测满充容量时应保留 sysfs 5000000µAh, got %+v", got)
+	}
+	if pct := healthPct(3_600_000, got.UAh); pct != 72 {
+		t.Fatalf("健康度应为 72%%, got %d%%", pct)
+	}
+}
+
+// 持久化裁决：换上新电池时按实测锚确认了一次 5000mAh（设备树 3500 是别家的
+// 出厂值），电池老化到 3600mAh 后不得因为「候选更接近实测」改判成 3500mAh。
+func TestResolveDesignCapacityLockSurvivesAging(t *testing.T) {
+	st := openTestStore(t, filepath.Join(t.TempDir(), "battery.db"))
+	defer st.Close()
+	dataDir := t.TempDir()
+	calls := stubDesignDtbProbe(t, 3_500_000, nil)
+
+	fresh := resolveDesignCapacity(st, dataDir, 5_000_000, 4_900_000, 1_800_000_000, true)
+	if fresh.UAh != 5_000_000 || fresh.Locked {
+		t.Fatalf("首次应裁决 5000000µAh 并落锁, got %+v", fresh)
+	}
+	if *calls != 1 {
+		t.Fatalf("首次应探测设备树, calls=%d", *calls)
+	}
+	aged := resolveDesignCapacity(st, dataDir, 5_000_000, 3_600_000, 1_800_000_000+86400, true)
+	if aged.UAh != 5_000_000 || !aged.Locked {
+		t.Fatalf("老化后应沿用锁定的 5000000µAh, got %+v", aged)
+	}
+	if pct := healthPct(3_600_000, aged.UAh); pct != 72 {
+		t.Fatalf("老化后健康度应为 72%%, got %d%%", pct)
+	}
+	if *calls != 1 {
+		t.Fatalf("已落锁不应重复探测设备树, calls=%d", *calls)
+	}
+}
+
+// 设备配置变化（此处 sysfs 设计值改变，例如换了模块/换了电池）必须重新裁决，
+// 不能把旧配置的结论一直钉住。
+func TestResolveDesignCapacityRelocksOnConfigChange(t *testing.T) {
+	st := openTestStore(t, filepath.Join(t.TempDir(), "battery.db"))
+	defer st.Close()
+	dataDir := t.TempDir()
+	stubDesignDtbProbe(t, 3_500_000, nil)
+
+	if got := resolveDesignCapacity(st, dataDir, 5_000_000, 4_900_000, 1_800_000_000, true); got.UAh != 5_000_000 {
+		t.Fatalf("首次裁决应为 5000000µAh, got %+v", got)
+	}
+	got := resolveDesignCapacity(st, dataDir, 6_000_000, 3_600_000, 1_800_000_100, true)
+	if got.UAh != 6_000_000 || got.Locked {
+		t.Fatalf("配置变化后应按新 sysfs 值重裁为 6000000µAh, got %+v", got)
+	}
+}
+
+// 口径分歧但还没有实测锚时不能落锁：否则锚出现后也无法改判（issue #14 的
+// vivo 机型首次启动时 charge_full 可能尚未就绪）。
+func TestResolveDesignCapacityDoesNotLockUnanchoredMismatch(t *testing.T) {
+	st := openTestStore(t, filepath.Join(t.TempDir(), "battery.db"))
+	defer st.Close()
+	dataDir := t.TempDir()
+	stubDesignDtbProbe(t, 3_220_000, nil)
+
+	got := resolveDesignCapacity(st, dataDir, 4_508_000, 0, 1_800_000_000, true)
+	if got.UAh != 4_508_000 || got.Locked {
+		t.Fatalf("无锚时应保持 sysfs 且不落锁, got %+v", got)
+	}
+	if _, ok := readDesignLock(st); ok {
+		t.Fatal("无锚的分歧裁决不应写入持久化锁")
+	}
+	// 锚出现后重新裁决：这次应采纳设备树值。
+	got = resolveDesignCapacity(st, dataDir, 4_508_000, 2_825_000, 1_800_000_100, true)
+	if got.UAh != 3_220_000 || got.Source != designSrcDTB {
+		t.Fatalf("锚出现后应采纳设备树 3220000µAh, got %+v", got)
+	}
+	if _, ok := readDesignLock(st); !ok {
+		t.Fatal("有锚的定向裁决应落锁")
+	}
+}
+
+// 只读查询（WebUI json/history/diag）：不探测设备树、不写锁，只消费已有缓存。
+func TestResolveDesignCapacityReadOnlyDoesNotWrite(t *testing.T) {
+	st := openTestStore(t, filepath.Join(t.TempDir(), "battery.db"))
+	defer st.Close()
+	dataDir := t.TempDir()
+	calls := stubDesignDtbProbe(t, 3_220_000, nil)
+
+	got := resolveDesignCapacity(st, dataDir, 4_508_000, 2_825_000, 1_800_000_000, false)
+	if *calls != 0 {
+		t.Fatalf("只读查询不应探测设备树, calls=%d", *calls)
+	}
+	if got.UAh != 4_508_000 {
+		t.Fatalf("无设备树缓存时应保持 sysfs, got %+v", got)
+	}
+	if _, ok := readDesignLock(st); ok {
+		t.Fatal("只读查询不应写持久化锁")
+	}
+}
+
+// 持久化记录损坏/版本不符时按缺失处理，不能把错误值当设计容量。
+func TestParseDesignLockRejectsGarbage(t *testing.T) {
+	for _, raw := range []string{"", "v1|", "v1|0|sysfs|1|2", "v1|5|sysfs|x|2", "v2|5|sysfs|1|2", "v1|5|sysfs|1"} {
+		if _, ok := parseDesignLock(raw); ok {
+			t.Fatalf("非法记录 %q 不应解析成功", raw)
+		}
+	}
+	l, ok := parseDesignLock(designLock{UAh: 3_220_000, Source: designSrcDTB, SysfsUAh: 4_508_000, DtbUAh: 3_220_000}.String())
+	if !ok || l.UAh != 3_220_000 || l.SysfsUAh != 4_508_000 || l.Source != designSrcDTB {
+		t.Fatalf("往返解析失败, got %+v ok=%v", l, ok)
+	}
+}
+
 func TestReadDesignOverrideUAh(t *testing.T) {
 	dir := t.TempDir()
 	if v, err := readDesignOverrideUAh(dir); v != 0 || err != nil {
@@ -146,10 +261,10 @@ func TestCachedDTBatteryCapacity(t *testing.T) {
 	const now = int64(1_800_000_000)
 
 	calls := stubDesignDtbProbe(t, 3_220_000, nil)
-	if v := cachedDTBatteryCapacity(st, now); v != 3_220_000 {
+	if v := cachedDTBatteryCapacity(st, now, true); v != 3_220_000 {
 		t.Fatalf("首次探测应返回 3220000, got %d", v)
 	}
-	if v := cachedDTBatteryCapacity(st, now+10); v != 3_220_000 || *calls != 1 {
+	if v := cachedDTBatteryCapacity(st, now+10, true); v != 3_220_000 || *calls != 1 {
 		t.Fatalf("命中缓存不应再探测, got %d calls=%d", v, *calls)
 	}
 }
@@ -160,14 +275,14 @@ func TestCachedDTBatteryCapacityRetriesAfterMiss(t *testing.T) {
 	const now = int64(1_800_000_000)
 
 	calls := stubDesignDtbProbe(t, 0, nil)
-	if v := cachedDTBatteryCapacity(st, now); v != 0 {
+	if v := cachedDTBatteryCapacity(st, now, true); v != 0 {
 		t.Fatalf("未找到时应返回 0, got %d", v)
 	}
-	if v := cachedDTBatteryCapacity(st, now+3600); v != 0 || *calls != 1 {
+	if v := cachedDTBatteryCapacity(st, now+3600, true); v != 0 || *calls != 1 {
 		t.Fatalf("重试窗口内应直接返回 0 不再探测, got %d calls=%d", v, *calls)
 	}
 	// 过了重试间隔再探一次（节点可能后来才就绪/换了机型对应树）。
-	cachedDTBatteryCapacity(st, now+designDtbRetrySecs+1)
+	cachedDTBatteryCapacity(st, now+designDtbRetrySecs+1, true)
 	if *calls != 2 {
 		t.Fatalf("超过重试间隔应再探测一次, calls=%d", *calls)
 	}
@@ -180,7 +295,7 @@ func TestResolveDesignCapacityManualWins(t *testing.T) {
 	writeFile(t, filepath.Join(dataDir, designOverrideFile), "3305")
 
 	calls := stubDesignDtbProbe(t, 3_220_000, nil)
-	got := resolveDesignCapacity(st, dataDir, 4_508_000, 2_825_000, 1_800_000_000)
+	got := resolveDesignCapacity(st, dataDir, 4_508_000, 2_825_000, 1_800_000_000, true)
 	if got.Source != designSrcManual || got.UAh != 3_305_000 {
 		t.Fatalf("手动覆盖应优先, got %+v", got)
 	}
@@ -196,7 +311,7 @@ func TestResolveDesignCapacityBadOverride(t *testing.T) {
 	writeFile(t, filepath.Join(dataDir, designOverrideFile), "oops")
 
 	stubDesignDtbProbe(t, 0, nil)
-	got := resolveDesignCapacity(st, dataDir, 4_508_000, 2_825_000, 1_800_000_000)
+	got := resolveDesignCapacity(st, dataDir, 4_508_000, 2_825_000, 1_800_000_000, true)
 	if got.Source != designSrcSysfs || got.UAh != 4_508_000 {
 		t.Fatalf("覆盖文件非法时应退回自动裁决, got %+v", got)
 	}

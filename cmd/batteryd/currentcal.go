@@ -30,6 +30,16 @@ const (
 	// kvCurrentScale 学习到的电流刻度（µA/原始单位，如 "1"、"1000"）。
 	// 缺失或非法 ⇒ 未校准，退回 NormCurrentUAWithFull 的 charge_full 锚点逻辑。
 	kvCurrentScale = "cur_scale"
+	// kvCurrentScaleVer 校准版本：每次采纳新刻度 +1，事件与诊断可追溯。
+	kvCurrentScaleVer = "cur_scale_ver"
+	// kvCurrentScaleCand/kvCurrentScaleCandN 待确认的刻度变化与连续确认次数：
+	// 已学刻度只被单次异常会话改写的风险很高，变化需要连续
+	// curScaleConfirmSessions 次会话给出同一刻度才采纳；首次学习（无旧刻度）
+	// 仍立即生效。
+	kvCurrentScaleCand  = "cur_scale_cand"
+	kvCurrentScaleCandN = "cur_scale_cand_n"
+	// curScaleConfirmSessions 已学刻度变化所需的连续确认次数。
+	curScaleConfirmSessions = 3
 	// curScaleSnapTol 比值吸附容差（log10）：0.4 decade，对应 ×0.40~×2.51。
 	// 容差只用于单位/数量级吸附，不精校传感器增益：正常设备电流积分相对电量计
 	// 偏低 5~15%，落进 ×1 的吸附区；mA 节点落进 ×1000。积分与电量计的比值还会

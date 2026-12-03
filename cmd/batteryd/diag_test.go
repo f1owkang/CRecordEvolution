@@ -147,17 +147,17 @@ func TestRenderDiag(t *testing.T) {
 	for _, want := range []string{
 		"CRecordEvolution diag", "已脱敏",
 		"module=1.3.6(35) channel=stable root=KernelSU android=16(sdk36) abi=arm64",
-		"daemon=1.3.6(35) age=12s stale=1",
+		"daemon=1.3.6(35) age=12s up=— sample=— stale=1",
 		"device=OnePlus PJE110 (aston)",
-		"calib=x1000 ma anchor=x1 I_node=",
+		"calib=x1000 ma anchor=x1 ver=— cand=— I_node=",
 		"est=5273mAh samples=12 last_tick=",
-		"quality=ok spread=15% ema/mid/dis/full=5273mAh/5300mAh/5280mAh/5500mAh",
+		"quality=ok spread=15% grade=— ch=0 stale=0 cal=0 ema/mid/dis/full=5273mAh/5300mAh/5280mAh/5500mAh",
 		"live=status=Charging cap=42% Iraw=7000 I=7.00A V=4.21V T=31.5C cc=2341mAh",
 		"kernel=full=5500mAh design=5500mAh cycles=210",
 		"valid=1", "avgI=7000mA", "ua=14280000µA·s", "cc=3850011", "src=cc", "est=5273mAh",
 		"valid=0 reason=out_of_window", "src=?",
 		"discharge=", "released=3308mAh implied=4531mAh",
-		"events7d=cur_cal=1 cur_cal_fail=0 cur_backfill_fail=0 counter_scale=2 quality_warn=0 quality_stale=0 tick_error=0 sample_fail=0 cc_unit_repair=0 cc_unit_repair_fail=0",
+		"events7d=cur_cal=1 cur_cal_fail=0 cur_backfill_fail=0 counter_scale=2 quality_warn=0 quality_stale=0 tick_error=0 tick_fatal=0 settle_retry=0 sample_fail=0 cc_unit_repair=0 cc_unit_repair_fail=0",
 		"last_event=", "(3d)", "counter_scale:", "保留电量计",
 		"log=[10-28 20:05:12]",
 	} {
@@ -178,7 +178,7 @@ func TestRenderDiag(t *testing.T) {
 		CounterNode: "/sys/class/power_supply/battery/charge_counter",
 		AnchorScale: &anchor, Unit: "ua", Raw: &raw, UA: &ua,
 	}
-	if got := renderDiag(in); !strings.Contains(got, "calib=auto ua anchor=x1 I_node=") {
+	if got := renderDiag(in); !strings.Contains(got, "calib=auto ua anchor=x1 ver=— cand=— I_node=") {
 		t.Fatalf("未校准 calib 行不符:\n%s", got)
 	}
 	// cc=0 的历史行显示 —，避免误读为“零充入”。
@@ -197,7 +197,7 @@ func TestRenderDiagDaemonLine(t *testing.T) {
 		t.Fatalf("心跳缺失不应输出 daemon 行:\n%s", out)
 	}
 	base.Daemon = &daemonInfo{Version: "1.3.8(37)"}
-	if out := renderDiag(base); !strings.Contains(out, "daemon=1.3.8(37) age=— stale=0") {
+	if out := renderDiag(base); !strings.Contains(out, "daemon=1.3.8(37) age=— up=— sample=— stale=0") {
 		t.Fatalf("缺 ts 的 daemon 行不符:\n%s", out)
 	}
 }

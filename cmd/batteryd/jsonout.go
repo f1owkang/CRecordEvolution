@@ -22,6 +22,8 @@ type sessionEntry struct {
 	EstMah   *int64   `json:"est_mah"`
 	Valid    bool     `json:"valid"`
 	TempAvg  *int64   `json:"temp_avg"`
+	TempMin  *int64   `json:"temp_min,omitempty"`
+	TempMax  *int64   `json:"temp_max,omitempty"`
 	CRate    *float64 `json:"c_rate"`
 	// InvalidReason 未参与估算的机器可读原因（delta_lt_20 / temp_out_of_range /
 	// out_of_window / outlier）；有效会话与旧数据无此字段（缺失即省略）
@@ -68,11 +70,22 @@ type CalibInfo struct {
 	Unit        string   `json:"current_unit,omitempty"`
 	Raw         *int64   `json:"raw_current,omitempty"`
 	UA          *int64   `json:"current_ua,omitempty"`
+	// 校准版本与待确认候选：仅诊断展示；变化要连续
+	// curScaleConfirmSessions 次会话确认，CandScale/CandN 给出观察进度。
+	ScaleVer  *int64   `json:"current_scale_ver,omitempty"`
+	CandScale *float64 `json:"current_scale_cand,omitempty"`
+	CandN     *int64   `json:"current_scale_cand_n,omitempty"`
 }
+
+// jsonProtocolVersion 是 WebUI 读取的 JSON 协议版本：新增/改变语义的顶层字段
+// 时递增，前端遇到更高版本会拒绝而不是按旧结构误读。
+const jsonProtocolVersion = 1
 
 // jsonDoc 是 `batteryd json` 的输出结构；字段全为指针或 omitempty，缺失即省略。
 type jsonDoc struct {
-	Channel string `json:"channel"`
+	// Protocol 协议版本（见 jsonProtocolVersion）
+	Protocol int    `json:"protocol"`
+	Channel  string `json:"channel"`
 	// Version 为模块版本（"1.3.6(35)"），WebUI 关于页展示；读不到时省略。
 	Version         string   `json:"version,omitempty"`
 	DesignMah       *int64   `json:"design_mah"`
@@ -98,9 +111,21 @@ type jsonDoc struct {
 	// WeeksTo80 按显著衰减斜率推算降到设计容量 80% 的周数；趋势不显著、
 	// 未采信估算或方向不为衰减时省略（旧前端忽略未知字段）。
 	WeeksTo80 *int64 `json:"weeks_to_80,omitempty"`
+	// WeeksTo80Lo/Hi 剩余寿命预测区间（斜率分位推出）；无有界区间时省略。
+	WeeksTo80Lo *int64 `json:"weeks_to_80_lo,omitempty"`
+	WeeksTo80Hi *int64 `json:"weeks_to_80_hi,omitempty"`
 	// Quality 通道互检（各路容量口径互相印证）；可用路数 <2 时整体省略，
 	// 旧前端忽略未知字段，缺失即省略纪律不破坏
 	Quality *Quality `json:"quality,omitempty"`
+	// Device 设备适配自检（节点/电芯/单位/设计容量来源/功能支持）
+	Device *DeviceInfo `json:"device,omitempty"`
+	// EstSource/EstUpdated/EstAgeSec 最近一次采信会话的电量来源与估算更新时间
+	EstSource  string `json:"est_source,omitempty"`
+	EstUpdated *int64 `json:"est_updated,omitempty"`
+	EstAgeSec  *int64 `json:"est_age_sec,omitempty"`
+	// Evidence 健康度证据链（状态 + 样本/会话/算法/校准/电池档案）；
+	// 无可用数据时省略，旧前端忽略未知字段。
+	Evidence *CapacityEvidence `json:"evidence,omitempty"`
 	// Calib 电流刻度校准诊断（采样节点 / 学习刻度 / 当前读数）；节点全缺失时省略
 	Calib *CalibInfo `json:"calib,omitempty"`
 	// DupRepair 多 daemon 遗留重复记录的累计清理结果；从未清理过时省略
@@ -172,6 +197,14 @@ func convSession(se Session) sessionEntry {
 	if se.TempAvg > 0 {
 		t := se.TempAvg
 		e.TempAvg = &t
+	}
+	if se.TempMin > 0 {
+		t := se.TempMin
+		e.TempMin = &t
+	}
+	if se.TempMax > 0 {
+		t := se.TempMax
+		e.TempMax = &t
 	}
 	if se.CRate > 0 {
 		e.CRate = finitePtr(&se.CRate)
@@ -259,6 +292,7 @@ func convArchive(rows []DailyRow) []archiveEntry {
 // 心跳文件解析得到。
 func RenderJSON(ch string, d Design, snap Snapshot, recent []TsVal, sess []sessionEntry, rests []restEntry, ccct []ccctEntry, icaPeaks []icaEntry, disch []dischargeEntry, live *liveInfo, daemon *daemonInfo, samplesN int64, now time.Time) ([]byte, error) {
 	doc := jsonDoc{
+		Protocol:        jsonProtocolVersion,
 		Channel:         ch,
 		Version:         snap.Version,
 		Samples:         snap.Samples,
@@ -268,6 +302,8 @@ func RenderJSON(ch string, d Design, snap Snapshot, recent []TsVal, sess []sessi
 		TrendState:      snap.TrendState,
 		TrendSpanDay:    snap.TrendSpanDay,
 		WeeksTo80:       snap.WeeksTo80,
+		WeeksTo80Lo:     snap.WeeksTo80Lo,
+		WeeksTo80Hi:     snap.WeeksTo80Hi,
 		EstMahSigma:     finitePtr(snap.SigmaMah),
 		Updated:         now.Format("2006-01-02 15:04:05"),
 		SamplesN:        samplesN,
@@ -293,16 +329,26 @@ func RenderJSON(ch string, d Design, snap Snapshot, recent []TsVal, sess []sessi
 		doc.EstMah = &mah
 	}
 	doc.Quality = snap.Quality
+	doc.Device = snap.Device
+	doc.EstSource = snap.EstSource
+	if snap.EstUpdated > 0 {
+		updated := snap.EstUpdated
+		doc.EstUpdated = &updated
+		if age := now.Unix() - updated; age >= 0 {
+			doc.EstAgeSec = &age
+		}
+	}
 	doc.Calib = snap.Calib
 	doc.DupRepair = snap.DupRepair
+	doc.Evidence = snap.Evidence
 	doc.Live = live
 	doc.Daemon = daemon
 	// estimates 表存 µAh，convEstimates 统一换算为 mAh 展示
 	doc.Recent = convEstimates(recent)
-	// 趋势线端点与 recent 用同一份数据拟合，保证概览趋势图里虚线与数据点同一
-	// 时间窗、同一锚点（见 cmd/batteryd/trend.go 的 FitTrend）。stats() 判定显著
-	// 才下发 trend_mah_per_week，这里保持一致；不显著时不画虚线。
-	if snap.TrendMahPerWeek != nil {
+	// 趋势线端点：优先使用 stats() 用日级长期趋势投影到 recent 时间轴的结果；
+	// 旧调用方/测试未填 Snapshot 端点时退回按 recent 拟合（保持既有行为）。
+	doc.TrendFromMah, doc.TrendToMah = snap.TrendFromMah, snap.TrendToMah
+	if snap.TrendMahPerWeek != nil && doc.TrendFromMah == nil {
 		if tr, ok := FitTrend(recent); ok {
 			from := int64(math.Round(tr.FitFromUAh / 1000))
 			to := int64(math.Round(tr.FitToUAh / 1000))

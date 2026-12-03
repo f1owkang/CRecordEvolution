@@ -1,0 +1,141 @@
+package main
+
+import (
+	"encoding/json"
+	"path/filepath"
+	"testing"
+	"time"
+)
+
+func TestParseSessionArgs(t *testing.T) {
+	if ts, kind, err := parseSessionArgs([]string{"1800000000"}); err != nil || ts != 1_800_000_000 || kind != "" {
+		t.Fatalf("parseSessionArgs = (%d,%v)", ts, err)
+	}
+	if _, kind, err := parseSessionArgs([]string{"1800000000", "discharge"}); err != nil || kind != "discharge" {
+		t.Fatalf("parseSessionArgs discharge = (%q,%v)", kind, err)
+	}
+	for _, args := range [][]string{nil, {"abc"}, {"0"}, {"-1"}, {"1", "2"}} {
+		if _, _, err := parseSessionArgs(args); err == nil {
+			t.Fatalf("非法参数 %v 应报错", args)
+		}
+	}
+}
+
+// 会话详情：充电记录 + 时段采样 + 采信/拒绝原因；放电记录同样可查。
+func TestBuildSessionDetail(t *testing.T) {
+	s := openTestStore(t, filepath.Join(t.TempDir(), "session.db"))
+	defer func() { _ = s.Close() }()
+
+	const end = int64(1_800_000_000)
+	if _, err := s.InsertSession(Session{
+		StartTs: end - 3600, EndTs: end, StartCap: 20, EndCap: 80,
+		AccUAs: 2_160_000_000, CounterUAh: 3_000_000, TempAvg: 31, Valid: true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	for _, ts := range []int64{end - 3600, end - 1800, end} {
+		if err := s.InsertSampleFull(SampleRow{
+			TS: ts, UA: 2_400_000, UV: 4_100_000, Cap: 50, CounterUAh: 3_000_000, TempC: 31, Screen: screenOn,
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	doc, err := buildSessionDetail(s, end, "")
+	if err != nil {
+		t.Fatalf("buildSessionDetail: %v", err)
+	}
+	if doc.Charge == nil || doc.Discharge != nil || doc.Reason != "valid" {
+		t.Fatalf("充电详情不符: %+v", doc)
+	}
+	if len(doc.Samples) != 3 || doc.Samples[0].UA != 2_400_000 || doc.Samples[0].UV != 4_100_000 ||
+		doc.Samples[0].TempC != 31 || doc.Samples[0].Screen != "on" {
+		t.Fatalf("采样曲线不符: %+v", doc.Samples)
+	}
+
+	// 无效会话带拒绝原因。
+	const badEnd = end + 7200
+	if _, err := s.InsertSession(Session{
+		StartTs: badEnd - 600, EndTs: badEnd, StartCap: 10, EndCap: 20,
+		Valid: false, InvalidReason: "delta_lt_20",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	bad, err := buildSessionDetail(s, badEnd, "")
+	if err != nil || bad.Reason != "delta_lt_20" {
+		t.Fatalf("无效会话详情 = %+v, err=%v", bad, err)
+	}
+
+	// 只有放电记录时也能查，时间范围由 secs 反推。
+	const disEnd = end + 100
+	if err := s.InsertDischarge(DischargeRow{
+		TS: disEnd, Secs: 100, UAh: 1_000_000, StartCap: 80, EndCap: 70,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	disDoc, err := buildSessionDetail(s, disEnd, "")
+	if err != nil {
+		t.Fatalf("buildSessionDetail(discharge): %v", err)
+	}
+	if disDoc.Discharge == nil || disDoc.Charge != nil || disDoc.Reason != "valid" {
+		t.Fatalf("放电详情不符: %+v", disDoc)
+	}
+	if _, err := buildSessionDetail(s, end+999999, ""); err == nil {
+		t.Fatal("不存在的会话应报错")
+	}
+	if err := s.InsertDischarge(DischargeRow{TS: end, Secs: 1800, UAh: 500_000}); err != nil {
+		t.Fatal(err)
+	}
+	collision, err := buildSessionDetail(s, end, "discharge")
+	if err != nil || collision.Discharge == nil || collision.Charge != nil || len(collision.Samples) != 2 {
+		t.Fatalf("同秒结束的放电详情 = %+v, err=%v", collision, err)
+	}
+	if _, err := buildSessionDetail(s, disEnd, "charge"); err == nil {
+		t.Fatal("指定充电时不能退回同时间的放电记录")
+	}
+}
+
+// 设备自检与估算解释字段进入 json 出口；采样点抽稀保留首末点。
+func TestDeviceInfoAndEstimateExplanationJSON(t *testing.T) {
+	now := time.Unix(1_800_000_000, 0)
+	scale := 1000.0
+	snap := Snapshot{
+		EstUAh:     intPtr(4_800_000),
+		EstSource:  "counter",
+		EstUpdated: now.Unix() - 120,
+		Device: &DeviceInfo{
+			Supply: "battery", CellsReport: 2, CellsPhysical: 2,
+			CurrentUnit: "ma", CurrentScale: &scale, CounterUnit: "uah",
+			DesignSource: "sysfs", Calibrated: true,
+			Features: []DeviceFeature{{Key: "charge_session", OK: true}},
+		},
+	}
+	b, err := RenderJSON("stable", Design{DesignMah: 5000, HasDesign: true}, snap,
+		nil, nil, nil, nil, nil, nil, nil, nil, 0, now)
+	if err != nil {
+		t.Fatalf("RenderJSON: %v", err)
+	}
+	var doc map[string]any
+	if err := json.Unmarshal(b, &doc); err != nil {
+		t.Fatal(err)
+	}
+	if doc["est_source"] != "counter" || doc["est_age_sec"] != float64(120) {
+		t.Fatalf("估算解释字段不符: %v/%v", doc["est_source"], doc["est_age_sec"])
+	}
+	dev, ok := doc["device"].(map[string]any)
+	if !ok || dev["supply"] != "battery" || dev["cells_report"] != float64(2) ||
+		dev["counter_unit"] != "uah" || dev["design_source"] != "sysfs" {
+		t.Fatalf("设备自检字段不符: %v", doc["device"])
+	}
+	if feats, ok := dev["features"].([]any); !ok || len(feats) != 1 {
+		t.Fatalf("功能列表不符: %v", dev["features"])
+	}
+
+	rows := make([]SampleRow, 10)
+	for i := range rows {
+		rows[i].TS = int64(i)
+	}
+	got := downsampleSessionSamples(rows, 4)
+	if len(got) != 4 || got[0].TS != 0 || got[3].TS != 9 {
+		t.Fatalf("抽稀应保留首末点: %+v", got)
+	}
+}

@@ -11,7 +11,7 @@ import (
 func newTestSysFS(t *testing.T) SysFS {
 	t.Helper()
 	base := t.TempDir()
-	return SysFS{Base: base, devices: filepath.Join(base, "devices")}
+	return SysFS{Base: base, Devices: filepath.Join(base, "devices")}
 }
 
 func writeFile(t *testing.T, path, content string) {
@@ -40,7 +40,7 @@ func TestSysFSFindNodeFixedPath(t *testing.T) {
 
 func TestSysFSFindNodeFallback(t *testing.T) {
 	s := newTestSysFS(t)
-	want := filepath.Join(s.devices, "power_supply", "bms", "charge_full")
+	want := filepath.Join(s.Devices, "power_supply", "bms", "charge_full")
 	writeFile(t, want, "5000000\n")
 
 	got, err := s.FindNode("charge_full")
@@ -58,6 +58,123 @@ func TestSysFSFindNodeNotFound(t *testing.T) {
 	_, err := s.FindNode("no_such_node")
 	if !errors.Is(err, ErrNodeNotFound) {
 		t.Fatalf("双失败应返回 ErrNodeNotFound, got %v", err)
+	}
+}
+
+// 设备级识别：power_supply 里同时存在 usb 与 battery 时，
+// current_now 必须来自电池设备，不能误读 USB 的电流。
+func TestSysFSFindNodePrefersBatteryDevice(t *testing.T) {
+	s := newTestSysFS(t)
+	usb := filepath.Join(s.Base, "usb")
+	battery := filepath.Join(s.Base, "battery")
+	writeFile(t, filepath.Join(usb, "type"), "USB\n")
+	writeFile(t, filepath.Join(usb, "current_now"), "1\n")
+	writeFile(t, filepath.Join(usb, "voltage_now"), "1\n")
+	writeFile(t, filepath.Join(usb, "status"), "Charging\n")
+	writeFile(t, filepath.Join(battery, "type"), "Battery\n")
+	writeFile(t, filepath.Join(battery, "current_now"), "2000000\n")
+	writeFile(t, filepath.Join(battery, "capacity"), "50\n")
+
+	got, err := s.FindNode("current_now")
+	if err != nil {
+		t.Fatalf("FindNode: %v", err)
+	}
+	if got != filepath.Join(battery, "current_now") {
+		t.Fatalf("应读电池设备的 current_now, got %q", got)
+	}
+	if s.BatterySupply() != battery {
+		t.Fatalf("BatterySupply = %q, want %q", s.BatterySupply(), battery)
+	}
+}
+
+// 厂商兼容配置：Prefer 指定的设备目录优先于自动评分（针对识别不可靠的机型）。
+func TestSysFSFindNodePreferOverride(t *testing.T) {
+	s := newTestSysFS(t)
+	writeFile(t, filepath.Join(s.Base, "battery", "type"), "Battery\n")
+	writeFile(t, filepath.Join(s.Base, "battery", "temp"), "250\n")
+	writeFile(t, filepath.Join(s.Base, "bms", "type"), "Battery\n")
+	writeFile(t, filepath.Join(s.Base, "bms", "temp"), "280\n")
+
+	s.Prefer = "bms"
+	got, err := s.FindNode("temp")
+	if err != nil {
+		t.Fatalf("FindNode: %v", err)
+	}
+	if got != filepath.Join(s.Base, "bms", "temp") {
+		t.Fatalf("Prefer 应优先, got %q", got)
+	}
+	// 绝对路径同样支持
+	s.Prefer = filepath.Join(s.Base, "battery")
+	if got, _ = s.FindNode("temp"); got != filepath.Join(s.Base, "battery", "temp") {
+		t.Fatalf("绝对路径 Prefer 应优先, got %q", got)
+	}
+}
+
+// 没有 power_supply 可枚举时，全树兜底也要按父目录的电池特征选，而不是第一个
+// 同名节点（usb 在前、battery 在后）。
+func TestSysFSFindNodeScanScoresBatteryParent(t *testing.T) {
+	s := newTestSysFS(t)
+	usb := filepath.Join(s.Devices, "platform", "usb", "power_supply", "usb")
+	battery := filepath.Join(s.Devices, "platform", "battery", "power_supply", "bms")
+	writeFile(t, filepath.Join(usb, "current_now"), "1\n")
+	writeFile(t, filepath.Join(usb, "voltage_now"), "1\n")
+	writeFile(t, filepath.Join(battery, "current_now"), "2000000\n")
+	writeFile(t, filepath.Join(battery, "charge_full"), "5000000\n")
+
+	got, err := s.FindNode("current_now")
+	if err != nil {
+		t.Fatalf("FindNode: %v", err)
+	}
+	if got != filepath.Join(battery, "current_now") {
+		t.Fatalf("全树兜底应选电池特征更强的父目录, got %q", got)
+	}
+}
+
+// 真实内核的 /sys/class/power_supply/<name> 是指向设备目录的符号链接：
+// 设备级枚举必须跟随链接（os.Stat），不能因为 DirEntry.IsDir()==false 跳过。
+func TestSysFSPowerSupplySymlink(t *testing.T) {
+	s := newTestSysFS(t)
+	target := filepath.Join(t.TempDir(), "device", "battery")
+	writeFile(t, filepath.Join(target, "type"), "Battery\n")
+	writeFile(t, filepath.Join(target, "capacity"), "50\n")
+	writeFile(t, filepath.Join(target, "current_now"), "1000000\n")
+	if err := os.Symlink(target, filepath.Join(s.Base, "battery")); err != nil {
+		t.Skipf("当前环境无法创建目录符号链接（%v）；真实设备上该条目就是链接", err)
+	}
+	got, err := s.FindNode("current_now")
+	if err != nil {
+		t.Fatalf("FindNode(符号链接设备): %v", err)
+	}
+	if got != filepath.Join(s.Base, "battery", "current_now") {
+		t.Fatalf("应通过 power_supply 链接解析节点, got %q", got)
+	}
+	if s.BatterySupply() != filepath.Join(s.Base, "battery") {
+		t.Fatalf("BatterySupply 应识别链接目录, got %q", s.BatterySupply())
+	}
+}
+
+func TestReadBatterySupplyPref(t *testing.T) {
+	dir := t.TempDir()
+	cases := []struct {
+		content string
+		want    string
+	}{
+		{"bms\n", "bms"},
+		{" /sys/class/power_supply/battery \n", "/sys/class/power_supply/battery"},
+		{"", ""},
+		{"../../etc/passwd", ""},
+		{"/etc/passwd", ""},
+		{"a/b", ""},
+		{"bms\x00x", ""},
+	}
+	for _, tc := range cases {
+		writeFile(t, filepath.Join(dir, batterySupplyFile), tc.content)
+		if got := readBatterySupplyPref(dir); got != tc.want {
+			t.Fatalf("content=%q: got %q, want %q", tc.content, got, tc.want)
+		}
+	}
+	if got := readBatterySupplyPref(t.TempDir()); got != "" {
+		t.Fatalf("文件缺失应返回空, got %q", got)
 	}
 }
 
@@ -271,9 +388,12 @@ func TestTickStrikeIgnoresSysfsTransient(t *testing.T) {
 	if _, kill := tickStrike(tickFailMax-1, errStub{}); !kill {
 		t.Fatal("普通错误达上限应 kill")
 	}
-	// SettleError 走安全侧：不计数、立即终止（结算失败可能脏数据，重启 daemon）
-	if _, dead := tickStrike(tickFailMax-1, &SettleError{Err: errStub{}}); !dead {
-		t.Fatal("SettleError 应立即终止 daemon")
+	// SettleError 先退避重试，连败到 settleRetryMax 才终止
+	if _, dead := tickStrike(0, &SettleError{Err: errStub{}}); dead {
+		t.Fatal("首次结算失败应先重试")
+	}
+	if _, dead := tickStrike(settleRetryMax-1, &SettleError{Err: errStub{}}); !dead {
+		t.Fatal("结算连败到 settleRetryMax 应终止 daemon")
 	}
 }
 

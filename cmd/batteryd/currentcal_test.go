@@ -553,8 +553,9 @@ func TestNormalMicroampDeviceStaysCalibratedToOne(t *testing.T) {
 	}
 }
 
-// 系统 OTA 改变 current_now 单位后，旧刻度必须能被下一个采信会话覆盖（否则会
-// 永久按旧量纲放大/缩小 1000 倍）。这里模拟「已存 ×1000，但节点报 µA」。
+// 系统 OTA 改变 current_now 单位后，旧刻度必须能被后续采信会话覆盖（否则会
+// 永久按旧量纲放大/缩小 1000 倍）。这里模拟「已存 ×1000，但节点报 µA」：单次
+// 会话只记候选，连续 curScaleConfirmSessions 次后采纳 ×1。
 func TestCurrentScaleRecalibratesAfterUnitChange(t *testing.T) {
 	r := newPipeRig(t)
 	writeFile(t, filepath.Join(r.fs.Base, "battery", "charge_full"), fmtNode(5_500_000))
@@ -570,28 +571,35 @@ func TestCurrentScaleRecalibratesAfterUnitChange(t *testing.T) {
 	r.rebuildPipeline() // 加载旧刻度 1000
 
 	cc := int64(6_000_000)
-	putCounter(t, r, cc)
-	for i := int64(0); i <= 60; i++ {
-		r.put(20+i, 2_400_000, 4_100_000)
-		if i > 0 {
-			cc += 40_000
-			putCounter(t, r, cc)
+	for round := 1; round <= curScaleConfirmSessions; round++ {
+		putCounter(t, r, cc)
+		for i := int64(0); i <= 60; i++ {
+			r.put(20+i, 2_400_000, 4_100_000)
+			if i > 0 {
+				cc += 40_000
+				putCounter(t, r, cc)
+			}
+			r.step("Charging")
 		}
-		r.step("Charging")
-	}
-	// 旧刻度 1000 仍在时，满电停流（raw 0）才能走去抖结算：此时 tailCurrent 不会
-	// 把停流误判成尾段充电；结算时按新行为重学刻度。
-	r.put(80, 0, 4_100_000)
-	for k := 0; k < 3; k++ {
-		if out := r.step("Full"); out.SessionSettled {
-			break
+		// 旧刻度 1000 仍在时，满电停流（raw 0）才能走去抖结算：此时 tailCurrent
+		// 不会把停流误判成尾段充电；结算时按新行为记候选/重学刻度。
+		r.put(80, 0, 4_100_000)
+		for k := 0; k < 3; k++ {
+			if out := r.step("Full"); out.SessionSettled {
+				break
+			}
 		}
+		// 会话结束后把电量放回 20%，下一轮重新开账（同一块电池连续三次会话）。
+		r.put(20, 2_400_000, 4_100_000)
 	}
-	if sess := onlySession(t, r.st); !sess.Valid {
-		t.Fatalf("单位恢复后会话不应被拒，reason=%s", sess.InvalidReason)
+	if n := countRows(t, r.st, "sessions"); n != curScaleConfirmSessions {
+		t.Fatalf("应有 %d 个会话, got %d", curScaleConfirmSessions, n)
 	}
 	if got, ok := kvString(t, r.st, kvCurrentScale); !ok || got != "1" {
-		t.Fatalf("OTA 改单位后 kv[cur_scale] = (%q,%v), want (\"1\",true)", got, ok)
+		t.Fatalf("OTA 改单位并连续确认后 kv[cur_scale] = (%q,%v), want (\"1\",true)", got, ok)
+	}
+	if got := kvInt(r.st, kvCurrentScaleVer); got != 2 {
+		t.Fatalf("覆盖旧刻度后版本 = %d, want 2", got)
 	}
 }
 
@@ -627,9 +635,9 @@ func TestSessionRawUAsPersistsAcrossRestart(t *testing.T) {
 		r.put(50+i, iUA, 4_100_000)
 		r.step("Charging")
 	}
-	// 5 拍 × 60s × 2.5A = 7.5e8 原始单位·秒
+	// 5 拍 2.5A：首拍不积分，4 个梯形区间 × 60s × 2.5A = 6e8 原始单位·秒
 	before := kvInt(r.st, kvSessRawUAs)
-	if want := int64(5 * 60 * iUA); before != want {
+	if want := int64(4 * 60 * iUA); before != want {
 		t.Fatalf("重启前 kv[sess_raw_uas] = %d, want %d", before, want)
 	}
 	r.rebuildPipeline() // 进程重启：会话由 restoreSession 拉起
@@ -643,12 +651,105 @@ func TestSessionRawUAsPersistsAcrossRestart(t *testing.T) {
 	}
 }
 
+// 已学刻度的变化必须连续多次会话确认：单次异常会话不得改写
+// 长期刻度；候选与次数持久化，与旧刻度一致的会话会作废候选。
+func TestCurrentScaleChangeRequiresConfirmation(t *testing.T) {
+	r := newPipeRig(t)
+	if err := r.st.KVSet(kvCurrentScale, "1000"); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.st.KVSet(kvCurrentScaleVer, "1"); err != nil {
+		t.Fatal(err)
+	}
+	// 比值 1（电量计/原始积分 = 1）⇒ 候选刻度 ×1。
+	const rawUAs = int64(5_000_000) * 3600
+	const counterUAh = int64(5_000_000)
+	for i := 1; i <= curScaleConfirmSessions; i++ {
+		scale, learned := r.p.learnCurrentScaleFromSession(rawUAs, counterUAh)
+		if i < curScaleConfirmSessions {
+			if learned {
+				t.Fatalf("第 %d 次会话不应立即改写已学刻度", i)
+			}
+			if got := kvInt(r.st, kvCurrentScaleCandN); got != int64(i) {
+				t.Fatalf("候选确认次数 = %d, want %d", got, i)
+			}
+			if got, _ := kvString(t, r.st, kvCurrentScale); got != "1000" {
+				t.Fatalf("确认前 cur_scale 应保持 1000, got %q", got)
+			}
+			continue
+		}
+		if !learned || scale != 1 {
+			t.Fatalf("第 %d 次应采纳候选 ×1, got (%v,%v)", i, scale, learned)
+		}
+	}
+	if got, _ := kvString(t, r.st, kvCurrentScale); got != "1" {
+		t.Fatalf("确认后 cur_scale = %q, want \"1\"", got)
+	}
+	if got := kvInt(r.st, kvCurrentScaleVer); got != 2 {
+		t.Fatalf("校准版本 = %d, want 2", got)
+	}
+	if got := kvInt(r.st, kvCurrentScaleCandN); got != 0 {
+		t.Fatalf("采纳后候选次数应清零, got %d", got)
+	}
+	// 事件只落一条采纳记录，且带版本号与原始读数。
+	var detail string
+	if err := r.st.db.QueryRow(`SELECT detail FROM events WHERE kind='cur_cal' ORDER BY rowid DESC LIMIT 1`).Scan(&detail); err != nil {
+		t.Fatalf("应有 cur_cal 事件: %v", err)
+	}
+	for _, want := range []string{"ver=2", strconv.FormatInt(rawUAs, 10), "电量计=5000000"} {
+		if !strings.Contains(detail, want) {
+			t.Fatalf("cur_cal detail 缺 %q: %q", want, detail)
+		}
+	}
+}
+
+// 与旧刻度一致的会话应作废观察中的候选，避免旧刻度与候选交替出现时被误采纳。
+func TestCurrentScaleCandidateResetByMatchingSession(t *testing.T) {
+	r := newPipeRig(t)
+	if err := r.st.KVSet(kvCurrentScale, "1000"); err != nil {
+		t.Fatal(err)
+	}
+	// 一次 ×1 候选（1/3）。
+	if _, learned := r.p.learnCurrentScaleFromSession(5_000_000*3600, 5_000_000); learned {
+		t.Fatal("单次候选不应采纳")
+	}
+	if got := kvInt(r.st, kvCurrentScaleCandN); got != 1 {
+		t.Fatalf("候选次数 = %d, want 1", got)
+	}
+	// 再来一次与旧刻度一致的会话（比值 1000）⇒ 清空候选。
+	if _, learned := r.p.learnCurrentScaleFromSession(3_600_000, 1_000_000); learned {
+		t.Fatal("与旧刻度一致不应触发采纳")
+	}
+	if got := kvInt(r.st, kvCurrentScaleCandN); got != 0 {
+		t.Fatalf("匹配旧刻度后候选次数应清零, got %d", got)
+	}
+	// 重新开始计数：一次 ×1 只到 1/3。
+	if _, learned := r.p.learnCurrentScaleFromSession(5_000_000*3600, 5_000_000); learned {
+		t.Fatal("候选重新计数后不应立即采纳")
+	}
+	if got := kvInt(r.st, kvCurrentScaleCandN); got != 1 {
+		t.Fatalf("重新计数 = %d, want 1", got)
+	}
+}
+
+// 首次学习（库中无旧刻度）仍立即生效，否则新机前几个会话没有标尺。
+func TestCurrentScaleFirstLearnImmediate(t *testing.T) {
+	r := newPipeRig(t)
+	scale, learned := r.p.learnCurrentScaleFromSession(3_600_000, 1_000_000)
+	if !learned || scale != 1000 {
+		t.Fatalf("首次学习应立即采纳 ×1000, got (%v,%v)", scale, learned)
+	}
+	if got := kvInt(r.st, kvCurrentScaleVer); got != 1 {
+		t.Fatalf("首次学习版本 = %d, want 1", got)
+	}
+}
+
 // calibInfo 是 WebUI 设置页/问题排障的 JSON 出口：节点齐全时给出路径、当前
 // 原始/归一读数与单位标签，学到刻度后 current_scale/current_unit 同步变化；
 // 节点全缺失且未校准时返回 nil（JSON 省略 calib）。
 func TestCalibInfo(t *testing.T) {
 	base := t.TempDir()
-	fs := SysFS{Base: base, devices: filepath.Join(base, "devices")}
+	fs := SysFS{Base: base, Devices: filepath.Join(base, "devices")}
 	battery := filepath.Join(base, "battery")
 	currentPath := filepath.Join(battery, "current_now")
 	counterPath := filepath.Join(battery, "charge_counter")
@@ -692,7 +793,7 @@ func TestCalibInfo(t *testing.T) {
 	st2 := openTestStore(t, filepath.Join(t.TempDir(), "battery2.db"))
 	defer func() { _ = st2.Close() }()
 	missingBase := t.TempDir()
-	a2 := &app{fs: SysFS{Base: missingBase, devices: filepath.Join(missingBase, "devices")}, st: st2}
+	a2 := &app{fs: SysFS{Base: missingBase, Devices: filepath.Join(missingBase, "devices")}, st: st2}
 	if got := a2.calibInfo(); got != nil {
 		t.Fatalf("节点缺失且未校准时 calibInfo = %+v, want nil", got)
 	}

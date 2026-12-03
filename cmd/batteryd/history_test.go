@@ -42,38 +42,144 @@ func TestParseHistoryArgs(t *testing.T) {
 	}
 }
 
-func TestPaginateHistoryKeepsSameTimestampTogether(t *testing.T) {
-	ev := []historyEvent{
-		{Kind: "charge", TS: 100},
-		{Kind: "discharge", TS: 90},
-		{Kind: "charge", TS: 90},
-		{Kind: "discharge", TS: 80},
+// 摘要聚合下推到 SQL：计数/充入/时长/最新最旧时间戳与旧 Go 汇总口径一致。
+func TestHistoryStats(t *testing.T) {
+	s := openTestStore(t, t.TempDir()+"/battery.db")
+	defer func() { _ = s.Close() }()
+
+	mustSession := func(start, end int64, cc, ua int64, valid bool) {
+		t.Helper()
+		if _, err := s.InsertSession(Session{StartTs: start, EndTs: end, CounterUAh: cc, AccUAs: ua, Valid: valid}); err != nil {
+			t.Fatalf("InsertSession: %v", err)
+		}
 	}
-	page, more, next := paginateHistory(ev, 0, 2)
-	if len(page) != 3 || !more || next != 90 {
-		t.Fatalf("第一页=%d more=%v next=%d，期望 3/true/90", len(page), more, next)
+	mustSession(1000, 4600, 900_000, 0, true)       // 电量计口径 900000µAh
+	mustSession(2000, 3800, 0, 3_600_000_000, true) // 积分回退 1_000_000µAh
+	mustSession(0, 9999, 123, 9_999_999, false)     // 无效会话只计数
+	if err := s.InsertDischarge(DischargeRow{TS: 5000, Secs: 60, UAh: 1_000_000}); err != nil {
+		t.Fatal(err)
 	}
-	page2, more2, next2 := paginateHistory(ev, next, 2)
-	if len(page2) != 1 || more2 || next2 != 0 || page2[0].TS != 80 {
-		t.Fatalf("第二页=%+v more=%v next=%d", page2, more2, next2)
+	for _, ts := range []int64{1000, 2000} {
+		if err := s.InsertSample(ts, 100_000, 3_800_000, 50, 0); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	stats, err := s.HistoryStats(0)
+	if err != nil {
+		t.Fatalf("HistoryStats: %v", err)
+	}
+	if stats.Sessions != 3 || stats.ValidSessions != 2 || stats.Discharges != 1 || stats.Samples != 2 {
+		t.Fatalf("计数 = %+v", stats)
+	}
+	if stats.ChargeUAh != 1_900_000 || stats.SecsSum != 5400 {
+		t.Fatalf("充入/时长 = (%d,%d), want (1900000,5400)", stats.ChargeUAh, stats.SecsSum)
+	}
+	if stats.NewestTs != 9999 || stats.OldestTs != 3800 {
+		t.Fatalf("时间戳范围 = (%d,%d), want (9999,3800)", stats.NewestTs, stats.OldestTs)
 	}
 }
 
-func TestSummarizeCharges(t *testing.T) {
-	rows := []Session{
-		// 电量计口径优先：900000µAh（而不是积分 1000000µAh）
-		{StartTs: 1000, EndTs: 4600, AccUAs: 3_600_000_000, CounterUAh: 900_000, Valid: true},
-		// 无电量计时回退积分：3600000000µA·s ÷ 3600 = 1000000µAh
-		{StartTs: 2000, EndTs: 3800, AccUAs: 3_600_000_000, Valid: true},
-		// 无效会话不参与任何统计
-		{StartTs: 0, EndTs: 9999, AccUAs: 9_999_999, CounterUAh: 123, Valid: false},
+// 分页边界下推：类型筛选、--before 游标与 LIMIT 都由 SQL 完成。
+func TestHistoryEventBoundaries(t *testing.T) {
+	s := openTestStore(t, t.TempDir()+"/battery.db")
+	defer func() { _ = s.Close() }()
+	mustSession := func(end int64) {
+		t.Helper()
+		if _, err := s.InsertSession(Session{StartTs: end - 100, EndTs: end, Valid: true}); err != nil {
+			t.Fatal(err)
+		}
 	}
-	charge, avg, secs := summarizeCharges(rows)
-	if charge != 1_900_000 || avg != 950_000 || secs != 2700 {
-		t.Fatalf("summarizeCharges=(%d,%d,%d) want (1900000,950000,2700)", charge, avg, secs)
+	mustSession(100)
+	mustSession(90)
+	for _, ts := range []int64{90, 80} {
+		if err := s.InsertDischarge(DischargeRow{TS: ts, Secs: 60, UAh: 1}); err != nil {
+			t.Fatal(err)
+		}
 	}
-	if charge, avg, secs := summarizeCharges(nil); charge != 0 || avg != 0 || secs != 0 {
-		t.Fatalf("空输入应为全零，got (%d,%d,%d)", charge, avg, secs)
+
+	cases := []struct {
+		name   string
+		before int64
+		typ    string
+		limit  int
+		want   []HistoryBoundary
+	}{
+		{"all 前两条", 0, "all", 2, []HistoryBoundary{{"charge", 100}, {"charge", 90}}},
+		{"all 游标严格小于", 90, "all", 10, []HistoryBoundary{{"discharge", 80}}},
+		{"仅放电", 0, "discharge", 10, []HistoryBoundary{{"discharge", 90}, {"discharge", 80}}},
+		{"仅充电", 0, "charge", 10, []HistoryBoundary{{"charge", 100}, {"charge", 90}}},
+	}
+	for _, tc := range cases {
+		got, err := s.HistoryEventBoundaries(0, tc.before, tc.typ, tc.limit)
+		if err != nil {
+			t.Fatalf("%s: %v", tc.name, err)
+		}
+		if len(got) != len(tc.want) {
+			t.Fatalf("%s: got %+v, want %+v", tc.name, got, tc.want)
+		}
+		for i := range got {
+			if got[i] != tc.want[i] {
+				t.Fatalf("%s: got %+v, want %+v", tc.name, got, tc.want)
+			}
+		}
+	}
+	if more, err := s.HistoryEventBefore(0, 90, "all"); err != nil || !more {
+		t.Fatalf("90 之前应有事件, got (%v,%v)", more, err)
+	}
+	if more, err := s.HistoryEventBefore(0, 80, "all"); err != nil || more {
+		t.Fatalf("80 之前不应有事件, got (%v,%v)", more, err)
+	}
+	if more, err := s.HistoryEventBefore(0, 100, "discharge"); err != nil || !more {
+		t.Fatalf("放电的事件应早于 100, got (%v,%v)", more, err)
+	}
+}
+
+// 同秒事件全部并入本页，下一页从严格更小的游标开始（SQL 分页语义）。
+func TestBuildHistoryDocSameSecondPagination(t *testing.T) {
+	s := openTestStore(t, t.TempDir()+"/battery.db")
+	defer func() { _ = s.Close() }()
+	now := time.Unix(1_800_000_000, 0)
+	inRange := now.Unix() - 3600
+	for i := 0; i < 2; i++ {
+		if _, err := s.InsertSession(Session{
+			StartTs: inRange - int64(600*(i+1)), EndTs: inRange,
+			StartCap: 20, EndCap: 80, AccUAs: 2_160_000_000, Valid: true,
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := s.InsertDischarge(DischargeRow{TS: inRange, Secs: 60, UAh: 1_000_000, StartCap: 80, EndCap: 70}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.InsertSession(Session{
+		StartTs: inRange - 7200, EndTs: inRange - 1000, StartCap: 10, EndCap: 20, AccUAs: 360_000_000, Valid: true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	doc, err := buildHistoryDoc(s, historyOptions{Days: 30, Limit: 1, Type: "all"}, now)
+	if err != nil {
+		t.Fatalf("buildHistoryDoc: %v", err)
+	}
+	if len(doc.Events) != 3 {
+		t.Fatalf("同秒 3 个事件应全部进第一页, got %d: %+v", len(doc.Events), doc.Events)
+	}
+	for _, ev := range doc.Events {
+		if ev.TS != inRange {
+			t.Fatalf("第一页不应包含更早事件: %+v", ev)
+		}
+	}
+	if !doc.HasMore || doc.NextBefore != inRange {
+		t.Fatalf("has_more/next_before = %v/%d, want true/%d", doc.HasMore, doc.NextBefore, inRange)
+	}
+
+	next, err := buildHistoryDoc(s, historyOptions{Days: 30, Limit: 20, Before: doc.NextBefore, Type: "all"}, now)
+	if err != nil {
+		t.Fatalf("buildHistoryDoc(next): %v", err)
+	}
+	if len(next.Events) != 1 || next.Events[0].TS != inRange-1000 || next.HasMore {
+		t.Fatalf("下一页 = %+v has_more=%v", next.Events, next.HasMore)
 	}
 }
 

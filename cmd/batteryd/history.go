@@ -75,6 +75,7 @@ type archiveEntry struct {
 
 // historyDoc 为 `batteryd history` 的 JSON 输出结构。
 type historyDoc struct {
+	Protocol   int            `json:"protocol"`
 	Events     []historyEvent `json:"events"`
 	HasMore    bool           `json:"has_more"`
 	NextBefore int64          `json:"next_before,omitempty"`
@@ -134,12 +135,11 @@ func runHistory(args []string) error {
 	if err != nil {
 		return err
 	}
-	a, err := newApp()
+	a, err := newAppReadOnly()
 	if err != nil {
 		return err
 	}
 	defer a.st.Close()
-	a.repairDuplicatesIfStale()
 
 	doc, err := buildHistoryDoc(a.st, opt, localNow())
 	if err != nil {
@@ -154,75 +154,84 @@ func runHistory(args []string) error {
 }
 
 // buildHistoryDoc 合并充电/放电事件，按时间倒序分页并附带摘要与趋势点。
+//
+// 过滤、排序与游标分页全部下推到 SQLite——
+//  1. HistoryEventBoundaries 只取前 limit 个「类型+时间戳」边界；
+//  2. 同秒事件全部并入本页，下一页从严格小于该秒开始；
+//  3. 只把本页范围内的完整行读回 Go（不再读整个 90 天范围的全量会话）；
+//  4. 摘要走 SQL 聚合（HistoryStats），趋势只取最近 N 条。
 func buildHistoryDoc(st *Store, opt historyOptions, now time.Time) (*historyDoc, error) {
 	since := now.AddDate(0, 0, -opt.Days).Unix()
 	until := now.Unix()
 
-	sessRows, err := st.SessionsSince(since)
+	stats, err := st.HistoryStats(since)
 	if err != nil {
 		return nil, err
 	}
-	disRows, err := st.DischargeSince(since)
-	if err != nil {
-		return nil, err
-	}
-	samples, err := st.CountSamplesSince(since)
-	if err != nil {
-		return nil, err
-	}
-
-	all := make([]historyEvent, 0, len(sessRows)+len(disRows))
-	validSessions := 0
-	for _, se := range sessRows {
-		ce := convSession(se)
-		all = append(all, historyEvent{Kind: "charge", TS: ce.EndTs, Charge: &ce})
-		if se.Valid {
-			validSessions++
-		}
-	}
-	for _, dr := range disRows {
-		de := convDischarge(dr)
-		all = append(all, historyEvent{Kind: "discharge", TS: de.TS, Discharge: &de})
-	}
-	// 同一秒内按 kind 固定排序，保证分页游标稳定。
-	sort.Slice(all, func(i, j int) bool {
-		if all[i].TS != all[j].TS {
-			return all[i].TS > all[j].TS
-		}
-		return all[i].Kind < all[j].Kind
-	})
-
 	summary := historySummary{
 		Days: opt.Days, Since: since, Until: until,
-		Sessions: len(sessRows), ValidSessions: validSessions,
-		Discharges: len(disRows), Samples: samples,
+		Sessions: int(stats.Sessions), ValidSessions: int(stats.ValidSessions),
+		Discharges: int(stats.Discharges), Samples: stats.Samples,
+		NewestTs: stats.NewestTs, OldestTs: stats.OldestTs,
 	}
-	chargeUAh, avgUAh, avgSecs := summarizeCharges(sessRows)
-	summary.ChargeMah = chargeUAh / 1000
-	summary.AvgMah = avgUAh / 1000
-	summary.AvgSecs = avgSecs
-	if len(all) > 0 {
-		summary.NewestTs = all[0].TS
-		summary.OldestTs = all[len(all)-1].TS
+	if stats.ValidSessions > 0 {
+		summary.ChargeMah = stats.ChargeUAh / 1000
+		summary.AvgMah = (stats.ChargeUAh / stats.ValidSessions) / 1000
+		summary.AvgSecs = stats.SecsSum / stats.ValidSessions
 	}
 
-	filtered := all
-	if opt.Type != "all" {
-		filtered = make([]historyEvent, 0, len(all))
-		for _, ev := range all {
-			if ev.Kind == opt.Type {
-				filtered = append(filtered, ev)
-			}
-		}
-	}
-	page, hasMore, nextBefore := paginateHistory(filtered, opt.Before, opt.Limit)
-
-	trends, err := loadHistoryTrends(st, since, sessRows, disRows)
+	page := []historyEvent{}
+	hasMore := false
+	nextBefore := int64(0)
+	bounds, err := st.HistoryEventBoundaries(since, opt.Before, opt.Type, opt.Limit)
 	if err != nil {
 		return nil, err
 	}
+	if len(bounds) > 0 {
+		// 本页下界（含）就是本页第 limit 条边界的时间戳；同秒事件全部并入。
+		cutoff := bounds[len(bounds)-1].TS
+		if hasMore, err = st.HistoryEventBefore(since, cutoff, opt.Type); err != nil {
+			return nil, err
+		}
+		if hasMore {
+			nextBefore = cutoff
+		}
+		var sessRows []Session
+		var disRows []DischargeRow
+		if opt.Type != "discharge" {
+			if sessRows, err = st.SessionsEndingBetween(cutoff, opt.Before); err != nil {
+				return nil, err
+			}
+		}
+		if opt.Type != "charge" {
+			if disRows, err = st.DischargeEndingBetween(cutoff, opt.Before); err != nil {
+				return nil, err
+			}
+		}
+		page = make([]historyEvent, 0, len(sessRows)+len(disRows))
+		for _, se := range sessRows {
+			ce := convSession(se)
+			page = append(page, historyEvent{Kind: "charge", TS: ce.EndTs, Charge: &ce})
+		}
+		for _, dr := range disRows {
+			de := convDischarge(dr)
+			page = append(page, historyEvent{Kind: "discharge", TS: de.TS, Discharge: &de})
+		}
+		// 同一秒内按 kind 固定排序，保证分页游标与展示顺序稳定。
+		sort.Slice(page, func(i, j int) bool {
+			if page[i].TS != page[j].TS {
+				return page[i].TS > page[j].TS
+			}
+			return page[i].Kind < page[j].Kind
+		})
+	}
 
+	trends, err := loadHistoryTrends(st, since)
+	if err != nil {
+		return nil, err
+	}
 	return &historyDoc{
+		Protocol:   jsonProtocolVersion,
 		Events:     page,
 		HasMore:    hasMore,
 		NextBefore: nextBefore,
@@ -231,50 +240,21 @@ func buildHistoryDoc(st *Store, opt historyOptions, now time.Time) (*historyDoc,
 	}, nil
 }
 
-// paginateHistory 按 --before 游标分页；同秒事件并入本页保证游标稳定。
-func paginateHistory(events []historyEvent, before int64, limit int) ([]historyEvent, bool, int64) {
-	if len(events) == 0 || limit < 1 {
-		return []historyEvent{}, false, 0
-	}
-	start := 0
-	if before > 0 {
-		for start < len(events) && events[start].TS >= before {
-			start++
-		}
-	}
-	if start >= len(events) {
-		return []historyEvent{}, false, 0
-	}
-	end := start + limit
-	if end > len(events) {
-		end = len(events)
-	}
-	// 同一秒的事件可能跨页；把尾时间戳相同的全部收进本页，下一页用严格 < 游标。
-	for end < len(events) && events[end].TS == events[end-1].TS {
-		end++
-	}
-	hasMore := end < len(events)
-	next := int64(0)
-	if hasMore {
-		next = events[end-1].TS
-	}
-	return events[start:end], hasMore, next
-}
-
-// loadHistoryTrends 读取各类趋势点并统一为时间升序。充电/放电行由
-// buildHistoryDoc 传入（其摘要与分页已查过同一份范围内全量行）：趋势只取
-// 新→旧的前 historyTrendLimit 条，避免同一范围对 sessions/discharge 各扫两遍库。
-func loadHistoryTrends(st *Store, since int64, sessRows []Session, disRows []DischargeRow) (historyTrends, error) {
+// loadHistoryTrends 读取各类趋势点并统一为时间升序；每类最多 historyTrendLimit
+// 点，LIMIT 下推到 SQL（会话/放电不再先拉全量再在 Go 里截断）。
+func loadHistoryTrends(st *Store, since int64) (historyTrends, error) {
 	tr := historyTrends{}
 
-	// 查询结果为新→旧；先截近端上限，再转 JSON 条目并反转为旧→新（图表方向）。
-	if len(sessRows) > historyTrendLimit {
-		sessRows = sessRows[:historyTrendLimit]
+	sessRows, err := st.SessionsSinceLimit(since, historyTrendLimit)
+	if err != nil {
+		return tr, err
 	}
 	tr.Sessions = convSessions(sessRows)
 	reverseInPlace(tr.Sessions)
-	if len(disRows) > historyTrendLimit {
-		disRows = disRows[:historyTrendLimit]
+
+	disRows, err := st.DischargeSinceLimit(since, historyTrendLimit)
+	if err != nil {
+		return tr, err
 	}
 	tr.Discharge = convDischarges(disRows)
 	reverseInPlace(tr.Discharge)
@@ -323,29 +303,4 @@ func loadHistoryTrends(st *Store, since int64, sessRows []Session, disRows []Dis
 	tr.Archive = convArchive(downsampleDaily(dailyRows, historyArchiveLimit))
 
 	return tr, nil
-}
-
-// summarizeCharges 由范围内会话行汇总充入统计（只计有效会话）：累计充入 µAh
-// （结算采信的电量计差分优先，缺失/未采信回退电流积分）、平均每次充入 µAh、
-// 平均会话时长（秒）。没有任何有效会话时全部返回 0（JSON 省略）。
-func summarizeCharges(rows []Session) (chargeUAh, avgUAh, avgSecs int64) {
-	var n, secs int64
-	for _, se := range rows {
-		if !se.Valid {
-			continue
-		}
-		n++
-		secs += se.EndTs - se.StartTs
-		energy := se.CounterUAh
-		if energy <= 0 {
-			energy = se.AccUAs / 3600
-		}
-		if energy > 0 {
-			chargeUAh += energy
-		}
-	}
-	if n == 0 {
-		return 0, 0, 0
-	}
-	return chargeUAh, chargeUAh / n, secs / n
 }

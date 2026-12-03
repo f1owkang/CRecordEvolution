@@ -17,13 +17,12 @@ package main
 import (
 	"fmt"
 	"strconv"
+	"strings"
+
+	"charging_record/internal/quality"
 )
 
 const (
-	// qualityMaxSpreadPct 互检偏差上限：最高与最低口径的相对偏差超过此值判不
-	// 一致。正常设备四路互差约 18%（充电积分口径略偏低），量纲误判时可达 160%；
-	// 取 40% 两头都不误伤。
-	qualityMaxSpreadPct = 40
 	// kvQualityOK 上一次互检结论（"1"/"0"）：只在结论翻转时落事件，避免刷屏
 	kvQualityOK = "quality_ok"
 	// kvMidImpliedTs / kvDisImpliedTs 对应隐含容量的最近更新时间（Unix 秒）：
@@ -74,67 +73,58 @@ func judgeImpliedFreshness(valueUAh, updatedTs, now int64, retainDays int) impli
 // JSON 出口使用（不写库、不落事件）：概览的「口径一致/互差」必须与结算侧
 // checkQuality 用同一份时效口径，否则旧值仍会在概览里误报。
 func freshImpliedUAh(st KVStore, valueKey, tsKey string, now int64) int64 {
-	return judgeImpliedFreshness(kvInt(st, valueKey), kvInt(st, tsKey), now, retainDays).ValueUAh
+	return impliedFreshnessFor(st, valueKey, tsKey, now).ValueUAh
 }
 
-// Quality 通道互检结果。各路单位 mAh，缺哪路省哪路（出口按「缺失即省略」降级）。
-type Quality struct {
-	OK        bool   `json:"ok"`
-	SpreadPct int64  `json:"spread_pct"`
-	High      string `json:"high,omitempty"`
-	Low       string `json:"low,omitempty"`
-	EmaMah    *int64 `json:"ema_mah,omitempty"`
-	MidMah    *int64 `json:"mid_mah,omitempty"`
-	DisMah    *int64 `json:"dis_mah,omitempty"`
-	FullMah   *int64 `json:"full_mah,omitempty"`
+// impliedFreshnessFor 返回一路隐含容量的时效判定（值 + 是否过期 + 年龄），
+// 供分维度质量评价使用；只读、不写库。
+func impliedFreshnessFor(st KVStore, valueKey, tsKey string, now int64) impliedFreshness {
+	return judgeImpliedFreshness(kvInt(st, valueKey), kvInt(st, tsKey), now, retainDays)
 }
 
-// CapacityQuality 比较各路容量口径（单位 µAh）的相互偏差。可用路数 < 2 时
-// 返回 nil（无从互检）；各路 ≤0 视为缺失，不参与比较。
+// Quality / QualityInput 是 internal/quality 的别名：装配层与 JSON 出口继续
+// 使用同一组字段。
+type Quality = quality.Quality
+type QualityInput = quality.Input
+
+// AssessQuality 是 internal/quality.Assess 的包装，保留既有调用点。
+func AssessQuality(in QualityInput) *Quality {
+	return quality.Assess(in)
+}
+
+// CapacityQuality 是四路值、无时效/校准信息的兼容入口。
 func CapacityQuality(emaUAh, midUAh, disUAh, fullUAh int64) *Quality {
-	names := [...]string{"ema", "mid", "dis", "full"}
-	vals := [...]int64{emaUAh, midUAh, disUAh, fullUAh}
-	q := Quality{OK: true}
-	var slots [4]*int64
-	lo, hi := int64(0), int64(0)
-	loName, hiName := "", ""
-	n := 0
-	for i, v := range vals {
-		if v <= 0 {
-			continue
-		}
-		n++
-		mah := v / 1000
-		slots[i] = &mah
-		if lo == 0 || v < lo {
-			lo, loName = v, names[i]
-		}
-		if v > hi {
-			hi, hiName = v, names[i]
-		}
-	}
-	if n < 2 {
-		return nil
-	}
-	q.EmaMah, q.MidMah, q.DisMah, q.FullMah = slots[0], slots[1], slots[2], slots[3]
-	q.High, q.Low = hiName, loName
-	q.SpreadPct = (hi - lo) * 100 / lo
-	q.OK = q.SpreadPct <= qualityMaxSpreadPct
-	return &q
+	return quality.Assess(quality.Input{
+		EmaUAh: emaUAh, MidUAh: midUAh, DisUAh: disUAh, FullUAh: fullUAh,
+		Calibrated: true,
+	})
 }
 
 // checkQuality 通道互检装配：取各路口径比对，结论翻转时落事件留痕。mid/dis
 // 两路隐含容量先过时效判定：超过保留窗口的按缺失处理（不参与互检）并落一次
 // quality_stale 事件；旧库缺时间戳时回填当前时间给一次宽限。任何失败只静默，
-// 绝不影响结算主链路。
+// 绝不影响结算主链路。分维度信息（等级/渠道数/过期数/校准/σ）随事件留痕。
 func (p *Pipeline) checkQuality() {
 	now := p.now().Unix()
-	q := CapacityQuality(
-		kvInt(p.st, kvKeyEmaUAh),
-		p.impliedForQuality(kvMidImpliedUAh, kvMidImpliedTs, "mid", now),
-		p.impliedForQuality(kvDisImpliedUAh, kvDisImpliedTs, "dis", now),
-		p.fullUAh,
-	)
+	mid := p.impliedForQuality(kvMidImpliedUAh, kvMidImpliedTs, "mid", now)
+	dis := p.impliedForQuality(kvDisImpliedUAh, kvDisImpliedTs, "dis", now)
+	// σ 只有 ML 通道有效：stable 读到残留 kv 会污染质量评价，按通道过滤。
+	sigma := 0.0
+	if _, isML := p.est.(*Learning); isML {
+		sigma = parseCurrentScale(kvText(p.st, kvKeyEmaSigma))
+	}
+	q := AssessQuality(QualityInput{
+		EmaUAh:   kvInt(p.st, kvKeyEmaUAh),
+		MidUAh:   mid.ValueUAh,
+		DisUAh:   dis.ValueUAh,
+		FullUAh:  p.fullUAh,
+		MidStale: mid.Stale,
+		DisStale: dis.Stale,
+		// 有已学刻度或 charge_full 锚点可判都算已校准；否则是幅值启发式。
+		Calibrated: func() bool { _, ok := p.effectiveCurrentScale(); return ok }(),
+		Samples:    kvInt(p.st, kvKeySamples),
+		SigmaMah:   sigma,
+	})
 	if q == nil {
 		return
 	}
@@ -147,19 +137,20 @@ func (p *Pipeline) checkQuality() {
 	}
 	_ = p.st.KVSet(kvQualityOK, cur)
 	if q.OK {
-		p.log("[互检] 四路容量口径一致（最大互差 %d%%）", q.SpreadPct)
+		p.log("[互检] 四路容量口径一致（最大互差 %d%%，等级 %s）", q.SpreadPct, q.Grade)
 		return
 	}
-	p.log("[互检] 容量口径互差 %d%% 超限（%s 偏高 / %s 偏低），已留痕",
-		q.SpreadPct, q.High, q.Low)
-	_ = p.st.InsertEvent("quality_warn",
-		fmt.Sprintf("spread=%d%% high=%s low=%s", q.SpreadPct, q.High, q.Low))
+	p.log("[互检] 容量口径互差 %d%% 超限（%s 偏高 / %s 偏低，等级 %s），已留痕",
+		q.SpreadPct, q.High, q.Low, q.Grade)
+	_ = p.st.InsertEvent("quality_warn", fmt.Sprintf(
+		"spread=%d%% high=%s low=%s grade=%s ch=%d stale=%d notes=%s",
+		q.SpreadPct, q.High, q.Low, q.Grade, q.Channels, q.Stale, strings.Join(q.Notes, ",")))
 }
 
 // impliedForQuality 读取一路隐含容量并做时效装配：过期的按缺失（0）返回并落
 // quality_stale 事件；缺时间戳的旧库回填当前时间（宽限 retainDays 天）并说明。
-// 值本身缺失（≤0）时什么都不做。
-func (p *Pipeline) impliedForQuality(valueKey, tsKey, name string, now int64) int64 {
+// 值本身缺失（≤0）时什么都不做。返回时效判定供分维度质量评价复用。
+func (p *Pipeline) impliedForQuality(valueKey, tsKey, name string, now int64) impliedFreshness {
 	f := judgeImpliedFreshness(kvInt(p.st, valueKey), kvInt(p.st, tsKey), now, retainDays)
 	switch {
 	case f.MissingTS:
@@ -174,5 +165,5 @@ func (p *Pipeline) impliedForQuality(valueKey, tsKey, name string, now int64) in
 		_ = p.st.InsertEvent("quality_stale", fmt.Sprintf(
 			"%s 已 %d 天未更新，不参与互检", name, f.AgeSecs/86400))
 	}
-	return f.ValueUAh
+	return f
 }

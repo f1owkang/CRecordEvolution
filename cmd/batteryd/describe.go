@@ -27,6 +27,32 @@ type Design struct {
 	HasPct    bool
 }
 
+// DeviceInfo 是设备适配自检的 JSON 出口（设置页展示）：选中的电池设备、电芯
+// 拓扑、电流/电量计单位、设计容量来源、校准状态与各功能支持情况。字段缺失即
+// 省略，旧前端忽略未知字段。
+type DeviceInfo struct {
+	Supply         string          `json:"supply,omitempty"`
+	CellsPhysical  int             `json:"cells_physical,omitempty"`
+	CellsReport    int             `json:"cells_report,omitempty"`
+	CellEvidence   string          `json:"cell_evidence,omitempty"`
+	CurrentUnit    string          `json:"current_unit,omitempty"`
+	CurrentScale   *float64        `json:"current_scale,omitempty"`
+	CurrentNode    string          `json:"current_node,omitempty"`
+	CounterNode    string          `json:"counter_node,omitempty"`
+	CounterUnit    string          `json:"counter_unit,omitempty"`
+	DesignSource   string          `json:"design_source,omitempty"`
+	DesignMismatch bool            `json:"design_mismatch,omitempty"`
+	Calibrated     bool            `json:"calibrated,omitempty"`
+	Features       []DeviceFeature `json:"features,omitempty"`
+}
+
+// DeviceFeature 是一项设备能力自检结果：key 供前端映射文案，detail 为可选说明。
+type DeviceFeature struct {
+	Key    string `json:"key"`
+	OK     bool   `json:"ok"`
+	Detail string `json:"detail,omitempty"`
+}
+
 // Snapshot 为估算出口快照：EstUAh 为实测满容量（µAh），其余为显示层派生量。
 type Snapshot struct {
 	// Version 为模块版本（"1.3.6(35)"），供 WebUI 关于页展示；读不到时为空。
@@ -41,12 +67,26 @@ type Snapshot struct {
 	TrendMahPerWeek *float64
 	TrendState      string
 	TrendSpanDay    *int64
+	// TrendFromMah/TrendToMah 趋势线在 recent 首/末时刻的拟合值（mAh）；
+	// stats() 用日级趋势投影到图表时间轴，缺失时 JSON 层退回按 recent 现算。
+	TrendFromMah *int64
+	TrendToMah   *int64
 	// WeeksTo80 按显著衰减斜率推算降到设计容量 80% 的周数；趋势不显著、
 	// 未采信估算或方向不为衰减时为 nil（JSON 省略，前端不显示）。
 	WeeksTo80 *int64
+	// WeeksTo80Lo/Hi 剩余寿命预测区间（斜率 10%/90% 分位）；无法给出有界
+	// 区间时为 nil（前端可选展示）。
+	WeeksTo80Lo *int64
+	WeeksTo80Hi *int64
 
 	// Quality 通道互检结果（各路容量口径互相印证），无从互检时为 nil
 	Quality *Quality
+	// Device 设备适配自检（节点/电芯/单位/设计容量来源/功能支持），供设置页展示。
+	Device *DeviceInfo
+	// EstSource 最近一次采信会话的电量来源（counter/integral）；无会话时为空。
+	EstSource string
+	// EstUpdated 最近一条容量估算的时刻（Unix 秒）；无估算时为 0。
+	EstUpdated int64
 	// Calib 电流刻度校准诊断（设置页展示），节点全缺失时为 nil
 	Calib *CalibInfo
 	// SessionsN 为 sessions 表总会话数，供 WebUI 设置页展示；0 表示未知/无会话。
@@ -54,6 +94,9 @@ type Snapshot struct {
 	// DupRepair 多 daemon 遗留重复记录的累计清理结果（时间 + 会话/放电条数）；
 	// 从未清理过时为 nil（JSON 省略，设置页不显示该行）。
 	DupRepair *dupRepairInfo
+	// Evidence 健康度证据链（状态、样本、会话、算法/校准/电池档案版本）；
+	// 无任何可用数据时为 nil，JSON 省略。
+	Evidence *CapacityEvidence
 }
 
 // 描述在 module.prop 里只能占一行：真实换行会把后半段写成非法键。两行换行只能

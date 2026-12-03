@@ -61,25 +61,38 @@ type daemonInfo struct {
 	AgeSec  *int64 `json:"age_sec,omitempty"` // max(0, now-ts)
 	// Stale 心跳版本 != 当前二进制从 module.prop 读到的版本（两侧都非空才判）
 	Stale bool `json:"stale,omitempty"`
+	// StartedTs/UptimeSec 守护进程启动时刻与已存活秒数：进程存活时间与最近一次
+	// 成功采样时间分开记录，便于区分「进程在但采样停了」与「进程已经没了」。
+	StartedTs *int64 `json:"started_ts,omitempty"`
+	UptimeSec *int64 `json:"uptime_sec,omitempty"`
+	// LastSampleTs/SampleAgeSec 最近一次成功 Tick 的时刻与距今秒数；心跳存在但
+	// 该值长期不前进说明采样主链路卡住（数据库锁/节点异常）。
+	LastSampleTs *int64 `json:"last_sample_ts,omitempty"`
+	SampleAgeSec *int64 `json:"sample_age_sec,omitempty"`
 }
 
 // daemonHeartbeat 是 <moddir>/data/daemon.json 的落盘结构；版本取当前二进制
 // 从 module.prop 读到的 "version(versionCode)"，便于识别「升级后旧 daemon
 // 仍在内存运行」。
 type daemonHeartbeat struct {
-	Version string `json:"version"`
-	Pid     int    `json:"pid"`
-	TS      int64  `json:"ts"`
+	Version      string `json:"version"`
+	Pid          int    `json:"pid"`
+	TS           int64  `json:"ts"`
+	StartedTs    int64  `json:"started_ts,omitempty"`
+	LastSampleTs int64  `json:"last_sample_ts,omitempty"`
 }
 
 // writeDaemonHeartbeat 原子写心跳文件（临时文件 + rename，0644）：先写同目录临时
 // 文件再 rename，读侧永远看到完整 JSON，不会读到半截内容。写失败由调用方静默
-// 忽略——心跳永远不影响主链路。
-func writeDaemonHeartbeat(path, version string, ts int64) error {
+// 忽略——心跳永远不影响主链路。startedTs/lastSampleTs 为 0 时省略字段（旧版兼容）。
+func writeDaemonHeartbeat(path, version string, ts, startedTs, lastSampleTs int64) error {
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return err
 	}
-	data, err := json.Marshal(daemonHeartbeat{Version: version, Pid: os.Getpid(), TS: ts})
+	data, err := json.Marshal(daemonHeartbeat{
+		Version: version, Pid: os.Getpid(), TS: ts,
+		StartedTs: startedTs, LastSampleTs: lastSampleTs,
+	})
 	if err != nil {
 		return err
 	}
@@ -135,6 +148,24 @@ func readDaemonInfo(path string, now int64, curVersion string) *daemonInfo {
 		info.TS = &ts
 		info.AgeSec = &age
 	}
+	if hb.StartedTs > 0 {
+		started := hb.StartedTs
+		uptime := now - started
+		if uptime < 0 {
+			uptime = 0
+		}
+		info.StartedTs = &started
+		info.UptimeSec = &uptime
+	}
+	if hb.LastSampleTs > 0 {
+		last := hb.LastSampleTs
+		age := now - last
+		if age < 0 {
+			age = 0
+		}
+		info.LastSampleTs = &last
+		info.SampleAgeSec = &age
+	}
 	if info.Version != "" && curVersion != "" && info.Version != curVersion {
 		info.Stale = true
 	}
@@ -142,9 +173,10 @@ func readDaemonInfo(path string, now int64, curVersion string) *daemonInfo {
 }
 
 // persistHeartbeat 为 app 侧的心跳写入口：路径固定为 <moddir>/data/daemon.json，
-// 版本取当前二进制的 module.prop 版本。失败静默（心跳不影响采样主链路）。
+// 版本取当前二进制的 module.prop 版本，并带上进程启动时刻与最近成功采样时刻。
+// 失败静默（心跳不影响采样主链路）。
 func (a *app) persistHeartbeat(ts int64) {
-	_ = writeDaemonHeartbeat(filepath.Join(a.moddir, "data", daemonFile), a.version, ts)
+	_ = writeDaemonHeartbeat(filepath.Join(a.moddir, "data", daemonFile), a.version, ts, a.startedTs, a.lastSampleTs)
 }
 
 // daemonStatus 为 app 侧的心跳读入口：当前版本用于 stale 判定。

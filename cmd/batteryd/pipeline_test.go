@@ -27,7 +27,7 @@ func newPipeRig(t *testing.T) *pipeRig {
 	base := t.TempDir()
 	r := &pipeRig{
 		t:   t,
-		fs:  SysFS{Base: base, devices: filepath.Join(base, "devices")},
+		fs:  SysFS{Base: base, Devices: filepath.Join(base, "devices")},
 		cur: time.Unix(tickBaseTs, 0),
 	}
 	r.st = openTestStore(t, filepath.Join(t.TempDir(), "battery.db"))
@@ -147,16 +147,25 @@ func TestPipelineFullChargeSettlesAfterTailCurrent(t *testing.T) {
 	if sess.StartCap != 20 || sess.EndCap != 100 {
 		t.Fatalf("cap 区间 = [%d,%d], want [20,100]", sess.StartCap, sess.EndCap)
 	}
-	// 17 拍 6A + 2 拍尾段 2A（各 60s）；duration=墙钟差(+60→+1320)=1260
-	if sess.AccUAs != 6360000000 || sess.AvgI != 5047619 || sess.Duration != 1260 {
-		t.Fatalf("ua/avg_i/duration = (%d,%d,%d), want (6360000000,5047619,1260)",
+	// 17 拍 6A + 2 拍尾段 2A（各 60s）；新积分口径为「保留方向的梯形积分 + 首拍
+	// 不积分」：16 个 6A 区间 + (6+2)/2 + (2+2)/2 = 6.12e9µA·s。
+	// duration=墙钟差(+60→+1320)=1260
+	if sess.AccUAs != 6120000000 || sess.AvgI != 4857142 || sess.Duration != 1260 {
+		t.Fatalf("ua/avg_i/duration = (%d,%d,%d), want (6120000000,4857142,1260)",
 			sess.AccUAs, sess.AvgI, sess.Duration)
 	}
-	if math.Abs(sess.CRate-1.26190475) > 1e-6 {
-		t.Fatalf("c_rate = %v, want ≈1.2619048", sess.CRate)
+	if math.Abs(sess.CRate-1.2142855) > 1e-6 {
+		t.Fatalf("c_rate = %v, want ≈1.2142855", sess.CRate)
 	}
 	if sess.TempMin != 25 || sess.TempMax != 25 || sess.TempAvg != 25 {
 		t.Fatalf("temp 三元 = (%d,%d,%d), want 全为 25", sess.TempMin, sess.TempMax, sess.TempAvg)
+	}
+	// 逐点温度同样落库，供会话详情画温度曲线；本用例温度恒为 25℃。
+	if n, _ := r.st.CountSamples(); n == 0 {
+		t.Fatal("应有采样行")
+	}
+	if n := queryInt64(t, r.st, `SELECT COUNT(*) FROM samples WHERE temp_c=25`); n == 0 {
+		t.Fatal("采样行应带 temp_c=25")
 	}
 	if sess.VStart != 4200000 || !sess.Valid {
 		t.Fatalf("v_start=%d valid=%v, want 4200000/true", sess.VStart, sess.Valid)
@@ -167,8 +176,8 @@ func TestPipelineFullChargeSettlesAfterTailCurrent(t *testing.T) {
 	if n := countRows(t, r.st, "estimates"); n != 1 {
 		t.Fatalf("estimates 行数 = %d, want 1", n)
 	}
-	if mah := queryInt64(t, r.st, `SELECT mah FROM estimates`); mah != 2208333 {
-		t.Fatalf("估算值 = %d, want 2208333(含尾段电量)", mah)
+	if mah := queryInt64(t, r.st, `SELECT mah FROM estimates`); mah != 2125000 {
+		t.Fatalf("估算值 = %d, want 2125000(含尾段电量)", mah)
 	}
 	if estTs := queryInt64(t, r.st, `SELECT ts FROM estimates`); estTs != tickBaseTs+1320 {
 		t.Fatalf("estimates ts = %d, want %d", estTs, tickBaseTs+1320)
@@ -220,7 +229,7 @@ func TestPipelineFullChargeSettlesAfterTailCurrent(t *testing.T) {
 func TestPipelineSettlesOnUnplugOnce(t *testing.T) {
 	r := newPipeRig(t)
 
-	for _, capV := range []int64{39, 51, 63, 75, 87, 99} {
+	for _, capV := range []int64{39, 49, 59, 69, 79, 89, 99} {
 		r.put(capV, 12000000, 4200000)
 		if out := r.step("Charging"); out.SessionSettled {
 			t.Fatal("未拔出且未满电不应结算")
@@ -241,20 +250,21 @@ func TestPipelineSettlesOnUnplugOnce(t *testing.T) {
 	}
 
 	sess := onlySession(t, r.st)
-	if sess.StartTs != tickBaseTs+60 || sess.EndTs != tickBaseTs+540 {
+	if sess.StartTs != tickBaseTs+60 || sess.EndTs != tickBaseTs+600 {
 		t.Fatalf("时间戳 = (%d,%d), want (%d,%d)", sess.StartTs, sess.EndTs,
-			tickBaseTs+60, tickBaseTs+540)
+			tickBaseTs+60, tickBaseTs+600)
 	}
 	if sess.StartCap != 39 || sess.EndCap != 99 {
 		t.Fatalf("cap 区间 = [%d,%d], want [39,99]", sess.StartCap, sess.EndCap)
 	}
-	// 新语义：duration=墙钟差(+60→+540)=480（含去抖期），电量只按充电拍累积
-	if sess.AccUAs != 4320000000 || sess.AvgI != 9000000 || sess.Duration != 480 {
-		t.Fatalf("ua/avg_i/duration = (%d,%d,%d), want (4320000000,9000000,480)",
+	// 7 个充电拍 → 6 个梯形区间（首拍不积分；全为 12A）：
+	// 6×12A×60s = 4.32e9µA·s；duration=墙钟差(+60→+600)=540。
+	if sess.AccUAs != 4320000000 || sess.AvgI != 8000000 || sess.Duration != 540 {
+		t.Fatalf("ua/avg_i/duration = (%d,%d,%d), want (4320000000,8000000,540)",
 			sess.AccUAs, sess.AvgI, sess.Duration)
 	}
-	if math.Abs(sess.CRate-2.25) > 1e-9 {
-		t.Fatalf("c_rate = %v, want 2.25", sess.CRate)
+	if math.Abs(sess.CRate-2.0) > 1e-9 {
+		t.Fatalf("c_rate = %v, want 2.0", sess.CRate)
 	}
 	if sess.TempMin != 25 || sess.TempMax != 25 || sess.TempAvg != 25 {
 		t.Fatalf("temp 三元 = (%d,%d,%d), want 全为 25", sess.TempMin, sess.TempMax, sess.TempAvg)
@@ -268,7 +278,7 @@ func TestPipelineSettlesOnUnplugOnce(t *testing.T) {
 	if mah := queryInt64(t, r.st, `SELECT mah FROM estimates`); mah != 2000000 {
 		t.Fatalf("估算值 = %d, want 2000000(窗口下界恰通过)", mah)
 	}
-	wantKV(t, r.st, "charged_ua_total", "4320000000")
+	wantKV(t, r.st, "charged_ua_total", "5040000000")
 	if n := countRows(t, r.st, "rest_points"); n != 0 {
 		t.Fatalf("放电大电流不应记录静息点, rows = %d", n)
 	}
@@ -319,9 +329,11 @@ func TestPipelineDebounceReturnsToCharging(t *testing.T) {
 	}
 	sess := onlySession(t, r.st)
 	// Charging 累积拍: cap10,22,34,46,58,70 共 6 拍 + 抖动 2 拍 0.5A（尾段
-	// 延续也计电量）；duration=墙钟差(+60→+660)=600，含抖动与拔出去抖期
-	if sess.AccUAs != 6*12000000*60+2*500000*60 || sess.Duration != 600 {
-		t.Fatalf("ua/duration = (%d,%d), want (4380000000,600)", sess.AccUAs, sess.Duration)
+	// 延续也计电量）；duration=墙钟差(+60→+660)=600，含抖动与拔出去抖期。
+	// 新积分口径（首拍不积分、梯形）：5 个 12A 区间、2 个 0.5A 区间、2 个
+	// 12A↔0.5A 过渡区间 ⇒ 720×5 + 375×2 + 30 = 3.66e9µA·s。
+	if sess.AccUAs != 3660000000 || sess.Duration != 600 {
+		t.Fatalf("ua/duration = (%d,%d), want (3660000000,600)", sess.AccUAs, sess.Duration)
 	}
 	if sess.StartCap != 10 || sess.EndCap != 70 {
 		t.Fatalf("cap 区间 = [%d,%d], want [10,70]", sess.StartCap, sess.EndCap)
@@ -331,19 +343,19 @@ func TestPipelineDebounceReturnsToCharging(t *testing.T) {
 func TestPipelineRestoresSessionAcrossRestart(t *testing.T) {
 	r := newPipeRig(t)
 
-	for _, capV := range []int64{39, 51, 63} {
+	for _, capV := range []int64{39, 49, 59} {
 		r.put(capV, 12000000, 4200000)
 		r.step("Charging")
 	}
 	wantKV(t, r.st, "sess_active", "1")
-	wantKV(t, r.st, "sess_acc_uas", "2160000000")
+	wantKV(t, r.st, "sess_acc_uas", "1440000000")
 	wantKV(t, r.st, "sess_start_cap", "39")
 	wantKV(t, r.st, "sess_ticks", "3")
-	wantKV(t, r.st, "sess_last_cap", "63")
+	wantKV(t, r.st, "sess_last_cap", "59")
 
 	r.rebuildPipeline()
 
-	for _, capV := range []int64{75, 87, 99} {
+	for _, capV := range []int64{69, 79, 89, 99} {
 		r.put(capV, 12000000, 4200000)
 		if out := r.step("Charging"); out.SessionSettled {
 			t.Fatal("恢复后的会话不应提前结算")
@@ -360,16 +372,16 @@ func TestPipelineRestoresSessionAcrossRestart(t *testing.T) {
 		t.Fatalf("两段采样应合并为一行会话, rows = %d", n)
 	}
 	sess := onlySession(t, r.st)
-	if sess.StartTs != tickBaseTs+60 || sess.EndTs != tickBaseTs+540 {
+	if sess.StartTs != tickBaseTs+60 || sess.EndTs != tickBaseTs+600 {
 		t.Fatalf("时间戳 = (%d,%d), want (%d,%d)", sess.StartTs, sess.EndTs,
-			tickBaseTs+60, tickBaseTs+540)
+			tickBaseTs+60, tickBaseTs+600)
 	}
 	if sess.StartCap != 39 || sess.EndCap != 99 {
 		t.Fatalf("cap 区间 = [%d,%d], want [39,99]", sess.StartCap, sess.EndCap)
 	}
-	// 新语义：duration=墙钟差(+60→+540)=480（含去抖期），电量两段合计不变
-	if sess.AccUAs != 4320000000 || sess.AvgI != 9000000 || sess.Duration != 480 {
-		t.Fatalf("ua/avg_i/duration = (%d,%d,%d), want 两段合计 (4320000000,9000000,480)",
+	// duration=墙钟差(+60→+600)=540；7 个充电拍 ⇒ 6 个 12A 梯形区间 = 4.32e9
+	if sess.AccUAs != 4320000000 || sess.AvgI != 8000000 || sess.Duration != 540 {
+		t.Fatalf("ua/avg_i/duration = (%d,%d,%d), want 两段合计 (4320000000,8000000,540)",
 			sess.AccUAs, sess.AvgI, sess.Duration)
 	}
 	if !sess.Valid {
@@ -378,7 +390,7 @@ func TestPipelineRestoresSessionAcrossRestart(t *testing.T) {
 	if mah := queryInt64(t, r.st, `SELECT mah FROM estimates`); mah != 2000000 {
 		t.Fatalf("估算值 = %d, want 2000000", mah)
 	}
-	wantKV(t, r.st, "charged_ua_total", "4320000000")
+	wantKV(t, r.st, "charged_ua_total", "5040000000")
 	wantKV(t, r.st, "sess_active", "0")
 }
 
@@ -744,7 +756,7 @@ func TestPipelineRejectedSessionRecorded(t *testing.T) {
 func TestPipelineValidSessionHasNoInvalidReason(t *testing.T) {
 	r := newPipeRig(t)
 
-	for _, capV := range []int64{39, 51, 63, 75, 87, 99} {
+	for _, capV := range []int64{39, 49, 59, 69, 79, 89, 99} {
 		r.put(capV, 12000000, 4200000)
 		r.step("Charging")
 	}
@@ -1011,5 +1023,33 @@ func TestSuppressedTicksStillCountCounterDelta(t *testing.T) {
 	wantEma := (int64(4_000_000)*7 + int64(5_166_666)*3) / 10
 	if got := kvInt(r.st, kvKeyEmaUAh); got != wantEma {
 		t.Fatalf("EMA = %d, want %d（停计期电量计增量应计入）", got, wantEma)
+	}
+}
+
+// 采样写库同时保留原始电流、生效刻度、来源与原始电量计读数：历史修复或
+// 刻度回填后仍能据此重算。
+func TestPipelineSampleRetainsRawMetadata(t *testing.T) {
+	r := newPipeRig(t)
+	writeFile(t, filepath.Join(r.fs.Base, "battery", "charge_full"), fmtNode(5_500_000))
+	r.rebuildPipeline() // 让 Pipeline 读到 charge_full，走锚点刻度
+	putCounter(t, r, 3_000_000)
+	r.put(50, 2_400_000, 4_100_000)
+	r.step("Charging")
+	rows, err := r.st.SamplesRange(r.cur.Unix(), r.cur.Unix())
+	if err != nil || len(rows) != 1 {
+		t.Fatalf("SamplesRange = %d, err=%v", len(rows), err)
+	}
+	row := rows[0]
+	if row.RawUA != 2_400_000 || row.ScaleMilli != 1000 || row.Src != "anchor" || row.CalVer != 0 {
+		t.Fatalf("原始电流/刻度元数据不符: %+v", row)
+	}
+	if row.Flags != 0 {
+		t.Fatalf("正常采样不应带异常标记, flags=%d", row.Flags)
+	}
+	if suppressedSampleFlags(true) != sampleFlagSuppressed || suppressedSampleFlags(false) != 0 {
+		t.Fatal("假充电电流门控标记映射不符")
+	}
+	if row.CounterRaw != 3_000_000 || row.CounterScale != 1 || row.CounterUAh != 3_000_000 {
+		t.Fatalf("原始电量计读数不符: %+v", row)
 	}
 }

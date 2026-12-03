@@ -5,9 +5,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"math"
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
 	"sort"
 	"strconv"
@@ -18,6 +20,8 @@ import (
 	// 内嵌 IANA 时区库：Android 上无系统 tzdata 可读（/etc/localtime、
 	// /data/misc/zoneinfo 均不存在），不内嵌则 LoadLocation 必然失败。
 	_ "time/tzdata"
+
+	"charging_record/internal/sampling"
 )
 
 // 本地时区解析：守护进程以 root 运行，Go 运行时读不到系统时区（TZ 未导出、
@@ -78,18 +82,18 @@ func localNow() time.Time {
 var channel = "stable"
 
 const (
-	usageText = "用法: batteryd <daemon|once|json|history|diag|design> [options]\n"
+	usageText = "用法: batteryd <daemon|once|json|history|session|diag|design|cells|battery|backup|check|export|restore> [options]\n"
 
-	refreshRetryMax  = 10
-	refreshRetryWait = 30 * time.Second
-	tickInterval     = 60 * time.Second
-	// chargeSampleStep 充电期采样步长：快充电压每 60s 可爬 ~350mV
-	// （3835→4189mV/拍），60s 步长会整段跳过 4.20→4.30V 观察窗，CCCT 永远
-	// 采不到跨窗点；15s 步长下窗内必有 1~2 个样本。
-	chargeSampleStep  = 15 * time.Second
+	refreshRetryMax   = 10
+	refreshRetryWait  = 30 * time.Second
+	tickInterval      = 60 * time.Second
 	refreshEveryTicks = 1440
-	retainDays        = 90
-	jsonRecentLimit   = 10
+	// refreshDescEvery 描述刷新上限：空闲期采样步长可到 300s，若仍只按
+	// refreshEveryTicks 计数，温度等展示可能数天不更新；改为最多 30 分钟
+	// 用轻量快照刷一次（不做趋势/历史查询）。
+	refreshDescEvery = 30 * time.Minute
+	retainDays       = 90
+	jsonRecentLimit  = 10
 	// jsonEstimateLimit 概览趋势图的估算点上限：与 stats() 的趋势拟合窗口
 	// （RecentEstimates(200)）保持一致，否则图只画最近 10 点、虚线却用 90 天
 	// 斜率外推，两者时间窗不同会显示成「虚线方向与数据相反」。
@@ -121,10 +125,24 @@ func main() {
 		err = runJson()
 	case "history":
 		err = runHistory(os.Args[2:])
+	case "session":
+		err = runSession(os.Args[2:])
 	case "diag":
 		err = runDiag()
 	case "design":
 		err = runDesign(os.Args[2:])
+	case "cells":
+		err = runCells(os.Args[2:])
+	case "battery":
+		err = runBattery(os.Args[2:])
+	case "backup":
+		err = runBackup(os.Args[2:])
+	case "check":
+		err = runCheck(os.Args[2:])
+	case "export":
+		err = runExport(os.Args[2:])
+	case "restore":
+		err = runRestore(os.Args[2:])
 	default:
 		printUsage(os.Stderr)
 		os.Exit(2)
@@ -146,10 +164,18 @@ type app struct {
 	designUAh int64
 	// designInfo 记录可信设计容量的来源与裁决明细（issue #14），仅 diag 输出。
 	designInfo DesignChoice
-	cellCount  int
+	// cellCount 是电压上报口径的串联倍数（1/2），用于 CCCT/ICA 电压窗、尾段
+	// 压降与 ML 归一化；cellPhysical 是物理电芯数（0=未知），只作展示/诊断。
+	cellCount    int
+	cellPhysical int
+	cellEvidence string
 
 	nodePaths    map[string]string
 	lastPruneDay int64
+	// startedTs/lastSampleTs 只用于心跳：分别记录「进程已存活多久」与「最近一次
+	// 成功采样/结算的时刻」，让 WebUI 能区分进程已死与进程在但采样卡住。
+	startedTs    int64
+	lastSampleTs int64
 }
 
 // readModuleVersion 从 module.prop 读取版本号，返回 "version(versionCode)" 形式；
@@ -182,7 +208,26 @@ func deriveModdir(exePath string) string {
 	return filepath.Dir(filepath.Dir(exePath))
 }
 
-func newApp() (*app, error) {
+// openMode 决定 newApp 打开数据库的方式与允许的副作用：
+//   - openWrite：daemon/once 等维护路径。建表、跑幂等迁移、回填档案、修复历史、
+//     写设计容量锁定与事件。
+//   - openRead：WebUI 的 json/history/diag。只读连接，不迁移、不修复、不落 kv，
+//     设备树探测也只消费缓存（见「查询不得修改数据库」）。
+//
+// 迁移与历史修复必须集中在 daemon 启动或 once/design 这类受控维护流程里。
+type openMode int
+
+const (
+	openWrite openMode = iota
+	openRead
+)
+
+func newApp() (*app, error) { return newAppMode(openWrite) }
+
+// newAppReadOnly 供 WebUI 的只读查询命令使用。
+func newAppReadOnly() (*app, error) { return newAppMode(openRead) }
+
+func newAppMode(mode openMode) (*app, error) {
 	exe, err := os.Executable()
 	if err != nil {
 		return nil, fmt.Errorf("定位可执行文件失败：%w", err)
@@ -195,23 +240,39 @@ func newApp() (*app, error) {
 	// 语言偏好文件（安装器/WebUI 写入 zh/en）；存在时优先于系统语言，
 	// 让安装时的选择也作用于模块描述与 once 输出。
 	setUILangPrefFile(filepath.Join(dataDir, "lang"))
-	st, err := OpenStore(filepath.Join(dataDir, "battery.db"))
+	dbPath := filepath.Join(dataDir, "battery.db")
+	var st *Store
+	if mode == openRead {
+		st, err = OpenStoreReadOnly(dbPath)
+		if errors.Is(err, fs.ErrNotExist) || errors.Is(err, errStoreUninitialized) {
+			// 首次查询时 daemon 可能还没建库：bootstrap 一次空库，此后仍只读。
+			// 建库只发生在文件不存在/schema 不完整时，不会与 daemon 的写事务重叠。
+			st, err = OpenStore(dbPath)
+		}
+	} else {
+		st, err = OpenStore(dbPath)
+	}
 	if err != nil {
 		return nil, fmt.Errorf("打开数据库失败：%w", err)
 	}
-	// ICA 相对峰高基准跨版本迁移：旧口径把恒流段之间的长间隙计入主峰，基准
-	// 虚高；升级后第一次启动删除旧基准，下一笔合格会话用段内口径重建。
-	migrateICAPeakBase(st)
-	// 长期容量档案回填：升级后把仍在 90 天窗口内的 estimates 折进 daily，
-	// 只跑一次（kv daily_backfill 标记）。档案是派生只读视图，失败只告警，
-	// 不阻断采样：下次启动会重试（标记未落）。
-	if err := st.BackfillDaily(); err != nil {
-		fmt.Fprintf(os.Stderr, "batteryd: 长期容量档案回填失败：%v\n", err)
+	allowWrite := mode == openWrite
+	if allowWrite {
+		// ICA 相对峰高基准跨版本迁移：旧口径把恒流段之间的长间隙计入主峰，基准
+		// 虚高；升级后第一次启动删除旧基准，下一笔合格会话用段内口径重建。
+		migrateICAPeakBase(st)
+		// 长期容量档案回填：升级后把仍在 90 天窗口内的 estimates 折进 daily，
+		// 只跑一次（kv daily_backfill 标记）。档案是派生只读视图，失败只告警，
+		// 不阻断采样：下次启动会重试（标记未落）。
+		if err := st.BackfillDaily(); err != nil {
+			fmt.Fprintf(os.Stderr, "batteryd: 长期容量档案回填失败：%v\n", err)
+		}
 	}
-	fs := SysFS{}
-	// 历史数据量纲修复：charge_counter 按 mAh 报数的机型升级后把旧库的 cc 列
-	// 一次性迁移到 µAh；节点读数不齐时不做猜测，留待下次启动再判。
-	repairCounterUnitsOnUpgrade(st, fs)
+	fs := SysFS{Prefer: readBatterySupplyPref(dataDir)}
+	if allowWrite {
+		// 历史数据量纲修复：charge_counter 按 mAh 报数的机型升级后把旧库的 cc 列
+		// 一次性迁移到 µAh；节点读数不齐时不做猜测，留待下次启动再判。
+		repairCounterUnitsOnUpgrade(st, fs)
+	}
 	// 出厂设计容量缺失/为 0 时不阻断启动：描述省略相应段，实测估算会因无法计算
 	// 设计容量窗口而保持「学习期」，但内核读数（满充容量/循环次数）仍可正常展示。
 	sysfsDesignUAh := int64(0)
@@ -233,24 +294,23 @@ func newApp() (*app, error) {
 	// 部分机型（vivo/iQOO 双电芯）的 charge_full_design 是电池标签容量，与
 	// charge_full/charge_counter 不同口径（issue #14），必须与设备树的
 	// vivo,bat-capacity-mah 交叉校验后才能当健康度分母，否则会打出 ~60% 这类
-	// 假健康度；data/design_mah 可手动覆盖。
-	design := resolveDesignCapacity(st, dataDir, sysfsDesignUAh, anchorUAh, time.Now().Unix())
-	logDesignChoice(st, design)
-	designUAh := design.UAh
-	// 双电芯检测：读 voltage_now，超过 5V 判定为串联双电芯（实际电压 ≈ 单电芯 × 2）。
-	// 阈值定 5V：高压单电芯截止 4.45~4.53V（OPPO/一加系常见），静息+满电不得超过
-	// ~4.6V；双电芯串联最低 ≈ 2×3.4V = 6.8V。5V 两侧各留充足余量，杜绝把高压
-	// 单电芯误判成双电芯（误判会导致所有电压窗口翻倍、CCCT/ICA 静默全哑）。
-	// 双电芯设备的 voltage_now 报告的是串联总电压（如 8.4V），所有基于单电芯
-	// 电压的阈值（CCCT 窗口、ICA 搜索域、ML 归一化）需相应缩放。
-	cellCount := 1
-	if vNode, err := fs.FindNode("voltage_now"); err == nil {
-		if v, verr := fs.ReadInt(vNode); verr == nil && v > 5_000_000 {
-			cellCount = 2
-			logCellCountOnce(st, cellCount, v)
-		}
+	// 假健康度；data/design_mah 可手动覆盖。裁决结果首次确认后持久化，不随
+	// 电池老化（实测锚下降）反复改判（见 design.go 的 designLockKV）。
+	design := resolveDesignCapacity(st, dataDir, sysfsDesignUAh, anchorUAh, time.Now().Unix(), allowWrite)
+	if allowWrite {
+		logDesignChoice(st, design)
 	}
-	// 按电芯数缩放所有电压阈值（CCCT 窗口、ICA 搜索域）
+	designUAh := design.UAh
+	// 电池拓扑识别：区分物理电芯数与电压上报口径。所有基于
+	// 单芯电压的阈值只能用 Report（上报口径），不能用物理电芯数——双电芯
+	// 设备可能只上报单芯电压。人工配置见 data/cells、data/voltage_cells。
+	cells := detectCells(fs, dataDir, design)
+	cellCount := cells.Report
+	if allowWrite {
+		logCellInfoOnce(st, cells, fs.BatterySupply())
+	}
+	// 双电芯设备的电压上报口径为串联总电压（如 8.4V）时，所有基于单电芯
+	// 电压的阈值（CCCT 窗口、ICA 搜索域、ML 归一化）需相应缩放。
 	initCCCTVoltage(cellCount)
 	initICAVoltage(cellCount)
 	var est Estimator = NewStable(st)
@@ -260,66 +320,50 @@ func newApp() (*app, error) {
 	propPath := filepath.Join(moddir, "module.prop")
 	version, _ := readModuleVersion(propPath)
 	return &app{
-		moddir:     moddir,
-		propPath:   propPath,
-		version:    version,
-		fs:         fs,
-		st:         st,
-		est:        est,
-		designUAh:  designUAh,
-		designInfo: design,
-		cellCount:  cellCount,
+		moddir:       moddir,
+		propPath:     propPath,
+		version:      version,
+		fs:           fs,
+		st:           st,
+		est:          est,
+		designUAh:    designUAh,
+		designInfo:   design,
+		cellCount:    cellCount,
+		cellPhysical: cells.Physical,
+		cellEvidence: cells.Evidence,
 	}, nil
 }
 
-// kvCellCountLog 记录上次落 dual_cell 事件时的电芯数：newApp 在每次 json/
-// history/diag/once 都会执行，双电芯机型的 voltage_now 恒 >5V，无条件写事件会让
-// events 表随 WebUI 轮询线性膨胀（读命令退化成写命令、与 daemon 争 SQLite 写锁）。
-const kvCellCountLog = "cell_count_log"
-
-// logCellCountOnce 只在电芯数相对上次记录变化时落事件。
-func logCellCountOnce(st *Store, cellCount int, vUV int64) {
-	want := strconv.Itoa(cellCount)
-	if cur, ok := st.KVGet(kvCellCountLog); ok && cur == want {
-		return
-	}
-	if err := st.KVSet(kvCellCountLog, want); err != nil {
-		return
-	}
-	_ = st.InsertEvent("dual_cell", fmt.Sprintf("检测到 %d 电芯，voltage_now=%dµV", cellCount, vUV))
-}
-
-// redetectCellCount 周期性重检电芯数：启动时可能因电池深度放电导致误判。
-// 检测到变化时重新初始化 CCCT/ICA 电压阈值并同步 Pipeline 持有的估算器。
+// redetectCellCount 周期性重检电池拓扑：启动时可能因电池深度放电（voltage_now
+// 低于 5V）导致误判，或用户在运行中写入 data/cells / data/voltage_cells。
+// 仅在电压上报口径（Report）变化时重新初始化 CCCT/ICA 阈值并重建 ML 估算器；
+// 物理电芯数变化只更新展示与事件。
 func (a *app) redetectCellCount(p *Pipeline) {
 	// 刷新 charge_full（满充后会更新）
 	if full, err := a.readIntNode("charge_full"); err == nil {
 		p.setFullUAh(full)
 	}
-	v, err := a.readIntNode("voltage_now")
-	if err != nil {
+	cells := detectCells(a.fs, filepath.Join(a.moddir, "data"), a.designInfo)
+	prev := CellInfo{Physical: a.cellPhysical, Report: a.cellCount, Evidence: a.cellEvidence}
+	if cells.String() != prev.String() {
+		a.cellPhysical, a.cellEvidence = cells.Physical, cells.Evidence
+		logCellInfoOnce(a.st, cells, a.fs.BatterySupply())
+		a.appendLog("[电芯] 拓扑 %s→%s", prev.String(), cells.String())
+	}
+	if cells.Report == a.cellCount {
 		return
 	}
-	want := 1
-	if v > 5_000_000 { // 与启动检测同阈值，理由见 newApp 注（4.5V 会误伤高压单电芯）
-		want = 2
-	}
-	if want == a.cellCount {
-		return
-	}
-	a.cellCount = want
-	p.SetCellCount(want)
-	initCCCTVoltage(want)
-	initICAVoltage(want)
-	// 重新初始化 ML 估算器（cellCount 影响 VStart 归一化），并同步给正在采样的
-	// Pipeline——接口值是启动时复制进去的，不覆盖会让结算一直用旧电芯数。
+	a.cellCount = cells.Report
+	p.SetCellCount(cells.Report)
+	initCCCTVoltage(cells.Report)
+	initICAVoltage(cells.Report)
+	// 重新初始化 ML 估算器（Report 影响 VStart 归一化），并同步给正在采样的
+	// Pipeline——接口值是启动时复制进去的，不覆盖会让结算一直用旧口径。
 	if old, ok := a.est.(*Learning); ok {
 		old.ResetModel()
-		a.est = NewLearning(a.st, want)
+		a.est = NewLearning(a.st, cells.Report)
 		p.SetEstimator(a.est)
 	}
-	_ = a.st.InsertEvent("dual_cell_change", fmt.Sprintf("cellCount→%d voltage_now=%dµV", want, v))
-	a.appendLog("[电芯] cellCount 重检→%d (voltage_now=%d)", want, v)
 }
 
 // reloadDesign 在运行中重新裁决设计容量：data/design_mah 手动覆盖、sysfs 节点与
@@ -341,7 +385,7 @@ func (a *app) reloadDesign(p *Pipeline) {
 	if anchor <= 0 {
 		anchor = kvInt(a.st, kvKeyEmaUAh)
 	}
-	design := resolveDesignCapacity(a.st, filepath.Join(a.moddir, "data"), sysfsDesignUAh, anchor, time.Now().Unix())
+	design := resolveDesignCapacity(a.st, filepath.Join(a.moddir, "data"), sysfsDesignUAh, anchor, time.Now().Unix(), true)
 	a.designUAh = design.UAh
 	a.designInfo = design
 	p.SetDesignUAh(design.UAh)
@@ -426,6 +470,57 @@ func (a *app) nodePath(name string) (string, error) {
 	return p, nil
 }
 
+// deviceInfo 汇总设备适配自检信息。只读：节点选择复用缓存、电量计单位用一次
+// 原始读数交叉判断；任何字段读不到都按缺失省略，不阻塞 JSON。
+func (a *app) deviceInfo(fullUAh int64, d Design, calib *CalibInfo) *DeviceInfo {
+	dev := &DeviceInfo{
+		CellsPhysical:  a.cellPhysical,
+		CellsReport:    a.cellCount,
+		CellEvidence:   a.cellEvidence,
+		DesignSource:   a.designInfo.Source,
+		DesignMismatch: a.designInfo.Mismatch,
+	}
+	if supply := a.fs.BatterySupply(); supply != "" {
+		dev.Supply = path.Base(supply)
+	}
+	if calib != nil {
+		dev.CurrentUnit = calib.Unit
+		dev.CurrentScale = calib.Scale
+		dev.CurrentNode = calib.CurrentNode
+		dev.CounterNode = calib.CounterNode
+	}
+	// 已学刻度或 charge_full 锚点可判都算已校准。
+	dev.Calibrated = (calib != nil && calib.Scale != nil) || anchorScaleUA(fullUAh) != 0
+	dev.CounterUnit = "unknown"
+	if dev.CounterNode != "" && fullUAh > 0 {
+		if raw, err := a.readIntNode("charge_counter"); err == nil && raw > 0 {
+			capPct := int64(0)
+			if d.HasPct {
+				capPct = d.Pct
+			}
+			switch norm := normCounterUAh(raw, fullUAh, capPct); {
+			case norm == raw:
+				dev.CounterUnit = "uah"
+			case raw <= math.MaxInt64/1000 && norm == raw*1000:
+				dev.CounterUnit = "mah"
+			}
+		}
+	}
+	_, vErr := a.nodePath("voltage_now")
+	hasVolt := vErr == nil
+	hasCurrent := dev.CurrentNode != ""
+	hasCounter := dev.CounterNode != ""
+	dev.Features = []DeviceFeature{
+		{Key: "charge_session", OK: hasCurrent || hasCounter},
+		{Key: "counter", OK: hasCounter},
+		{Key: "discharge", OK: hasCounter},
+		{Key: "mid_calibration", OK: hasCounter},
+		{Key: "ccct", OK: hasCurrent && hasVolt},
+		{Key: "ica", OK: hasCurrent && hasVolt},
+	}
+	return dev
+}
+
 func healthPct(fullUAh, designUAh int64) int64 {
 	if designUAh <= 0 {
 		return 0
@@ -467,12 +562,32 @@ func (a *app) basics() Design {
 }
 
 func (a *app) refresh() error {
-	// 用 stats() 组装描述，让实测估算（EstUAh）也能写进 module.prop
-	d, snap, err := a.stats()
-	if err != nil {
-		return err
+	// 描述只需要设计容量与实测/温度等少量字段：走轻量快照，避免每次状态翻转
+	// 都算一遍日级趋势、质量互检和最近 200 条估算（那些只供 WebUI 的 json）。
+	d := a.basics()
+	return a.refreshWith(d, a.descriptionSnapshot())
+}
+
+// descriptionSnapshot 组装 module.prop 描述所需的最小字段集，不做趋势/历史
+// 查询；与 stats() 的口径（估算、循环当量、内阻、温度、σ）保持一致。
+func (a *app) descriptionSnapshot() Snapshot {
+	snap := Snapshot{
+		Version:    a.version,
+		CycleEquiv: cycleEquiv(kvInt(a.st, kvChargedTotal), a.designUAh),
+		RMoh:       a.rMoh(),
 	}
-	return a.refreshWith(d, snap)
+	if ema, samples, ok := a.estimate(); ok {
+		snap.EstUAh = &ema
+		snap.Samples = samples
+	}
+	if channel == "ml" {
+		snap.SigmaMah = a.sigmaMah()
+	}
+	if tRaw, err := a.readIntNode("temp"); err == nil {
+		tempC := NormTempC(tRaw)
+		snap.TempC = &tempC
+	}
+	return snap
 }
 
 func (a *app) refreshWith(d Design, snap Snapshot) error {
@@ -506,19 +621,53 @@ func (a *app) stats() (Design, Snapshot, error) {
 		CycleEquiv: cycleEquiv(kvInt(a.st, kvChargedTotal), a.designUAh),
 		RMoh:       a.rMoh(),
 	}
-	// 通道互检：四路容量口径互相印证，量纲误判/脏数据类问题的出口（见 quality.go）。
-	// mid/dis 隐含容量按保留窗口过滤，半年前的旧值不参与互检，避免概览「口径一致/
-	// 互差」长期误报或掩盖问题（与结算侧 checkQuality 用同一判定）。
+	// 通道互检：分维度质量评价。mid/dis 隐含容量先按保留窗口
+	// 过滤；校准状态取已学刻度或 charge_full 锚点，σ 仅 ML 通道有效。
 	fullUAh := int64(0)
 	if v, err := a.readIntNode("charge_full"); err == nil {
 		fullUAh = v
 	}
 	now := time.Now().Unix()
-	snap.Quality = CapacityQuality(kvInt(a.st, kvKeyEmaUAh),
-		freshImpliedUAh(a.st, kvMidImpliedUAh, kvMidImpliedTs, now),
-		freshImpliedUAh(a.st, kvDisImpliedUAh, kvDisImpliedTs, now), fullUAh)
+	midF := impliedFreshnessFor(a.st, kvMidImpliedUAh, kvMidImpliedTs, now)
+	disF := impliedFreshnessFor(a.st, kvDisImpliedUAh, kvDisImpliedTs, now)
+	sigma := 0.0
+	if channel == "ml" {
+		if s := a.sigmaMah(); s != nil {
+			sigma = *s
+		}
+	}
+	calibrated := anchorScaleUA(fullUAh) != 0
+	if !calibrated {
+		if v, ok := a.st.KVGet(kvCurrentScale); ok {
+			calibrated = parseCurrentScale(v) > 0
+		}
+	}
+	snap.Quality = AssessQuality(QualityInput{
+		EmaUAh:     kvInt(a.st, kvKeyEmaUAh),
+		MidUAh:     midF.ValueUAh,
+		DisUAh:     disF.ValueUAh,
+		FullUAh:    fullUAh,
+		MidStale:   midF.Stale,
+		DisStale:   disF.Stale,
+		Calibrated: calibrated,
+		Samples:    kvInt(a.st, kvKeySamples),
+		SigmaMah:   sigma,
+	})
 	// 电流刻度校准诊断：采样节点、学习刻度、当前读数原始/归一值（设置页展示）
 	snap.Calib = a.calibInfo()
+	// 设备适配自检：节点、电芯拓扑、单位、设计容量来源与功能支持
+	snap.Device = a.deviceInfo(fullUAh, d, snap.Calib)
+	// 估算来源与最近更新时间：来源按最近一条有效会话是否采信电量计判定。
+	if ts, err := a.st.LatestEstimateTs(); err == nil && ts > 0 {
+		snap.EstUpdated = ts
+	}
+	if latest, err := a.st.LatestValidSession(); err == nil && latest != nil {
+		if latest.CounterUAh > 0 {
+			snap.EstSource = "counter"
+		} else {
+			snap.EstSource = "integral"
+		}
+	}
 	// 重复记录清理结果（issue #12）：从未清理过为 nil，设置页不显示。
 	snap.DupRepair = a.st.DupRepairInfo()
 	if ema, samples, ok := a.estimate(); ok {
@@ -533,30 +682,71 @@ func (a *app) stats() (Design, Snapshot, error) {
 		tempC := NormTempC(tRaw)
 		snap.TempC = &tempC
 	}
-	// 趋势三态：insufficient（数据不足）/stable（无显著变化）/significant（显著变化），判定见 trend.go；
-	// 无任何估算点时整体省略，前端显示占位符
-	if recent, err := a.st.RecentEstimates(200); err == nil && len(recent) > 0 {
-		reverseInPlace(recent)
-		tr, ok := FitTrend(recent)
+	// 趋势三态：insufficient（数据不足）/stable（无显著变化）/significant（显著变化），判定见 trend.go。
+	// 优先用长期日级档案（daily，每天一点、永久保留）做分析，
+	// 降低 EMA 平滑带来的自相关；点数/跨度不足时退回最近估算点。
+	var recent []TsVal
+	if rows, err := a.st.RecentEstimatesSince(batteryGenStart(a.st), 200); err == nil {
+		recent = rows
+		reverseInPlace(recent) // 旧→新
+	}
+	trendPts := a.dailyTrendPoints()
+	tr, trendOK := FitTrend(trendPts)
+	if len(trendPts) < trendMinPts || tr.State == TrendInsufficient {
+		tr, trendOK = FitTrend(recent)
+	}
+	if len(trendPts) > 0 || len(recent) > 0 {
 		snap.TrendState = string(tr.State)
 		if tr.State == TrendInsufficient {
 			span := tr.SpanDay
 			snap.TrendSpanDay = &span
 		}
-		if ok {
-			// FitTrend 斜率与 estimates 表同单位（µAh/周），换算为 mAh/周
+		if trendOK {
+			// FitTrend 斜率与 estimates/daily 同单位（µAh/周），换算为 mAh/周
 			v := tr.MahPerWeek / 1000
 			snap.TrendMahPerWeek = &v
+			// 趋势线投影到概览图表的时间轴（recent 首/末点），与图表共用
+			// 同一时间窗；日级趋势窗口更长时按长斜率外推，虚线不再与文字
+			// 显示的每周衰减量矛盾。
+			if len(recent) > 0 {
+				from := int64(tr.ValueAt(recent[0].TS)) / 1000
+				to := int64(tr.ValueAt(recent[len(recent)-1].TS)) / 1000
+				snap.TrendFromMah, snap.TrendToMah = &from, &to
+			}
 			// 终点预测只在趋势显著、且当前已有采信估算时给出；前端只展示
-			// 后端算好的周数，不自行外推。设计容量用原始 µAh（不走 mAh 取整）。
+			// 后端算好的周数/区间，不自行外推。设计容量用原始 µAh。
 			if a.designUAh > 0 && snap.EstUAh != nil {
-				if weeks, ok := WeeksTo80(*snap.EstUAh, a.designUAh, tr.MahPerWeek); ok {
+				if weeks, lo, hi, ok := WeeksTo80Bounds(*snap.EstUAh, a.designUAh, tr); ok {
 					snap.WeeksTo80 = &weeks
+					if hi > lo {
+						snap.WeeksTo80Lo, snap.WeeksTo80Hi = &lo, &hi
+					}
 				}
 			}
 		}
 	}
+	// 证据链最后装配：依赖上面的质量、估算、更新时间与校准字段。
+	snap.Evidence = buildCapacityEvidence(
+		d, snap, kvInt(a.st, kvBatteryGen), a.recentValidSessionIDs(recentEvidenceSessions), now)
 	return d, snap, nil
+}
+
+// dailyTrendPoints 把永久保留的日级容量档案转成趋势拟合点（µAh，旧→新）。
+// daily 每天最多一行，比逐会话估算点更平滑、自相关更低。
+// 只取当前电池档案起点之后的行：换电池后的趋势不能带旧电池的衰减。
+func (a *app) dailyTrendPoints() []TsVal {
+	rows, err := a.st.DailyEstimates(archiveQueryLimit)
+	if err != nil {
+		return nil
+	}
+	genStart := batteryGenStart(a.st)
+	pts := make([]TsVal, 0, len(rows))
+	for _, r := range rows {
+		if r.UAh > 0 && r.TS >= genStart {
+			pts = append(pts, TsVal{TS: r.TS, V: r.UAh})
+		}
+	}
+	return pts
 }
 
 // calibInfo 组装电流刻度校准诊断：采样节点路径、学习刻度（kv cur_scale）、
@@ -577,6 +767,15 @@ func (a *app) calibInfo() *CalibInfo {
 	}
 	if scale > 0 {
 		info.Scale = &scale
+	}
+	// 校准版本与待确认候选：诊断展示，不参与归一计算。
+	if ver := kvInt(a.st, kvCurrentScaleVer); ver > 0 {
+		info.ScaleVer = &ver
+	}
+	if cand := parseCurrentScale(kvText(a.st, kvCurrentScaleCand)); cand > 0 {
+		info.CandScale = &cand
+		n := kvInt(a.st, kvCurrentScaleCandN)
+		info.CandN = &n
 	}
 	fullUAh := int64(0)
 	if v, err := a.readIntNode("charge_full"); err == nil {
@@ -614,7 +813,7 @@ func (a *app) estimate() (int64, int64, bool) {
 const resDisplayN = 16
 
 func (a *app) rMoh() *float64 {
-	mos, err := a.st.RecentResistance(resDisplayN)
+	mos, err := a.st.RecentResistanceSince(batteryGenStart(a.st), resDisplayN)
 	if err != nil || len(mos) == 0 {
 		return nil
 	}
@@ -714,6 +913,7 @@ func runDaemon() error {
 		return err
 	}
 	defer a.st.Close()
+	a.startedTs = time.Now().Unix()
 
 	// 启动即扫一遍：升级前旧 daemon 留下的重复行，以及回收旧进程前后可能写入的
 	// 重复行都在这里一次性收干净。
@@ -757,7 +957,9 @@ func runDaemon() error {
 	failStreak := 0
 	ticker := time.NewTicker(tickInterval)
 	defer ticker.Stop()
-	chargingStep := false // 当前 ticker 是否处于充电期 15s 快步长
+	curStep := tickInterval
+	var idleSince time.Time
+	lastRefresh := time.Now()
 	for range ticker.C {
 		a.persistHeartbeat(time.Now().Unix())
 		raw, err := os.ReadFile(statusNode)
@@ -768,32 +970,15 @@ func runDaemon() error {
 		}
 		status := strings.TrimSpace(string(raw))
 
-		// 变步长：充电期 15s 快采样（CCCT 观察窗在快充下每 60s 爬 ~350mV，
-		// 60s 步长会整段跳过 4.20→4.30V 窗）；其余维持 60s。电量按真实
-		// 时间差累积（pipeline 内），步长切换不产生计量偏差。
-		wantStep := status == "Charging"
-		if wantStep != chargingStep {
-			step := tickInterval
-			if wantStep {
-				step = chargeSampleStep
-			}
-			ticker.Reset(step)
-			chargingStep = wantStep
-			if wantStep {
-				a.appendLog("[采样] 进入充电期，步长 60s→15s")
-			} else {
-				a.appendLog("[采样] 退出充电期，步长 15s→60s")
-			}
-		}
-
-		// 状态翻转/周期到点先把电芯数、charge_full 与设计容量重检同步给 Pipeline，
-		// 再跑本拍：否则翻转这一拍仍用启动时的电芯数判满电门控、用旧设计容量
-		// 判容量窗口。
+		// 状态翻转/周期到点先把设计容量、电芯数重检同步给 Pipeline，再跑本拍：
+		// 否则翻转这一拍仍用启动时的电芯数判满电门控、用旧设计容量判容量窗口。
+		// 先 reloadDesign 再 redetectCellCount：后者的物理电芯数启发式会参考
+		// 设计容量口径分歧（designInfo），必须拿到本次重检结果。
 		changed := status != lastStatus
 		periodic := count+1 >= refreshEveryTicks
 		if changed || periodic {
-			a.redetectCellCount(p)
 			a.reloadDesign(p)
+			a.redetectCellCount(p)
 		}
 
 		outcome, err := p.Tick(status)
@@ -805,13 +990,38 @@ func runDaemon() error {
 		failStreak = 0
 		lastStatus = status
 		count++
+		a.lastSampleTs = time.Now().Unix()
+
+		// 自适应采样间隔：用本拍已有的电量/电流/会话状态（不额外读 sysfs）决定
+		// 下一拍步长。满电稳定/长时间静置降到 180~300s，快充与 CV 尾段保持
+		// 15s；静置计时在充电/放电/会话进行中清零。
+		st := p.SampleState()
+		if status == "Charging" || status == "Discharging" || st.SessionActive {
+			idleSince = time.Time{}
+		} else if idleSince.IsZero() {
+			idleSince = time.Now()
+		}
+		var idle time.Duration
+		if !idleSince.IsZero() {
+			idle = time.Since(idleSince)
+		}
+		step := sampling.Interval(status, st, idle)
+		if step != curStep {
+			ticker.Reset(step)
+			a.appendLog("[采样] 步长 %s→%s（status=%s cap=%d%% I=%dmA 会话=%d）",
+				curStep, step, status, st.Cap, st.CurrentUA/1000, boolToInt(st.SessionActive))
+			curStep = step
+		}
+
 		// 结算发生在状态翻转后的去抖拍（Tick 用 SessionSettled 标记），那一拍
 		// status 早已稳定；不在这里补一次刷新，模块描述里的「实测」会落后一整个
 		// 充放电周期（要等下次插拔或 refreshEveryTicks 拍）。
-		if changed || count >= refreshEveryTicks || outcome.SessionSettled {
+		if changed || count >= refreshEveryTicks || outcome.SessionSettled ||
+			time.Since(lastRefresh) >= refreshDescEvery {
 			if err := a.refreshPruned(); err != nil {
 				a.reportFailure("refresh_fail", "刷新描述失败："+err.Error(), err.Error())
 			}
+			lastRefresh = time.Now()
 			count = 0
 		}
 	}
@@ -828,21 +1038,48 @@ func (a *app) reportFailure(kind, logMsg, eventDetail string) {
 }
 
 // reportTickFailure 处理一次 tick 连败并返回新的连败数：tickStrike 判死（结算类
-// 错误或连败到 tickFailMax）时经 fatalf 落 tick_fatal 事件并退出（码 1）；否则
-// 落 tick_error 事件、日志与 stderr。
+// 错误连败到 settleRetryMax，或普通错误连败到 tickFailMax）时经 fatalf 落
+// tick_fatal 事件并退出（码 1，由 service.sh 的监督循环按退避重启）；结算类
+// 错误在判死前先按 5s/20s 退避原地重试——数据库瞬时锁冲突/磁盘抖动不需要把
+// 进程杀掉重来。
 func (a *app) reportTickFailure(prev int, msg string, err error) int {
 	streak, dead := tickStrike(prev, err)
 	if dead {
 		fatalf(a, "%s，连续 %d 次", msg, streak)
 	}
 	a.reportFailure("tick_error", msg, msg)
+	var se *SettleError
+	if errors.As(err, &se) {
+		delay := settleRetryBackoff(streak)
+		_ = a.st.InsertEvent("settle_retry", fmt.Sprintf(
+			"结算失败第 %d 次，%s 后重试：%s", streak, delay, msg))
+		time.Sleep(delay)
+	}
 	return streak
+}
+
+// settleRetryMax 是结算类错误在退出前的最大尝试次数：配合 settleRetryBackoff
+// 覆盖约 85 秒的瞬时故障窗口；仍失败说明是持久故障（磁盘满/库损坏），交给
+// service.sh 的监督循环按退避重启并留下 tick_fatal 事件。
+const settleRetryMax = 3
+
+// settleRetryBackoff 返回第 n 次结算失败后的等待时长（5s/20s/60s 递增）。
+func settleRetryBackoff(n int) time.Duration {
+	switch {
+	case n <= 1:
+		return 5 * time.Second
+	case n == 2:
+		return 20 * time.Second
+	default:
+		return 60 * time.Second
+	}
 }
 
 func tickStrike(prev int, err error) (int, bool) {
 	var se *SettleError
 	if errors.As(err, &se) {
-		return prev, true
+		n := prev + 1
+		return n, n >= settleRetryMax
 	}
 	// sysfs 暂时性错误不计入连续失败（suspend/resume 竞态等瞬态问题）
 	var st *SysfsTransient
@@ -997,18 +1234,17 @@ func onceText(d Design, snap Snapshot, dis *DischargeRow) string {
 }
 
 func runJson() error {
-	a, err := newApp()
+	a, err := newAppReadOnly()
 	if err != nil {
 		return err
 	}
 	defer a.st.Close()
-	a.repairDuplicatesIfStale()
 
 	d, snap, err := a.stats()
 	if err != nil {
 		return err
 	}
-	recent, err := a.st.RecentEstimates(jsonEstimateLimit)
+	recent, err := a.st.RecentEstimatesSince(batteryGenStart(a.st), jsonEstimateLimit)
 	if err != nil {
 		return err
 	}

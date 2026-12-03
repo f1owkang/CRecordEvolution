@@ -1,11 +1,15 @@
 package main
 
 import (
+	"crypto/rand"
 	"errors"
 	"fmt"
 	"math"
 	"strconv"
+	"strings"
 	"time"
+
+	"charging_record/internal/sampling"
 )
 
 const (
@@ -21,7 +25,7 @@ const (
 	restMinTicks            = 3
 	restDedupCapDelta int64 = 1
 	restDedupUVDrift  int64 = 5000
-	restRelaxTicks          = 10 // e-Energy '23：静置约 10 分钟电压收敛，可作 SoH 指纹
+	restRelaxTicks          = 10 // 低负载连续 10 拍补记观测点，阈值由本项目定义
 
 	// tailQuietUA CV 尾段电流门限：内核电量计报 100% 时真实充电常仍以 ~1A
 	// 持续数分钟（显示 100% 后电流自 ~1.4A 缓降再入涓流），首拍封账会
@@ -66,7 +70,30 @@ const (
 	// kvSessRawUAs 会话期「原始电流读数绝对值 × dt」累计（原始单位·秒），只用于
 	// 反推 µA/原始单位；不能用被当前刻度缩放过的 accUAs 反推（见 currentcal.go）。
 	kvSessRawUAs = "sess_raw_uas"
+	// kvSessUid 会话唯一标识（结算幂等键）：会话开始时生成、随会话状态持久化，
+	// 结算事务用它判定「是否已经落库过」，异常退出后重算不会重复学习。
+	kvSessUid = "sess_uid"
+	// 会话积分的梯形端点与符号约定：上一拍的带符号电流、上一拍
+	// 原始读数绝对值、内核电流符号修正（1/-1）与因休眠/采样中断未计入的秒数。
+	kvSessLastIUA           = "sess_last_i_ua"
+	kvSessLastRawAbs        = "sess_last_raw_abs"
+	kvSessSignFix           = "sess_sign_fix"
+	kvSessMissingSecs       = "sess_missing_secs"
+	kvSessISum              = "sess_i_sum"
+	kvSessISumSq            = "sess_i_sumsq"
+	kvSessIN                = "sess_i_n"
+	sessionMaxGap     int64 = 90
 )
+
+// newSessionUID 生成会话唯一标识：起始时刻 + 8 字节随机数（随机源不可用时
+// 退回纳秒时间戳）。标识只需在单机、单模块内唯一，用于 settled_sessions 幂等。
+func newSessionUID(startTs int64) string {
+	var b [8]byte
+	if _, err := rand.Read(b[:]); err == nil {
+		return fmt.Sprintf("%d-%x", startTs, b)
+	}
+	return fmt.Sprintf("%d-%d", startTs, time.Now().UnixNano())
+}
 
 // plausibleDelta 判「真实电量变化」与「电量计跳变/回修」：用 Δ/Δt 反推电流，
 // 超出物理上界（maxCurrentUA）判为跳变，跳过不计。长间隙的 Δ 虽大但 Δt 也大，
@@ -102,8 +129,10 @@ func (e *SysfsTransient) Unwrap() error { return e.Err }
 
 // sessionState 为充电会话累计状态；persistSession 整体写入 kv 以支持重启续记。
 type sessionState struct {
-	active   bool
-	startTs  int64
+	active  bool
+	startTs int64
+	// uid 会话唯一标识：随会话状态持久化，作为结算事务的幂等键（见 settle）。
+	uid      string
 	startCap int64
 	vStartUV int64
 	accUAs   int64
@@ -131,6 +160,18 @@ type sessionState struct {
 	// 同步计入门控（suppressed 拍不计）；自校准只用它反推 µA/原始单位，避免用
 	// 被当前刻度缩放过的 accUAs 反推导致刻度震荡。
 	rawUAs int64
+	// 梯形积分端点：lastIUA 是上一拍归一后的「带符号」电流
+	// （已按 signFix 修正内核符号），lastRawAbs 是上一拍原始读数绝对值。
+	lastIUA, lastRawAbs int64
+	// signFix 是内核电流符号修正（1/-1；0=未学）：部分内核充电报负、放电报正。
+	// 会话开始时重新学习，修正只作用于积分与尾段判续，不改变样本/展示口径。
+	signFix int64
+	// missingSecs 是因休眠/采样中断/时钟回拨而未计入积分的秒数（标记数据缺失）。
+	missingSecs int64
+	gapLogged   bool
+	// 会话期电流幅值统计：供 Stable 按电流稳定性调整权重。
+	// 只累计非 suppressed 拍，iSumSq 带溢出保护；持久化以支持跨重启会话。
+	iSum, iSumSq, iN int64
 }
 
 // Pipeline 是采样状态机：每拍读 sysfs、累计会话/放电/吞吐并在状态翻转时结算。
@@ -151,6 +192,9 @@ type Pipeline struct {
 
 	sess sessionState
 	dis  disState
+	// batteryGen 是当前电池档案序号（kv battery_gen）：CLI 的 battery new 会直接
+	// 改库，daemon 在处理下一拍时检测到变化就必须丢弃旧电池的会话/放电累计。
+	batteryGen int64
 
 	// disCounterOff charge_counter 首读失败后永久禁用放电记录（负缓存，
 	// 避免每拍全树扫 /sys）
@@ -164,6 +208,10 @@ type Pipeline struct {
 	peakChargeUV int64
 	// supLogged 已就「停计电量」打过日志（状态翻转去重）
 	supLogged bool
+	// lastCap/lastCurrentUA 最近一次成功读到的显示电量与电流幅值：供 daemon
+	// 的采样间隔策略复用，避免每拍再读一遍 sysfs。
+	lastCap       int64
+	lastCurrentUA int64
 	// lastDisSampleTs 上次放电样本落库时刻（秒），用于 5 分钟降采样
 	lastDisSampleTs int64
 	// disProbeUAh/disProbeTs 满电旁路探测基线：status=Full 且放电会话未开账时，
@@ -230,9 +278,32 @@ func NewPipeline(fs SysFS, st *Store, est Estimator, designUAh int64, cellCount 
 	}
 	// 恢复已学习的电流刻度；未校准时 curScale=0，走锚点逻辑
 	p.curScale = parseCurrentScale(kvText(st, kvCurrentScale))
+	p.batteryGen = kvInt(st, kvBatteryGen)
 	p.restoreSession()
 	p.restoreDischarge()
 	return p
+}
+
+// onBatteryProfileChanged 处理运行中换电池（`battery new` 直接改库）：丢弃旧电池
+// 的半场会话/放电累计与电压窗，避免把两块电池的电量写进同一条历史行。模型 kv
+// 已由 NewBatteryProfile 清空，这里只清内存与遗留的会话状态。
+func (p *Pipeline) onBatteryProfileChanged(gen int64) {
+	old := p.batteryGen
+	p.batteryGen = gen
+	p.sess = sessionState{}
+	p.winI, p.winV = nil, nil
+	p.restStreak = 0
+	p.lastRestUV, p.lastRestCap = 0, 0
+	p.peakChargeUV = 0
+	p.lastChargeTs = 0
+	p.lastDisSampleTs = 0
+	p.notChargStreak = 0
+	p.logOn, p.logDeb, p.supLogged = false, false, false
+	// 会话/放电状态以 kv 为准：置不活跃，防止 restore 把旧电池的半场会话带回。
+	_ = p.st.KVSet(kvSessActive, "0")
+	p.clearDis()
+	p.curScale = parseCurrentScale(kvText(p.st, kvCurrentScale))
+	p.log("[电池] 档案 #%d→#%d，已重置会话/放电累计与电压窗", old, gen)
 }
 
 // setFullUAh 刷新 charge_full 缓存（满充后 charge_full 会更新）。
@@ -304,6 +375,7 @@ func (p *Pipeline) restoreSession() {
 	p.sess = sessionState{
 		active:         true,
 		startTs:        kvInt(p.st, kvSessStartTs),
+		uid:            kvText(p.st, kvSessUid),
 		startCap:       kvInt(p.st, kvSessStartCap),
 		vStartUV:       kvInt(p.st, kvSessVStart),
 		accUAs:         kvInt(p.st, kvSessAcc),
@@ -319,6 +391,13 @@ func (p *Pipeline) restoreSession() {
 		counterTs:      kvInt(p.st, kvSessCounterTs),
 		counterHole:    kvInt(p.st, kvSessCounterHole) == 1,
 		rawUAs:         kvInt(p.st, kvSessRawUAs),
+		lastIUA:        kvInt(p.st, kvSessLastIUA),
+		lastRawAbs:     kvInt(p.st, kvSessLastRawAbs),
+		signFix:        kvInt(p.st, kvSessSignFix),
+		missingSecs:    kvInt(p.st, kvSessMissingSecs),
+		iSum:           kvInt(p.st, kvSessISum),
+		iSumSq:         kvInt(p.st, kvSessISumSq),
+		iN:             kvInt(p.st, kvSessIN),
 		// 电量计增量带上读数时刻一起恢复：重启间隙的增量按 Δ/Δt 反推电流判
 		// 可信后照常计入（物理上合理的长间隙不丢电量）；电量计在开账后才可用
 		// 才算缺口（accumulate 判）。
@@ -391,16 +470,82 @@ func (p *Pipeline) readChargeCounterRaw() (int64, bool) {
 // 该节点按 mAh 报数（部分机型不守 ABI），不归一会让会话/放电/中段校准整体小 1000 倍。
 // capPct 为本拍显示电量，用于区分「mAh 机正常读数」与「µAh 机低电量边缘读数」。
 func (p *Pipeline) readChargeCounter(capPct int64) (int64, bool) {
+	uah, _, ok := p.readChargeCounterFull(capPct)
+	return uah, ok
+}
+
+// readChargeCounterFull 同时返回归一后的 µAh 与原始节点读数（供采样行保留
+// 原始电量计口径）。归一逻辑与 readChargeCounter 完全一致。
+func (p *Pipeline) readChargeCounterFull(capPct int64) (int64, int64, bool) {
 	raw, ok := p.readChargeCounterRaw()
 	if !ok {
-		return 0, false
+		return 0, 0, false
 	}
 	uah := normCounterUAh(raw, p.fullUAh, capPct)
 	if uah != raw && !p.counterUnitLogged {
 		p.counterUnitLogged = true
 		p.log("[校准] charge_counter 原始单位为 mAh（raw=%d），按 ×1000 归一为 µAh", raw)
 	}
-	return uah, true
+	return uah, raw, true
+}
+
+// currentSampleMeta 返回写入采样行的电流刻度元数据：已学刻度优先，其次
+// charge_full 锚点；两者都没有时 src=heuristic、scale=0（无法确定单位）。
+func (p *Pipeline) currentSampleMeta() (scaleMilli int64, src string) {
+	if p.curScale > 0 {
+		return int64(math.Round(p.curScale * 1000)), "learned"
+	}
+	if a := anchorScaleUA(p.fullUAh); a > 0 {
+		return int64(math.Round(a * 1000)), "anchor"
+	}
+	return 0, "heuristic"
+}
+
+// counterSampleScale 判断采样行里 cc 的缩放倍数：1=原始即 µAh、1000=原始为
+// mAh、0=无法判断（raw 缺失或换算异常）。
+func counterSampleScale(raw, uah int64) int64 {
+	if raw <= 0 || uah <= 0 {
+		return 0
+	}
+	switch {
+	case uah == raw:
+		return 1
+	case raw <= math.MaxInt64/1000 && uah == raw*1000:
+		return 1000
+	default:
+		return 0
+	}
+}
+
+// suppressedSampleFlags 把「假充电电流」门控结果翻成采样行标记。
+func suppressedSampleFlags(suppressed bool) int64 {
+	if suppressed {
+		return sampleFlagSuppressed
+	}
+	return 0
+}
+
+// sampleTempC 把「本拍是否读到温度」转成采样列值；0 表示未读到，前端按缺失
+// 跳过。温度是直接观测，不做跨拍插值或回填。
+func sampleTempC(have bool, tempC float64) int64 {
+	if !have {
+		return 0
+	}
+	return int64(tempC)
+}
+
+// writeSample 写一行采样，同时保留原始电流/电量计读数、生效刻度、刻度来源
+// 与校准版本；写失败只记 sample_fail 事件，不影响采样主链路。
+func (p *Pipeline) writeSample(ts, ua, uv, cap, counterUAh, tempC, screen, rawAbs, counterRaw, flags int64) {
+	scaleMilli, src := p.currentSampleMeta()
+	if err := p.st.InsertSampleFull(SampleRow{
+		TS: ts, UA: ua, UV: uv, Cap: cap, CounterUAh: counterUAh, TempC: tempC, Screen: screen,
+		RawUA: rawAbs, ScaleMilli: scaleMilli, Src: src, Flags: flags,
+		CalVer:     kvInt(p.st, kvCurrentScaleVer),
+		CounterRaw: counterRaw, CounterScale: counterSampleScale(counterRaw, counterUAh),
+	}); err != nil {
+		_ = p.st.InsertEvent("sample_fail", err.Error())
+	}
 }
 
 // notChargDebounce 非充电状态去抖：status 连续非 Charging 达到该拍数才真正
@@ -410,9 +555,20 @@ func (p *Pipeline) readChargeCounter(capPct int64) (int64, bool) {
 // ACC「多次采样确认、不信单拍 status」的策略同源。
 const notChargDebounce = 3
 
+// SampleState 返回最近一拍读到的电量、电流幅值与进行中会话状态，供 daemon
+// 的采样间隔策略复用（不再额外读 sysfs）。读取失败时保留上一拍的值。
+func (p *Pipeline) SampleState() sampling.State {
+	return sampling.State{Cap: p.lastCap, CurrentUA: p.lastCurrentUA, SessionActive: p.sess.active}
+}
+
 // Tick 按当前 status 推进一拍采样与会话状态机。
 func (p *Pipeline) Tick(status string) (TickOutcome, error) {
 	outcome := TickOutcome{}
+	// 换电池（battery new）后立即丢弃旧电池的会话/放电累计：CLI 直接改库，
+	// daemon 只能在这里检测档案序号变化。
+	if gen := kvInt(p.st, kvBatteryGen); gen != p.batteryGen {
+		p.onBatteryProfileChanged(gen)
+	}
 	// 静置计数只在连续静置放电期间累加：非 Discharging 的拍一律清零。放在入口
 	// 而不是只放 tickResting 里——充电/尾段/去抖分支都会在此之前 return，计数
 	// 会跨充电周期冻结，拔充后第 1 拍就满足 ≥3 拍门槛（早期点提前落库），且
@@ -498,18 +654,42 @@ func (p *Pipeline) chargeSuppressed(capVal, vUV int64) bool {
 }
 
 // tailCurrent 读带符号电流并判别是否仍在充电方向灌入。单位归一统一走
-// currentUA（已学习刻度优先），再按原始符号回填；返回归一后电流与原始读数
-// 绝对值（后者供会话自校准累计）。放电（负值）与读取失败均返回未灌入。
+// currentUA（已学习刻度优先），再用会话学到的内核符号修正（signFix）判断方向：
+// 部分内核充电报负，不能直接按原始符号判「未灌入」。返回归一后的正向电流与
+// 原始读数绝对值（后者供会话自校准累计）。放电与读取失败均返回未灌入。
 func (p *Pipeline) tailCurrent() (int64, int64, bool) {
 	iRaw, err := p.readNodeSigned("current_now")
 	if err != nil {
 		return 0, 0, false
 	}
 	iUA := p.currentUA(iRaw)
+	fix := p.sess.signFix
+	if fix == 0 {
+		fix = 1
+	}
+	iUA *= fix
 	if iUA > tailQuietUA {
 		return iUA, absI64(iRaw), true
 	}
 	return 0, 0, false
+}
+
+// sessionSignedUA 返回用于会话积分的带符号电流：按会话学到的 signFix 修正内核
+// 符号（充电为正），同时保留真实方向（充电中净放电会得到负值并冲减积分）。
+// signFix 在会话开始后第一次读到非零电流时确定（会话开始时已置 0）。
+func (p *Pipeline) sessionSignedUA(ua int64) int64 {
+	s := &p.sess
+	if s.signFix == 0 && ua != 0 {
+		s.signFix = 1
+		if ua < 0 {
+			s.signFix = -1
+		}
+	}
+	fix := s.signFix
+	if fix == 0 {
+		fix = 1
+	}
+	return ua * fix
 }
 
 func (p *Pipeline) tickCharging() error {
@@ -521,7 +701,11 @@ func (p *Pipeline) tickCharging() error {
 	if err != nil {
 		return &SysfsTransient{Err: err}
 	}
-	iUA := absI64(p.currentUA(iRaw))
+	uaSigned := p.currentUA(iRaw)
+	// iUA（幅值）继续供吞吐/样本/电压窗使用，保持既有口径；会话积分另用
+	// sessionSignedUA（保留方向）——只改积分方式，不改样本单位。
+	iUA := absI64(uaSigned)
+	p.lastCap, p.lastCurrentUA = capVal, iUA
 
 	// 电压先读：既用于内阻/样本，也用于「满电后假充电电流」门控（见
 	// chargeSuppressed）。峰值的建立与判定都依赖本拍电压。
@@ -551,11 +735,11 @@ func (p *Pipeline) tickCharging() error {
 			return err
 		}
 	}
-	counterUAh, _ := p.readChargeCounter(capVal)
+	counterUAh, counterRaw, _ := p.readChargeCounterFull(capVal)
 	if vUV > 0 && capVal > 0 {
-		if err := p.st.InsertSample(p.now().Unix(), iUA, vUV, capVal, counterUAh); err != nil {
-			_ = p.st.InsertEvent("sample_fail", err.Error())
-		}
+		p.writeSample(p.now().Unix(), iUA, vUV, capVal, counterUAh,
+			sampleTempC(haveTemp, tempC), readScreenState(), absI64(iRaw), counterRaw,
+			suppressedSampleFlags(suppressed))
 	}
 
 	s := &p.sess
@@ -571,8 +755,13 @@ func (p *Pipeline) tickCharging() error {
 		}
 		s.active = true
 		s.startTs = p.now().Unix()
+		s.uid = newSessionUID(s.startTs)
 		s.startCap = capVal
 		s.vStartUV = vUV
+		// 新会话重新学习内核电流符号；端点由本拍建立，首拍不积分（见 accumulate）。
+		s.signFix = 0
+		s.lastIUA, s.lastRawAbs = 0, 0
+		s.missingSecs, s.gapLogged = 0, false
 		p.logOn = true
 		p.log("[会话] 开始于 %s cap=%d%%", p.now().Format("01-02 15:04:05"), capVal)
 	}
@@ -580,6 +769,7 @@ func (p *Pipeline) tickCharging() error {
 	// 由 Tick 的 tailCurrent 路径继续累计，待电流停歇后走去抖结算。
 	return p.accumulate(tickReading{
 		iUA:        iUA,
+		sessUA:     p.sessionSignedUA(uaSigned),
 		rawAbs:     absI64(iRaw),
 		capVal:     capVal,
 		tempC:      tempC,
@@ -597,6 +787,7 @@ func (p *Pipeline) tickTailCharge(iUA, rawAbs int64) error {
 	if err != nil {
 		return &SysfsTransient{Err: err}
 	}
+	p.lastCap, p.lastCurrentUA = capVal, iUA
 	vUV, verr := p.readNode("voltage_now")
 	if verr != nil {
 		vUV = 0
@@ -609,20 +800,21 @@ func (p *Pipeline) tickTailCharge(iUA, rawAbs int64) error {
 			return err
 		}
 	}
-	counterUAh, _ := p.readChargeCounter(capVal)
-	if vUV > 0 && capVal > 0 {
-		if err := p.st.InsertSample(p.now().Unix(), iUA, vUV, capVal, counterUAh); err != nil {
-			_ = p.st.InsertEvent("sample_fail", err.Error())
-		}
-	}
+	counterUAh, counterRaw, _ := p.readChargeCounterFull(capVal)
 	var tempC float64
 	haveTemp := false
 	if tRaw, terr := p.readNode("temp"); terr == nil {
 		tempC = NormTempC(tRaw)
 		haveTemp = true
 	}
+	if vUV > 0 && capVal > 0 {
+		p.writeSample(p.now().Unix(), iUA, vUV, capVal, counterUAh,
+			sampleTempC(haveTemp, tempC), readScreenState(), rawAbs, counterRaw,
+			suppressedSampleFlags(suppressed))
+	}
 	return p.accumulate(tickReading{
 		iUA:        iUA,
+		sessUA:     iUA, // tailCurrent 已按 signFix 归一为正方向
 		rawAbs:     rawAbs,
 		capVal:     capVal,
 		tempC:      tempC,
@@ -635,7 +827,8 @@ func (p *Pipeline) tickTailCharge(iUA, rawAbs int64) error {
 // tickReading 归集一拍充电读数。字段在调用点具名传入：iUA 与 rawAbs 都是
 // int64 且相邻，位置参数写反了编译器不会报错，具名字段可消除这类隐患。
 type tickReading struct {
-	iUA        int64   // 归一到 µA 的电流（已按已学刻度换算）
+	iUA        int64   // 归一到 µA 的电流幅值（供样本/吞吐/电压窗）
+	sessUA     int64   // 保留方向的会话电流（充电正、净放电负，已按 signFix 修正）
 	rawAbs     int64   // current_now 原始读数绝对值，仅用于电流刻度自校准
 	capVal     int64   // 显示电量（%）
 	tempC      float64 // 电池温度（℃）
@@ -646,22 +839,45 @@ type tickReading struct {
 
 // accumulate 向活跃会话累计一拍充电读数（Charging 拍与 CV 尾段拍共用）；
 // 调用方保证会话已开启。
+//
+// 积分口径：
+//   - 保留电流方向的**梯形积分**：区间 [t-1,t] 用上一拍与本拍的会话电流
+//     （已按 signFix 修正内核符号）取平均再乘真实间隔，充电中的净放电会冲减
+//     积分，而不是被绝对值掩盖；
+//   - 首拍（lastTickTs=0）不积分：会话从本拍开始，开始前的一拍没有可积区间；
+//   - 间隔 >sessionMaxGap(90s)、时钟回拨或同秒时该区间标记为缺失
+//     （sess_missing_secs），不假定一直充电；重启续记后的长休眠同样跳过，
+//     由电量计差分通道按物理上界兜底；
+//   - 满电假电流（suppressed）不计电量，但端点与时间基线照常推进，避免下一拍
+//     把被丢弃的区间重复计入。
 func (p *Pipeline) accumulate(rd tickReading) error {
 	s := &p.sess
 	now := p.now().Unix()
-	dt := p.tickDelta(now)
 	// firstTick：会话开账拍（含从未累计过的首拍）；重启续记后 lastTickTs 已恢复
 	// 非 0，故不误判为开账拍，电量计基线由 restoreSession 带回。
 	firstTick := s.lastTickTs == 0
+	dt, integrable := p.sessionDelta(now)
 	s.lastTickTs = now
 	p.accumulateCounter(rd.counterUAh, now, firstTick)
-	// suppressed：满电后电压回落的假充电电流不计入电量（时间基线照常推进，
-	// 避免下一拍 dt 跨越被丢弃的区间）
 	if !rd.suppressed {
-		s.accUAs += rd.iUA * dt
-		s.rawUAs += rd.rawAbs * dt
+		if integrable {
+			s.accUAs += (s.lastIUA + rd.sessUA) * dt / 2
+			s.rawUAs += (s.lastRawAbs + rd.rawAbs) * dt / 2
+		}
+		// 电流幅值统计：供 Stable 自适应权重判断稳定性（平方带溢出保护：
+		// 归一化异常读数可能饱和到 MaxInt64，此时跳过平方项避免溢出）。
+		s.iSum += rd.iUA
+		if rd.iUA > 0 && rd.iUA <= maxCurrentUA {
+			sq := rd.iUA * rd.iUA
+			if s.iSumSq <= math.MaxInt64-sq {
+				s.iSumSq += sq
+			}
+		}
+		s.iN++
 		s.ticks++
 	}
+	s.lastIUA = rd.sessUA
+	s.lastRawAbs = rd.rawAbs
 	s.lastCap = rd.capVal
 	if rd.haveTemp {
 		p.accumulateTemp(rd.tempC)
@@ -669,17 +885,48 @@ func (p *Pipeline) accumulate(rd tickReading) error {
 	return p.persistSession()
 }
 
-// tickDelta 本拍实际间隔（秒）：daemon 充电期 15s、其余 60s 变步长，固定
-// tickSeconds 会把充电期电量高估数倍；上限 90s 覆盖步长切换间隙，同时把去抖期
-// 回充拍按整段时长计的高估限制在一拍内。
-func (p *Pipeline) tickDelta(now int64) int64 {
-	dt := tickSeconds
-	if last := p.sess.lastTickTs; last > 0 {
-		if d := now - last; d >= 1 && d <= 90 {
-			dt = d
-		}
+// sessionDelta 返回本拍可信的积分间隔（秒）。首拍、时钟回拨、同秒与超过
+// sessionMaxGap 的间隔都不可信：不假定持续充电，把缺失量记进 missingSecs。
+func (p *Pipeline) sessionDelta(now int64) (int64, bool) {
+	s := &p.sess
+	last := s.lastTickTs
+	if last <= 0 {
+		return 0, false
 	}
-	return dt
+	d := now - last
+	switch {
+	case d == 0:
+		return 0, false
+	case d < 0:
+		// 时钟回拨：真实间隔无法确定，本区间不计；基线随调用方推进到 now。
+		p.log("[会话] 设备时钟回拨 %ds，本区间不计入积分", -d)
+		_ = p.st.InsertEvent("sess_clock", fmt.Sprintf("时钟回拨 %ds，本区间标记缺失", -d))
+		return 0, false
+	case d > sessionMaxGap:
+		s.missingSecs += d
+		if !s.gapLogged {
+			s.gapLogged = true
+			p.log("[会话] 采样中断 %ds（休眠/进程暂停），该区间不计入积分并标记缺失", d)
+		}
+		return 0, false
+	}
+	return d, true
+}
+
+// sessionCurrentStdUA 返回会话期电流幅值标准差（µA）；样本不足或统计缺失时
+// 返回 0（表示未知，不参与权重惩罚）。CV 尾段的自然下降会被如实计入。
+func (p *Pipeline) sessionCurrentStdUA() int64 {
+	s := &p.sess
+	if s.iN < 2 {
+		return 0
+	}
+	n := float64(s.iN)
+	mean := float64(s.iSum) / n
+	variance := float64(s.iSumSq)/n - mean*mean
+	if variance < 0 {
+		variance = 0
+	}
+	return int64(math.Round(math.Sqrt(variance)))
 }
 
 // accumulateCounter 累计本拍电量计增量：只跳过物理不可能的跳变（回修/复位），
@@ -744,6 +991,7 @@ func (p *Pipeline) persistSession() error {
 	// lastTickTs 未更新的混合态，恢复后下一拍会把同一区间重复计一次。
 	pairs := [][2]string{
 		{kvSessActive, "1"},
+		{kvSessUid, s.uid},
 		{kvSessStartTs, strconv.FormatInt(s.startTs, 10)},
 		{kvSessStartCap, strconv.FormatInt(s.startCap, 10)},
 		{kvSessVStart, strconv.FormatInt(s.vStartUV, 10)},
@@ -760,23 +1008,56 @@ func (p *Pipeline) persistSession() error {
 		{kvSessCounterTs, strconv.FormatInt(s.counterTs, 10)},
 		{kvSessCounterHole, strconv.FormatInt(boolToInt(s.counterHole), 10)},
 		{kvSessRawUAs, strconv.FormatInt(s.rawUAs, 10)},
+		{kvSessLastIUA, strconv.FormatInt(s.lastIUA, 10)},
+		{kvSessLastRawAbs, strconv.FormatInt(s.lastRawAbs, 10)},
+		{kvSessSignFix, strconv.FormatInt(s.signFix, 10)},
+		{kvSessMissingSecs, strconv.FormatInt(s.missingSecs, 10)},
+		{kvSessISum, strconv.FormatInt(s.iSum, 10)},
+		{kvSessISumSq, strconv.FormatInt(s.iSumSq, 10)},
+		{kvSessIN, strconv.FormatInt(s.iN, 10)},
 	}
 	return p.st.KVSetMany(pairs)
 }
 
 func (p *Pipeline) resetSession() error {
+	// 会话状态已由结算事务写成 active=0；这里只清内存，不再单独写库。
 	p.sess = sessionState{}
-	return p.st.KVSet(kvSessActive, "0")
+	return nil
 }
 
 // settle 结算一个已结束的充电会话：先裁决采信哪一路电量口径，再把会话交给
 // 估算器落库，最后跑中段校准/特征采集/互检等旁路。
+//
+// 整个结算（会话行、估算点 + 日档案、估算器 kv、电流刻度学习、样本回填、事件
+// 与 active 标志）先写进 Store 的结算暂存区，最后由 CommitSettlement 在一个
+// SQLite 事务里一次性提交。进程在提交前被杀时库仍是「会话未结算」的一致状态，
+// 重启后按持久化状态重算；会话唯一标识保证即使重复进入也只落库一次。
 func (p *Pipeline) settle() error {
 	s := &p.sess
-	// 结算开始即置会话为不活跃：若进程在此之后、写库完成前被杀，重启后不会
-	// 重复结算（最多丢失本次会话，绝不产生重复行）。
+	uid := s.uid
+	if uid == "" {
+		// 旧库恢复的会话没有标识（升级前开启的会话）：补一个。
+		uid = newSessionUID(s.startTs)
+		s.uid = uid
+	}
+	p.st.beginSettlement(uid)
+	committed := false
+	defer func() {
+		if !committed {
+			p.st.abortSettlement()
+		}
+	}()
+	// 置会话不活跃也进暂存区：与模型/历史/档案同一事务提交。提交前被杀时事务
+	// 根本没有开始，重启后仍按 active=1 重新结算，不会丢会话也不会重复学习。
 	if err := p.st.KVSet(kvSessActive, "0"); err != nil {
 		return &SettleError{Err: err}
+	}
+	if err := p.st.KVSet(kvSessUid, uid); err != nil {
+		return &SettleError{Err: err}
+	}
+	if s.missingSecs > 0 {
+		_ = p.st.InsertEvent("sess_gap", fmt.Sprintf(
+			"会话积分缺失 %d 秒（休眠/采样中断/时钟回拨），该区间未假定持续充电", s.missingSecs))
 	}
 	// 同一拍内只取一次时钟：EndTs 与 duration 必须来自同一个 now，否则两次
 	// 取时跨秒会让 end_ts-start_ts 与 duration 不等（历史页按前者展示时长）。
@@ -810,11 +1091,14 @@ func (p *Pipeline) settle() error {
 	// accUAs（已被当前刻度/锚点缩放），否则已学刻度会在下一会话被反推回 ×1。
 	// 学到新刻度时本会话已累计的积分电量按新刻度重算（avgI/倍率同步），否则
 	// 教会刻度的这个会话会永远停在旧量纲（avgI≈0、倍率 0.00C），历史里看起来
-	// 像是没校准。旧有效刻度要在学习之前确定（学习会覆盖 p.curScale），供随后
-	// 的样本/内阻/ICA 基准回填使用。
+	// 像是没校准。旧有效刻度要在学习之前确定（学习会覆盖 cur_scale），供随后
+	// 的样本/内阻/ICA 基准回填使用。新刻度只在事务提交成功后才写进内存
+	// p.curScale：提交失败时不能留下「内存已校准、库里没校准」的偏差。
 	oldScale, oldScaleKnown := p.effectiveCurrentScale()
+	learnedScale := 0.0
 	if counterUAh > 0 {
 		if scale, learned := p.learnCurrentScaleFromSession(s.rawUAs, counterUAh); learned {
+			learnedScale = scale
 			if acc := scaledAccUAs(s.rawUAs, scale); acc > 0 {
 				row.AccUAs = acc
 				if duration > 0 {
@@ -833,13 +1117,33 @@ func (p *Pipeline) settle() error {
 			}
 		}
 	}
-	sr := SettledSession{Session: row, AccUAs: row.AccUAs, CounterUAh: counterUAh, DesignUAh: p.designUAh}
+	sr := SettledSession{
+		Session: row, AccUAs: row.AccUAs, CounterUAh: counterUAh, DesignUAh: p.designUAh,
+		// 把会话质量证据交给 Stable 做自适应权重。
+		CounterKnown: s.counterLastUAh > 0 || counterUAh > 0,
+		// 本会话学到刻度时按已校准计（积分已按新刻度就地重算）。
+		Calibrated:   oldScaleKnown || learnedScale > 0,
+		CurrentStdUA: p.sessionCurrentStdUA(),
+		MissingSecs:  s.missingSecs,
+	}
 	// sessions.cc 落库本会话实际采信的电量计电量（µAh）：历史页「估算」按同一口径
 	// 显示，避免展示口径与结算口径不一致。
 	row.CounterUAh = counterUAh
 	accepted, err := p.applySettlement(&row, sr, dur, avgI, counterSrc)
-	if err != nil || !accepted {
-		return err
+	if err != nil {
+		return err // applySettlement 已把落库/估算错误包成 SettleError
+	}
+	// 提交：会话行（含被拒会话）、估算点 + 日档案、估算器/校准 kv、样本回填、
+	// 事件与 active=0 全部原子落盘。
+	if cerr := p.st.CommitSettlement(); cerr != nil && !errors.Is(cerr, errSettlementCommitted) {
+		return &SettleError{Err: cerr}
+	}
+	committed = true
+	if learnedScale > 0 {
+		p.curScale = learnedScale
+	}
+	if !accepted {
+		return nil
 	}
 	// 以下为采信后的旁路：任何失败仅记 events，绝不影响结算主链路。
 	// 中段分窗容量校准、CCCT 特征采集（同源 ICA 复用其
@@ -919,8 +1223,21 @@ func (p *Pipeline) applySettlement(row *Session, sr SettledSession, dur time.Dur
 	if upd.SigmaMah > 0 {
 		sigmaNote = fmt.Sprintf(" σ=%.1f", upd.SigmaMah)
 	}
-	p.log("[结算] 采信 cap=%d→%d dur=%s avgI=%dmA 口径=%s 估算=%dmAh%s",
-		row.StartCap, row.EndCap, dur, avgI/1000, counterSrc, upd.EstUAh/1000, sigmaNote)
+	weightNote := ""
+	if upd.Weight > 0 {
+		weightNote = fmt.Sprintf(" 权重=%.2f", upd.Weight)
+		if upd.WeightNote != "" {
+			weightNote += "(" + upd.WeightNote + ")"
+		}
+	}
+	p.log("[结算] 采信 cap=%d→%d dur=%s avgI=%dmA 口径=%s 估算=%dmAh%s%s",
+		row.StartCap, row.EndCap, dur, avgI/1000, counterSrc, upd.EstUAh/1000, sigmaNote, weightNote)
+	if strings.Contains(upd.WeightNote, "outlier") {
+		// 离群阻尼是预期内的稳健处理，但值得留痕：方便解释「为什么这次估算
+		// 几乎没动」。随结算事务一起落库。
+		_ = p.st.InsertEvent("est_outlier", fmt.Sprintf(
+			"估算 %dmAh 与 EMA 基线偏差 >%d%%，权重压到 %.2f", upd.EstUAh/1000, int(stableOutlierRatio*100), upd.Weight))
+	}
 	if _, insErr := p.st.InsertSession(*row); insErr != nil {
 		return false, &SettleError{Err: insErr}
 	}
@@ -933,11 +1250,15 @@ func (p *Pipeline) applySettlement(row *Session, sr SettledSession, dur time.Dur
 // learnCurrentScaleFromSession 用本次会话的「电量计差分 vs 原始读数·秒」反推
 // µA/原始单位并落盘（kv cur_scale），供之后所有采样/积分/倍率门控使用。
 // 只在结算已采信电量计口径后调用：电量计是否可信、比值是否贴近 10 的整数次幂
-// 都已由 resolveCounterSource 与 learnCurrentScale 把关，因此允许覆盖旧刻度，
-// current_now 单位变化后由后续会话自动纠正。学不出刻度时落 cur_cal_fail 事件
-// 并带上原始比值，供诊断定位。返回 scale 与「本次是否学到新刻度」：同刻度不
-// 重复落盘，调用方据此决定要不要重算本会话的积分电量。任何失败只留痕，
-// 绝不影响结算主链路。
+// 都已由 resolveCounterSource 与 learnCurrentScale 把关。
+//
+// 防污染：**已学刻度**的变化必须连续 curScaleConfirmSessions
+// 次会话给出同一刻度才采纳，避免单次异常会话改写长期刻度；首次学习（库中没有
+// 旧刻度）仍立即生效，否则新机前几个会话没有标尺。候选刻度与连续次数持久化在
+// kv，跨重启继续累计；与旧刻度一致的会话会清空候选。校准版本 cur_scale_ver
+// 每次采纳 +1，事件里保留原始比值/原始积分/电量计读数供后续修复历史数据。
+// 学不出刻度时落 cur_cal_fail 事件。返回 scale 与「本次是否采纳了新刻度」：
+// 同刻度/待确认都不重算本会话积分。任何失败只留痕，绝不影响结算主链路。
 func (p *Pipeline) learnCurrentScaleFromSession(rawUAs, counterUAh int64) (float64, bool) {
 	scale, ratio, ok := learnCurrentScale(rawUAs, counterUAh)
 	if !ok {
@@ -950,20 +1271,61 @@ func (p *Pipeline) learnCurrentScaleFromSession(rawUAs, counterUAh int64) (float
 		}
 		return 0, false
 	}
+	// 旧刻度以库/结算暂存区里的 cur_scale 为准：内存 p.curScale 要等事务提交
+	// 成功才更新（见 settle），这里必须能识别「本次暂存区里刚学过」避免重复落盘。
 	old := p.curScale
+	if stored := parseCurrentScale(kvText(p.st, kvCurrentScale)); stored > 0 {
+		old = stored
+	}
 	if old == scale {
+		// 与已学刻度一致：作废尚在观察期的候选变化。
+		if kvInt(p.st, kvCurrentScaleCandN) != 0 {
+			_ = p.st.KVSet(kvCurrentScaleCand, "")
+			_ = p.st.KVSet(kvCurrentScaleCandN, "0")
+		}
 		return scale, false
+	}
+	if old > 0 {
+		// 已学刻度的变化：连续多次会话确认同一个候选才采纳。
+		cand := parseCurrentScale(kvText(p.st, kvCurrentScaleCand))
+		n := kvInt(p.st, kvCurrentScaleCandN)
+		if cand == scale {
+			n++
+		} else {
+			cand, n = scale, 1
+		}
+		if n < curScaleConfirmSessions {
+			_ = p.st.KVSet(kvCurrentScaleCand, strconv.FormatFloat(cand, 'f', -1, 64))
+			_ = p.st.KVSet(kvCurrentScaleCandN, strconv.FormatInt(n, 10))
+			_ = p.st.InsertEvent("cur_cal_cand", fmt.Sprintf(
+				"候选刻度 %g（%d/%d）旧=%g 比值=%.2f rawUAs=%d 电量计=%dµAh",
+				cand, n, curScaleConfirmSessions, old, ratio, rawUAs, counterUAh))
+			p.log("[校准] 刻度候选 %g（%d/%d），暂不改写已学刻度 %g", cand, n, curScaleConfirmSessions, old)
+			return 0, false
+		}
+		// 确认通过：清空候选并落到下方采纳。
+		_ = p.st.KVSet(kvCurrentScaleCand, "")
+		_ = p.st.KVSet(kvCurrentScaleCandN, "0")
 	}
 	if err := p.st.KVSet(kvCurrentScale, strconv.FormatFloat(scale, 'f', -1, 64)); err != nil {
 		_ = p.st.InsertEvent("cur_cal_fail", err.Error())
 		return 0, false
 	}
-	p.curScale = scale
-	_ = p.st.InsertEvent("cur_cal", fmt.Sprintf("scale=%g 旧=%g 比值=%.2f rawUAs=%d 电量计=%dµAh",
-		scale, old, ratio, rawUAs, counterUAh))
+	ver := kvInt(p.st, kvCurrentScaleVer)
+	if ver == 0 && old > 0 {
+		ver = 1 // 旧库已有刻度但无版本：视首个版本为 1
+	}
+	ver++
+	if err := p.st.KVSet(kvCurrentScaleVer, strconv.FormatInt(ver, 10)); err != nil {
+		_ = p.st.InsertEvent("cur_cal_fail", err.Error())
+	}
+	// 不在内存里立即改 p.curScale：kv 写入先进结算暂存区，只有事务提交成功
+	// 才由 settle 同步内存，避免「内存已校准、库里没校准」的偏差。
+	_ = p.st.InsertEvent("cur_cal", fmt.Sprintf(
+		"scale=%g 旧=%g 比值=%.2f rawUAs=%d 电量计=%dµAh ver=%d", scale, old, ratio, rawUAs, counterUAh, ver))
 	// 只在单位口径真正变化时打日志：正常设备 ×1 属预期，无需刷日志
 	if old > 0 || scale != anchorScaleUA(p.fullUAh) {
-		p.log("[校准] 电流刻度 %g→%g µA/原始单位（电量计差分与原始读数积分比值）", old, scale)
+		p.log("[校准] 电流刻度 %g→%g µA/原始单位（电量计差分与原始读数积分比值，版本 %d）", old, scale, ver)
 	}
 	return scale, true
 }
@@ -997,6 +1359,29 @@ func (p *Pipeline) backfillSessionCurrentScale(old, newScale float64, from, to i
 	}
 	if factor == 1 {
 		return // 旧刻度与学到的刻度一致：样本已是新刻度，无需改写
+	}
+	if p.st.scheduleBackfill(old, newScale, from, to, factor) {
+		// 结算暂存期：样本/内阻回填与结算同事务提交。ica_peak_base 只有在样本
+		// 回填成功时才应修正（基准与样本必须同刻度），是否落盘由提交时决定；
+		// 这里先算好结论，样本计数与 cur_backfill 事件在 CommitSettlement 生成。
+		baseNote := "ica_peak_base 不存在（将以新刻度写入基准）"
+		var next float64
+		baseValid := false
+		if txt, has := p.st.KVGet(kvICAPeakBase); has {
+			base, perr := strconv.ParseFloat(txt, 64)
+			switch {
+			case perr != nil || !(base > 0) || math.IsInf(base, 0):
+				// 基准本身异常：留给 recordICA 按原逻辑降级留痕，这里不猜。
+				baseNote = "ica_peak_base 异常，未修正"
+			case math.IsNaN(base*factor) || math.IsInf(base*factor, 0):
+				baseNote = "ica_peak_base 修正失败"
+			default:
+				next, baseValid, baseNote = base*factor, true, "ica_peak_base 已按比例修正"
+			}
+		}
+		p.st.setBackfillBase(next, baseValid, baseNote)
+		p.log("[校准] 刻度 %g→%g，回填本会话样本（与结算同事务提交）", old, newScale)
+		return
 	}
 	nSamples, err := p.st.ScaleSamplesUAInRange(from, to, factor)
 	if err != nil {
@@ -1054,7 +1439,8 @@ func (p *Pipeline) recordCCCT(startTs, end int64) []SampleRow {
 	for _, g := range segs {
 		// 倍率门控 ≤1C：按正常快充恒流段定标（均值 0.9~1.25C；
 		// ≤C/2 门限会把合法快充一票否决）。Fly & Chen 2020 表明高倍率下
-		// ICA 峰显著退化（文献推荐 C/24~C/25），1C 属工程折衷，同源特征
+		// ICA 峰显著退化（C/24~C/25 为文献所述常用低倍率，C/6 为其测试折衷）；
+		// 1C 为本项目的工程门限，同源特征
 		// 只按趋势方向采信。
 		if g.MeanUA > p.designUAh {
 			gateRejected++

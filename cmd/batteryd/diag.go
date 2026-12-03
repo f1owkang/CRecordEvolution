@@ -54,6 +54,11 @@ type diagInput struct {
 	// DesignNote 是设计容量裁决摘要（issue #14）：常规 sysfs 情形为空，诊断里
 	// 整行省略；有口径分歧/手动覆盖时打印采纳来源与原始读数。
 	DesignNote string
+	// Cells 电池拓扑识别（物理电芯数 / 电压上报口径），Supply 当前电池设备目录。
+	Cells  CellInfo
+	Supply string
+	// Battery 电池档案摘要（换电池后才有）；空串时整行省略。
+	Battery string
 
 	Status     string
 	Cap        *int64
@@ -75,14 +80,14 @@ type diagInput struct {
 	Loc *time.Location
 }
 
-// runDiag 实现 `batteryd diag` 子命令：打印诊断文本。
+// runDiag 实现 `batteryd diag` 子命令：打印诊断文本。只读：旧实现会在诊断时
+// 触发重复记录清理，让一次「复制诊断」变成写库操作。
 func runDiag() error {
-	a, err := newApp()
+	a, err := newAppReadOnly()
 	if err != nil {
 		return err
 	}
 	defer a.st.Close()
-	a.repairDuplicatesIfStale()
 	fmt.Print(renderDiag(a.diagInput()))
 	return nil
 }
@@ -103,6 +108,9 @@ func (a *app) diagInput() diagInput {
 		ABI:          diagGetprop("ro.product.cpu.abi"),
 		Design:       d,
 		DesignNote:   a.designInfo.DiagNote(),
+		Cells:        CellInfo{Physical: a.cellPhysical, Report: a.cellCount, Evidence: a.cellEvidence},
+		Supply:       a.fs.BatterySupply(),
+		Battery:      batteryProfileSummary(a.st, time.Now().Unix()),
 		Snap:         snap,
 		DupRepair:    snap.DupRepair,
 		Now:          time.Now().Unix(),
@@ -143,10 +151,14 @@ func (a *app) diagInput() diagInput {
 	if kind, detail, ts, ok, err := a.st.LatestEvent([]string{
 		"counter_scale", "cur_cal", "cur_cal_fail", "cur_backfill", "cur_backfill_fail",
 		"quality_warn", "quality_stale",
+		// 守护进程异常恢复：结算重试与致命退出
+		"settle_retry", "tick_fatal",
 		// 升级期一次性的 cc 量纲迁移：进白名单才能在诊断里看到「历史数据没迁移」
 		"cc_unit_repair", "cc_unit_repair_fail",
 		// 设计容量裁决（issue #14）：sysfs 与设备树口径分歧时靠它确认采纳值
 		"design_pick", "design_missing",
+		// 换电池档案：清学习状态并重置循环当量
+		batteryNewEvent,
 	}); err == nil && ok {
 		in.LastEvent = &diagEvent{Kind: kind, Detail: diagClean(detail, diagEventDetailMax), TS: ts}
 	}
@@ -314,8 +326,12 @@ func renderDiag(in diagInput) string {
 	line("module=%s channel=%s root=%s android=%s(sdk%s) abi=%s",
 		orDash(in.Version), orDash(in.Channel), orDash(in.Root), orDash(in.Android), orDash(in.SDK), orDash(in.ABI))
 	if in.Daemon != nil {
-		line("daemon=%s age=%s stale=%d",
-			orDash(in.Daemon.Version), optAgeSec(in.Daemon.AgeSec), boolInt(in.Daemon.Stale))
+		// up=进程已存活时长、sample=最近一次成功采样的年龄：两者分开记录，
+		// 才能区分「进程死了」与「进程在但采样卡住」。
+		line("daemon=%s age=%s up=%s sample=%s stale=%d",
+			orDash(in.Daemon.Version), optAgeSec(in.Daemon.AgeSec),
+			optAgeSec(in.Daemon.UptimeSec), optAgeSec(in.Daemon.SampleAgeSec),
+			boolInt(in.Daemon.Stale))
 	}
 	// 重复记录清理（issue #12）：只有清理过才出现，便于确认历史重复已被处理。
 	if in.DupRepair != nil {
@@ -324,6 +340,14 @@ func renderDiag(in diagInput) string {
 			in.DupRepair.Sessions, in.DupRepair.Discharges, orDash(age))
 	}
 	line("device=%s %s (%s)", orDash(in.Manufacturer), orDash(in.Model), orDash(in.Device))
+	supply := "—"
+	if in.Supply != "" {
+		supply = filepath.Base(in.Supply)
+	}
+	line("supply=%s %s", supply, in.Cells.DiagNote())
+	if in.Battery != "" {
+		line("battery=%s", in.Battery)
+	}
 	line("calib=%s", diagCalibLine(in.Snap.Calib))
 	lastTick := "—"
 	if in.LastSampleTS > 0 {
@@ -336,7 +360,8 @@ func renderDiag(in diagInput) string {
 	}
 	if in.Snap.Quality != nil {
 		q := in.Snap.Quality
-		line("quality=%s spread=%d%% ema/mid/dis/full=%s/%s/%s/%s", qualText(q.OK), q.SpreadPct,
+		line("quality=%s spread=%d%% grade=%s ch=%d stale=%d cal=%d ema/mid/dis/full=%s/%s/%s/%s",
+			qualText(q.OK), q.SpreadPct, orDash(q.Grade), q.Channels, q.Stale, boolInt(q.Calibrated),
 			optQualityMah(q.EmaMah), optQualityMah(q.MidMah), optQualityMah(q.DisMah), optQualityMah(q.FullMah))
 	}
 	line("live=%s", diagLiveLine(in))
@@ -387,8 +412,17 @@ func diagCalibLine(c *CalibInfo) string {
 	if c.AnchorScale != nil {
 		anchor = "x" + strconv.FormatFloat(*c.AnchorScale, 'f', -1, 64)
 	}
-	return fmt.Sprintf("%s %s anchor=%s I_node=%s cc_node=%s",
-		scale, orDash(c.Unit), anchor, orDash(c.CurrentNode), orDash(c.CounterNode))
+	ver := "—"
+	if c.ScaleVer != nil {
+		ver = strconv.FormatInt(*c.ScaleVer, 10)
+	}
+	cand := "—"
+	if c.CandScale != nil && c.CandN != nil {
+		cand = "x" + strconv.FormatFloat(*c.CandScale, 'f', -1, 64) +
+			fmt.Sprintf("(%d/%d)", *c.CandN, curScaleConfirmSessions)
+	}
+	return fmt.Sprintf("%s %s anchor=%s ver=%s cand=%s I_node=%s cc_node=%s",
+		scale, orDash(c.Unit), anchor, ver, cand, orDash(c.CurrentNode), orDash(c.CounterNode))
 }
 
 func diagLiveLine(in diagInput) string {
@@ -433,7 +467,7 @@ func diagDischargeLine(d DischargeRow, loc *time.Location) string {
 }
 
 func diagEventsLine(counts map[string]int64) string {
-	keys := []string{"cur_cal", "cur_cal_fail", "cur_backfill_fail", "counter_scale", "quality_warn", "quality_stale", "tick_error", "sample_fail", "cc_unit_repair", "cc_unit_repair_fail"}
+	keys := []string{"cur_cal", "cur_cal_fail", "cur_backfill_fail", "counter_scale", "quality_warn", "quality_stale", "tick_error", "tick_fatal", "settle_retry", "sample_fail", "cc_unit_repair", "cc_unit_repair_fail"}
 	parts := make([]string, 0, len(keys))
 	for _, k := range keys {
 		parts = append(parts, fmt.Sprintf("%s=%d", k, counts[k]))

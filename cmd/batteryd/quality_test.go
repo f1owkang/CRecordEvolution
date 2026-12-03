@@ -53,6 +53,77 @@ func TestCapacityQualityNeedsTwoChannels(t *testing.T) {
 	}
 }
 
+// 分维度质量评价：完整性、口径一致性、时效性、校准状态与
+// 不确定度分开表达，而不是只给一个布尔值。
+func TestAssessQualityDimensions(t *testing.T) {
+	base := QualityInput{
+		EmaUAh: 5_108_000, MidUAh: 5_324_000, DisUAh: 6_004_000, FullUAh: 6_050_000,
+		Calibrated: true, Samples: 12,
+	}
+	q := AssessQuality(base)
+	if q == nil || !q.OK || q.Grade != "good" || q.Channels != 4 || q.Stale != 0 || !q.Calibrated {
+		t.Fatalf("四路齐全且一致应为 good: %+v", q)
+	}
+	if len(q.Notes) != 0 || q.Samples != 12 {
+		t.Fatalf("不应有扣分项, samples=12: %+v", q)
+	}
+
+	// 只有两路：能互检但完整性不足。
+	q = AssessQuality(QualityInput{EmaUAh: 5_108_000, FullUAh: 6_050_000, Calibrated: true})
+	if q == nil || q.Channels != 2 || q.Grade != "partial" || !notesContain(q.Notes, "few_channels") {
+		t.Fatalf("两路应为 partial/few_channels: %+v", q)
+	}
+
+	// 隐含渠道过期：时效性扣分。
+	q = AssessQuality(QualityInput{
+		EmaUAh: 5_108_000, DisUAh: 6_004_000, FullUAh: 6_050_000,
+		MidStale: true, Calibrated: true,
+	})
+	if q == nil || q.Stale != 1 || q.Grade != "partial" || !notesContain(q.Notes, "stale") {
+		t.Fatalf("过期渠道应为 partial/stale: %+v", q)
+	}
+
+	// 电流单位未校准：校准状态扣分。
+	q = AssessQuality(QualityInput{
+		EmaUAh: 5_108_000, MidUAh: 5_324_000, DisUAh: 6_004_000, FullUAh: 6_050_000,
+		Calibrated: false,
+	})
+	if q == nil || q.Grade != "partial" || !notesContain(q.Notes, "uncalibrated") {
+		t.Fatalf("未校准应为 partial/uncalibrated: %+v", q)
+	}
+
+	// 不确定度过高：σ/EMA > 5%。
+	q = AssessQuality(QualityInput{
+		EmaUAh: 5_108_000, MidUAh: 5_324_000, DisUAh: 6_004_000, FullUAh: 6_050_000,
+		Calibrated: true, SigmaMah: 300,
+	})
+	if q == nil || q.SigmaMah == nil || q.Grade != "partial" || !notesContain(q.Notes, "high_sigma") {
+		t.Fatalf("σ/EMA=5.9%% 应为 partial/high_sigma: %+v", q)
+	}
+
+	// 口径不一致：poor，且与旧 OK=false 语义一致。
+	q = AssessQuality(QualityInput{
+		EmaUAh: 7_189_122, MidUAh: 15_592_000, DisUAh: 6_004_000, FullUAh: 6_050_000,
+		Calibrated: true,
+	})
+	if q == nil || q.OK || q.Grade != "poor" || !notesContain(q.Notes, "spread") {
+		t.Fatalf("量纲误判应为 poor/spread: %+v", q)
+	}
+
+	if q := AssessQuality(QualityInput{EmaUAh: 5_108_000}); q != nil {
+		t.Fatalf("单路无从互检应返回 nil, got %+v", q)
+	}
+}
+
+func notesContain(notes []string, want string) bool {
+	for _, n := range notes {
+		if n == want {
+			return true
+		}
+	}
+	return false
+}
+
 // 时效判定纯函数：超保留窗口按缺失处理；旧库缺 ts 不判死但要求回填宽限；
 // 窗口边界与时钟回拨都不判过期。
 func TestJudgeImpliedFreshness(t *testing.T) {

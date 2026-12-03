@@ -152,7 +152,7 @@ func TestRepairCounterUnitsOnUpgrade(t *testing.T) {
 		writeFile(t, filepath.Join(battery, "charge_counter"), fmtNode(counter))
 		writeFile(t, filepath.Join(battery, "charge_full"), fmtNode(full))
 		writeFile(t, filepath.Join(battery, "capacity"), fmtNode(cap))
-		return SysFS{Base: root, devices: filepath.Join(root, "devices")}
+		return SysFS{Base: root, Devices: filepath.Join(root, "devices")}
 	}
 
 	// mAh 口径机型：迁移历史行并落标记
