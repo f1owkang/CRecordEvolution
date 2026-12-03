@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest';
-import { CMD_HISTORY, HIST_PAGE_LIMIT } from '../core.js';
+import { CMD_HISTORY, CMD_SESSION, HIST_PAGE_LIMIT } from '../core.js';
 import {
   buildHistoryCmd,
+  buildSessionCmd,
   createHistoryRequestTracker,
   historyBefore,
   historyEventKey,
@@ -15,6 +16,21 @@ const DEFAULT_CMD = CMD_HISTORY + ' --days 30 --limit ' + HIST_PAGE_LIMIT + ' --
 function okDoc(overrides) {
   return JSON.stringify(Object.assign({ events: [], summary: {}, trends: {} }, overrides));
 }
+
+describe('buildSessionCmd 会话详情命令', () => {
+  it('安全正整数按固定模板拼接', () => {
+    expect(buildSessionCmd(1700000000, 'charge')).toBe(CMD_SESSION + ' 1700000000 charge');
+    expect(buildSessionCmd(1700000000, 'discharge')).toBe(CMD_SESSION + ' 1700000000 discharge');
+  });
+  it('非安全整数/非正数/注入值直接拒绝，不拼命令', () => {
+    [0, -1, 1.5, NaN, Infinity, '1700000000', '1; id', null, undefined, 2 ** 60].forEach(
+      function (bad) {
+        expect(buildSessionCmd(bad, 'charge')).toBe('');
+      }
+    );
+    expect(buildSessionCmd(1700000000, 'all')).toBe('');
+  });
+});
 
 describe('buildHistoryCmd 参数白名单', () => {
   it('默认值：30 天 / 全部类型 / 不带游标', () => {

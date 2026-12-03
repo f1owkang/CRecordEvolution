@@ -22,6 +22,7 @@ function TopBar(props) {
   const { t, lang } = useTr();
   const titles = [
     'CRecord Evolution',
+    translate(lang, 'page_health'),
     translate(lang, 'page_history'),
     translate(lang, 'page_settings'),
   ];
@@ -80,7 +81,7 @@ function Dock(props) {
     });
 
     function slotWidth() {
-      return inner.clientWidth / 3 || 1;
+      return inner.clientWidth / 4 || 1;
     }
 
     function startDrag(x, id) {
@@ -104,7 +105,7 @@ function Dock(props) {
       drag.moved = true;
       suppressClick.current = true;
       const width = app.clientWidth || 1;
-      const progress = Math.max(0, Math.min(2, drag.startPage + dx / slotWidth()));
+      const progress = Math.max(0, Math.min(3, drag.startPage + dx / slotWidth()));
       drag.progress = progress;
       app.style.scrollSnapType = 'none';
       app.scrollLeft = progress * width;
@@ -126,7 +127,7 @@ function Dock(props) {
       const width = app.clientWidth || 1;
       const target = cancelled
         ? pageRef.current
-        : Math.max(0, Math.min(2, Math.round(drag.progress)));
+        : Math.max(0, Math.min(3, Math.round(drag.progress)));
       app.style.scrollSnapType = 'none';
       if (target === pageRef.current) {
         app.scrollTo({ left: target * width, behavior: 'smooth' });
@@ -224,6 +225,7 @@ function Dock(props) {
 
   const items = [
     { id: 'overview', label: 'nav_overview' },
+    { id: 'health', label: 'nav_health' },
     { id: 'history', label: 'nav_history' },
     { id: 'settings', label: 'nav_settings' },
   ];
@@ -279,10 +281,10 @@ function Seg(props) {
 
 function SetStack(props) {
   return (
-    <div class="set-item set-item--stack">
+    <div class={'set-item ' + (props.inline ? 'set-item--inline' : 'set-item--stack')}>
       <div class="set-text">
         <div class="set-title">{props.title}</div>
-        <div class="set-desc">{props.desc}</div>
+        {props.desc ? <div class="set-desc">{props.desc}</div> : null}
       </div>
       {props.control}
     </div>

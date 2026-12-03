@@ -4,6 +4,13 @@ import { readPref } from './prefs.js';
 
 const CMD_JSON = '/data/adb/modules/CRecordEvolution/bin/batteryd json';
 const CMD_HISTORY = '/data/adb/modules/CRecordEvolution/bin/batteryd history';
+const CMD_SESSION = '/data/adb/modules/CRecordEvolution/bin/batteryd session';
+const CMD_EXPORT_CSV = '/data/adb/modules/CRecordEvolution/bin/batteryd export --format csv';
+const CMD_EXPORT_JSON = '/data/adb/modules/CRecordEvolution/bin/batteryd export --format json';
+const CMD_EXPORT_DB = '/data/adb/modules/CRecordEvolution/bin/batteryd export --format sqlite';
+// PROTOCOL_VERSION 是 WebUI 支持的 JSON 协议版本：后端 doc.protocol 更高时
+// 拒绝按旧结构解析，避免把新增/改名语义误读成 0/缺失。
+const PROTOCOL_VERSION = 1;
 const CMD_ONCE = '/data/adb/modules/CRecordEvolution/bin/batteryd once';
 const CMD_DIAG = '/data/adb/modules/CRecordEvolution/bin/batteryd diag';
 const LANG_FILE = '/data/adb/modules/CRecordEvolution/data/lang';
@@ -51,29 +58,15 @@ function pad(n) {
   return n.length < 2 ? '0' + n : n;
 }
 
-function fmtTs(lang, ts) {
+function fmtTs(lang, ts, seconds = false) {
   const d = new Date(Number(ts) * 1000);
   if (isNaN(d.getTime())) return '--';
+  const time =
+    pad(d.getHours()) + ':' + pad(d.getMinutes()) + (seconds ? ':' + pad(d.getSeconds()) : '');
   if (lang === 'en') {
-    return (
-      MONTHS_EN[d.getMonth()] +
-      ' ' +
-      d.getDate() +
-      ' ' +
-      pad(d.getHours()) +
-      ':' +
-      pad(d.getMinutes())
-    );
+    return MONTHS_EN[d.getMonth()] + ' ' + d.getDate() + ' ' + time;
   }
-  return (
-    pad(d.getMonth() + 1) +
-    '-' +
-    pad(d.getDate()) +
-    ' ' +
-    pad(d.getHours()) +
-    ':' +
-    pad(d.getMinutes())
-  );
+  return pad(d.getMonth() + 1) + '-' + pad(d.getDate()) + ' ' + time;
 }
 
 function fmtRange(lang, startTs, endTs) {
@@ -278,7 +271,7 @@ function cbNameExec(host, cmd, setRelease) {
     try {
       ret = host.exec(cmd, '{}', name);
     } catch (e) {
-      finish({ errno: -1, stdout: '', stderr: String(e) });
+      finish({ errno: -1, stdout: '', stderr: String(e), dispatched: false });
       return;
     }
     if (ret && typeof ret.then === 'function') {
@@ -298,7 +291,9 @@ function cbNameExec(host, cmd, setRelease) {
     // 回调型宿主：观察窗内回调优先（回调到达即 finish 并清掉计时器），窗内没回包就交棒。
     observeTimer = setTimeout(function () {
       observeTimer = 0;
-      finish({ errno: -1, stdout: '', stderr: '' });
+      // dispatched=true：命令已交给宿主，只是回调没回来。副作用命令据此不再
+      // 降级到 promise/direct 传输，避免同一条命令被重复执行。
+      finish({ errno: -1, stdout: '', stderr: 'observe_timeout', dispatched: true });
     }, CB_OBSERVE_MS);
   });
 }
@@ -315,14 +310,15 @@ function promiseExec(host, cmd) {
     if (p && typeof p.then === 'function') {
       p.then(
         function (r) {
-          resolve(r && typeof r === 'object' ? normalize(r) : null);
+          resolve(r && typeof r === 'object' ? normalize(r) : { errno: -1, dispatched: true });
         },
         function () {
-          resolve(null);
+          resolve({ errno: -1, dispatched: true });
         }
       );
     } else {
-      resolve(null);
+      // 调用已发出但没返回 thenable：同样视为已派发，副作用命令不再重试。
+      resolve({ errno: -1, dispatched: true });
     }
   });
 }
@@ -334,14 +330,15 @@ function directCbExec(host, cmd) {
         resolve(normalize(a, b, c));
       });
     } catch (e) {
-      resolve(null);
+      resolve({ errno: -1, dispatched: false });
     }
   });
 }
 
-function run(cmd) {
+function run(cmd, opts) {
   const host = pickHost();
   if (!host) return Promise.resolve({ errno: -1, nohost: true, stdout: '', stderr: '' });
+  const sideEffect = !!(opts && opts.sideEffect);
   const kinds = [cbNameExec, promiseExec, directCbExec];
   return new Promise(function (resolve) {
     let settled = false;
@@ -384,6 +381,12 @@ function run(cmd) {
           settle(r);
           return;
         }
+        // 副作用命令：只要上一种传输已把命令派发给宿主（可能仍在执行），
+        // 就不再换传输重发；只有「宿主不支持、同步抛错」才允许降级。
+        if (sideEffect && r && r.dispatched) {
+          settle({ errno: -1, stdout: '', stderr: 'timeout' });
+          return;
+        }
         if (i + 1 < kinds.length) {
           setTimeout(function () {
             attempt(i + 1);
@@ -397,10 +400,10 @@ function run(cmd) {
   });
 }
 
-// 固定命令结果的统一校验：errno → stdout → JSON → 对象结构。返回 {doc} 或
-// {error:{key,vars}}；错误 key 与 i18n 字典一致（err_run/err_noout/err_json/err_struct），
-// 不会把 "empty/json/struct/errno" 这类裸 token 透给用户。
-function parseJsonResult(result) {
+// 固定命令结果的统一校验：errno → stdout → JSON → 协议版本/顶层结构。返回 {doc}
+// 或 {error:{key,vars}}；required 形如 {events:'array', summary:'object'}，缺失或
+// 类型不符一律 err_struct。协议版本高于本前端时拒绝解析（err_protocol）。
+function parseJsonResult(result, required) {
   if (!result || Number(result.errno) !== 0) {
     const errno = result && result.errno != null ? result.errno : -1;
     const detail = (result && result.stderr) || 'errno ' + errno;
@@ -414,13 +417,38 @@ function parseJsonResult(result) {
   } catch (e) {
     return { error: { key: 'err_json' } };
   }
-  if (!doc || typeof doc !== 'object') return { error: { key: 'err_struct' } };
+  if (!doc || typeof doc !== 'object' || Array.isArray(doc)) {
+    return { error: { key: 'err_struct' } };
+  }
+  if (doc.protocol != null) {
+    const version = Number(doc.protocol);
+    if (!Number.isFinite(version) || version < 1 || version > PROTOCOL_VERSION) {
+      return { error: { key: 'err_protocol' } };
+    }
+  }
+  if (required) {
+    const keys = Object.keys(required);
+    for (let i = 0; i < keys.length; i++) {
+      const key = keys[i];
+      const v = doc[key];
+      const want = required[key];
+      const ok =
+        v != null &&
+        (want !== 'array' || Array.isArray(v)) &&
+        (want !== 'object' || (typeof v === 'object' && !Array.isArray(v))) &&
+        (want !== 'string' || typeof v === 'string') &&
+        (want !== 'number' || typeof v === 'number');
+      if (!ok) return { error: { key: 'err_struct' } };
+    }
+  }
   return { doc: doc };
 }
 
-// 执行一条固定命令并校验 JSON：概览轮询与历史页共用同一套错误模型。
-function runJsonDoc(cmd) {
-  return run(cmd).then(parseJsonResult);
+// 执行一条固定命令并校验 JSON：概览轮询、历史页与会话详情共用同一套错误模型。
+function runJsonDoc(cmd, required) {
+  return run(cmd).then(function (result) {
+    return parseJsonResult(result, required);
+  });
 }
 
 let langSyncBusy = false;
@@ -437,7 +465,7 @@ function syncModuleLang(lang) {
   langSyncBusy = true;
   const cmd =
     "printf '%s\\n' " + lang + ' > ' + LANG_FILE + '.tmp && mv ' + LANG_FILE + '.tmp ' + LANG_FILE;
-  run(cmd).then(
+  run(cmd, { sideEffect: true }).then(
     function () {
       langSyncBusy = false;
       if (langPending) {
@@ -446,7 +474,7 @@ function syncModuleLang(lang) {
         syncModuleLang(next);
         return;
       }
-      run(CMD_ONCE);
+      run(CMD_ONCE, { sideEffect: true });
     },
     function () {
       langSyncBusy = false;
@@ -742,6 +770,10 @@ function legacyCopy(text) {
 export {
   CMD_JSON,
   CMD_HISTORY,
+  CMD_SESSION,
+  CMD_EXPORT_CSV,
+  CMD_EXPORT_JSON,
+  CMD_EXPORT_DB,
   CMD_ONCE,
   CMD_DIAG,
   LANG_FILE,

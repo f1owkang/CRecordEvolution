@@ -1,7 +1,16 @@
 import { useState } from 'preact/hooks';
 import { useTr } from './context.js';
 import { Seg, SetGroup, SetStack, SetRow } from './components.jsx';
-import { CHANNEL_KEY, CMD_DIAG, copyText, fmtInt, run } from '../core.js';
+import {
+  CHANNEL_KEY,
+  CMD_DIAG,
+  CMD_EXPORT_CSV,
+  CMD_EXPORT_DB,
+  CMD_EXPORT_JSON,
+  copyText,
+  fmtInt,
+  run,
+} from '../core.js';
 
 const THEME_OPTIONS = [
   { value: 'auto', key: 'theme_auto' },
@@ -66,6 +75,172 @@ function calibItems(doc, t) {
   ];
 }
 
+// 设备自检行：Go 侧 device 块缺失（旧 daemon）时整段省略。单位/设计容量来源
+// 只做展示映射，判定与取值全部由后端完成。
+const DEVICE_COUNTER_LABEL = { uah: 'µAh', mah: 'mAh' };
+const DEVICE_DESIGN_KEYS = {
+  sysfs: 'settings_device_design_sysfs',
+  dtb: 'settings_device_design_dtb',
+  manual: 'settings_device_design_manual',
+  missing: 'settings_device_design_missing',
+};
+
+function deviceItems(doc, t) {
+  const dev = doc && doc.device;
+  if (!dev || typeof dev !== 'object') return [];
+  const rows = [];
+  if (dev.supply) {
+    rows.push({
+      key: 'dev_supply',
+      kind: 'row',
+      label: t('settings_device_supply'),
+      value: dev.supply,
+      field: 'dev_supply',
+      cls: 'set-value--path',
+    });
+  }
+  rows.push(
+    {
+      key: 'dev_cells',
+      kind: 'row',
+      label: t('settings_device_cells'),
+      value: dev.cells_physical > 0 ? fmtInt(dev.cells_physical) : t('settings_device_unknown'),
+      field: 'dev_cells',
+    },
+    {
+      key: 'dev_voltage',
+      kind: 'row',
+      label: t('settings_device_voltage'),
+      value:
+        dev.cells_report === 1
+          ? t('settings_device_voltage_single')
+          : dev.cells_report === 2
+            ? t('settings_device_voltage_series')
+            : t('settings_device_unknown'),
+      field: 'dev_voltage',
+    }
+  );
+  const unit = calibUnitLabel(t, dev.current_unit);
+  const scale = dev.current_scale != null ? ' ×' + dev.current_scale : '';
+  rows.push({
+    key: 'dev_current',
+    kind: 'row',
+    label: t('settings_device_current'),
+    value: unit + scale,
+    field: 'dev_current',
+  });
+  rows.push({
+    key: 'dev_counter',
+    kind: 'row',
+    label: t('settings_device_counter'),
+    value: DEVICE_COUNTER_LABEL[dev.counter_unit] || t('settings_device_unknown'),
+    field: 'dev_counter',
+  });
+  const designKey = DEVICE_DESIGN_KEYS[dev.design_source] || DEVICE_DESIGN_KEYS.missing;
+  rows.push({
+    key: 'dev_design',
+    kind: 'row',
+    label: t('settings_device_design'),
+    value: t(designKey) + (dev.design_mismatch ? ' · ' + t('settings_device_mismatch') : ''),
+    field: 'dev_design',
+  });
+  rows.push({
+    key: 'dev_cal',
+    kind: 'row',
+    label: t('settings_device_calibrated'),
+    value: dev.calibrated
+      ? t('settings_device_calibrated_yes')
+      : t('settings_device_calibrated_no'),
+    field: 'dev_cal',
+  });
+  if (Array.isArray(dev.features)) {
+    const supported = dev.features
+      .filter(function (feature) {
+        return feature && feature.ok;
+      })
+      .map(function (feature) {
+        return t('device_feat_' + feature.key);
+      });
+    rows.push({
+      key: 'dev_feat',
+      kind: 'features',
+      label: t('settings_device_features'),
+      value: supported,
+      empty: t('settings_device_none'),
+      field: 'dev_feat',
+    });
+  }
+  return rows;
+}
+
+// 导出结果：成功时展示后端返回的「导出完成：路径」原文，失败只保留错误 key，
+// 切语言后错误提示立即更新；导出文件固定在模块 data/ 目录（后端生成路径）。
+function exportOutcome(result) {
+  const out = String((result && result.stdout) || '').trim();
+  if (!result || Number(result.errno) !== 0 || !out) {
+    return { busy: false, message: { key: 'export_fail' }, text: '', error: true };
+  }
+  return { busy: false, message: null, text: out, error: false };
+}
+
+// 导出按钮共用一条互斥状态：同一时刻只允许一个导出在途，避免重复写文件。
+function useExport() {
+  const [exp, setExp] = useState({ busy: false, message: null, text: '', error: false });
+  function triggerExport(cmd) {
+    if (exp.busy) return;
+    setExp({ busy: true, message: null, text: '', error: false });
+    run(cmd, { sideEffect: true }).then(function (r) {
+      setExp(exportOutcome(r));
+    });
+  }
+  return { exp, triggerExport };
+}
+
+// 导出卡片：CSV / JSON / SQLite 快照三个固定命令（不拼用户输入）。
+function exportItem(t, exp, onExport) {
+  const buttons = [
+    { id: 'export-csv', cmd: CMD_EXPORT_CSV, label: t('export_csv') },
+    { id: 'export-json', cmd: CMD_EXPORT_JSON, label: t('export_json') },
+    { id: 'export-db', cmd: CMD_EXPORT_DB, label: t('export_db') },
+  ];
+  const control = (
+    <div class="export-box">
+      <div class="export-actions">
+        {buttons.map(function (b) {
+          return (
+            <button
+              key={b.id}
+              id={b.id}
+              type="button"
+              disabled={exp.busy}
+              onClick={() => onExport(b.cmd)}
+            >
+              {b.label}
+            </button>
+          );
+        })}
+      </div>
+      <div class="export-hint">{t('export_hint')}</div>
+      {exp.busy ? (
+        <div class="export-msg">{t('export_busy')}</div>
+      ) : exp.text ? (
+        <div class="export-msg">{exp.text}</div>
+      ) : exp.message ? (
+        <div class="export-msg is-err" role="alert">
+          {t(exp.message.key, exp.message.vars)}
+        </div>
+      ) : null}
+    </div>
+  );
+  return {
+    key: 'export',
+    kind: 'stack',
+    title: t('settings_export'),
+    desc: t('settings_export_desc'),
+    control,
+  };
+}
+
 // 诊断复制的结果提示只存 i18n key（渲染时再翻译），切语言后提示立即更新；
 // 已翻译字符串存进 state 会在切换语言后停留在旧语言。
 function diagOutcome(result, copied) {
@@ -112,7 +287,6 @@ function appearanceItems(props, t, lang) {
     {
       id: 'theme_seg',
       label: t('settings_theme'),
-      desc: t(props.dynamicColor ? 'settings_theme_desc_my' : 'settings_theme_desc'),
       options: themeOptions(props.dynamicColor),
       value: props.themeMode,
       onChange: props.onThemeChange,
@@ -138,7 +312,6 @@ function appearanceItems(props, t, lang) {
     {
       id: 'bar_mode_seg',
       label: t('settings_bar_mode'),
-      desc: t('settings_bar_mode_desc'),
       options: BAR_OPTIONS,
       value: props.barMode,
       onChange: props.onBarChange,
@@ -149,6 +322,7 @@ function appearanceItems(props, t, lang) {
       key: row.id,
       kind: 'stack',
       title: row.label,
+      inline: row.id !== 'theme_seg',
       desc: row.desc,
       control: (
         <Seg
@@ -175,16 +349,6 @@ function dataItems(doc, channel, t) {
       field: 'updated',
     },
   ];
-  // 升级后旧 daemon 仍在内存里跑：只有 daemon.stale 时提示「重启后生效」，其余不出现。
-  if (doc.daemon && doc.daemon.stale) {
-    rows.push({
-      key: 'daemon',
-      kind: 'row',
-      label: t('settings_daemon'),
-      value: t('settings_daemon_stale'),
-      field: 'daemon',
-    });
-  }
   rows.push(
     {
       key: 'samples',
@@ -255,19 +419,43 @@ function SettingsItem({ item }) {
   if (item.kind === 'row') {
     return <SetRow label={item.label} value={item.value} field={item.field} cls={item.cls} />;
   }
-  return <SetStack title={item.title} desc={item.desc} control={item.control} />;
+  if (item.kind === 'features') {
+    return (
+      <div class="set-features" data-field={item.field}>
+        <div class="set-title">{item.label}</div>
+        {item.value.length ? (
+          <ul class="set-feature-list">
+            {item.value.map((label) => (
+              <li key={label}>{label}</li>
+            ))}
+          </ul>
+        ) : (
+          <div class="set-desc">{item.empty}</div>
+        )}
+      </div>
+    );
+  }
+  return (
+    <SetStack title={item.title} desc={item.desc} control={item.control} inline={item.inline} />
+  );
 }
 
 // 设置页分区：标题 + 卡片；卡片子项间的 Divider 由 SetGroup 统一插入。
-function SettingsSection({ title, items }) {
+function SettingsSection({ section }) {
+  const { key, title, items, collapsible } = section;
+  const content = items.map((item) => <SettingsItem key={item.key} item={item} />);
+  if (collapsible) {
+    return (
+      <details class="set-group settings-details" data-section={key}>
+        <summary class="settings-summary">{title}</summary>
+        <SetGroup>{content}</SetGroup>
+      </details>
+    );
+  }
   return (
-    <div class="settings-section">
+    <div class="settings-section" data-section={key}>
       <div class="settings-title">{title}</div>
-      <SetGroup>
-        {items.map(function (item) {
-          return <SettingsItem key={item.key} item={item} />;
-        })}
-      </SetGroup>
+      <SetGroup>{content}</SetGroup>
     </div>
   );
 }
@@ -294,24 +482,31 @@ function useDiagCopy() {
 }
 
 // 「刷新」段：页内手动刷新按钮（设置页顶栏不显示刷新按钮）。
-function refreshSection(props, t) {
-  return {
-    key: 'refresh',
-    title: t('settings_refresh'),
-    items: [
-      {
-        key: 'refresh_now',
-        kind: 'stack',
-        title: t('settings_manual_refresh'),
-        desc: t('settings_refresh_desc'),
-        control: (
-          <button id="refresh" type="button" disabled={props.busy} onClick={props.onRefresh}>
-            {props.busy ? t('refreshing') : t('refresh_now')}
-          </button>
-        ),
-      },
-    ],
-  };
+function refreshSection(props, doc, t) {
+  const items = [
+    {
+      key: 'refresh_now',
+      kind: 'stack',
+      title: t('settings_manual_refresh'),
+      desc: t('settings_refresh_desc'),
+      control: (
+        <button id="refresh" type="button" disabled={props.busy} onClick={props.onRefresh}>
+          {props.busy ? t('refreshing') : t('refresh_now')}
+        </button>
+      ),
+    },
+  ];
+  // 待重启提示始终可见，避免被折叠的数据区隐藏。
+  if (doc.daemon?.stale) {
+    items.push({
+      key: 'daemon',
+      kind: 'row',
+      label: t('settings_daemon'),
+      value: t('settings_daemon_stale'),
+      field: 'daemon',
+    });
+  }
+  return { key: 'refresh', title: t('settings_refresh'), items };
 }
 
 // 「关于」段：品牌卡（通道 + 版本胶囊）+ 版本 / WebUI / 网络 / 许可 / 第三方信息行。
@@ -344,27 +539,38 @@ function aboutSection(doc, channel, t) {
   };
 }
 
-// 设置页：四段（外观/刷新/数据/关于）的 items 全部由数据描述，渲染只做一次映射。
+// 外观与刷新直接可用，设备自检和软件数据按需展开，关于常驻。
 function Settings(props) {
   const { t, lang } = useTr();
   const doc = props.doc || {};
   const channelKey = CHANNEL_KEY[doc.channel];
   const channel = channelKey ? t(channelKey) : doc.channel || '—';
   const { diag, copyDiag } = useDiagCopy();
+  const { exp, triggerExport } = useExport();
   const dataRows = dataItems(doc, channel, t);
+  dataRows.push(exportItem(t, exp, triggerExport));
   dataRows.push(diagItem(t, diag, copyDiag));
+  const deviceRows = deviceItems(doc, t);
   const sections = [
     { key: 'appearance', title: t('settings_appearance'), items: appearanceItems(props, t, lang) },
-    refreshSection(props, t),
-    { key: 'data', title: t('settings_data'), items: dataRows },
+    refreshSection(props, doc, t),
+    { key: 'data', title: t('settings_data'), items: dataRows, collapsible: true },
     aboutSection(doc, channel, t),
   ];
+  if (deviceRows.length) {
+    sections.splice(2, 0, {
+      key: 'device',
+      title: t('settings_device'),
+      items: deviceRows,
+      collapsible: true,
+    });
+  }
   return (
     <section class={'page' + (props.active ? ' is-active' : '')} id="page_settings" role="tabpanel">
       {sections.map(function (section) {
-        return <SettingsSection key={section.key} title={section.title} items={section.items} />;
+        return <SettingsSection key={section.key} section={section} />;
       })}
     </section>
   );
 }
-export { Settings, diagOutcome };
+export { Settings, diagOutcome, deviceItems, exportOutcome };

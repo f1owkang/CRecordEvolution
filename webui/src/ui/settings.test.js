@@ -1,7 +1,85 @@
 import { describe, expect, it } from 'vitest';
-import { diagOutcome } from './settings.jsx';
+import { deviceItems, diagOutcome, exportOutcome } from './settings.jsx';
 
-// 诊断按钮的提示只存 i18n key：state 里若存已翻译字符串，切语言后提示会停在旧语言。
+// 导出结果：成功显示后端路径原文，失败只保留错误 key（切语言生效）。
+describe('exportOutcome 数据导出结果', () => {
+  it('成功 → 显示后端输出的文件路径行', () => {
+    const out = exportOutcome({
+      errno: 0,
+      stdout: '导出完成：/data/adb/modules/CRecordEvolution/data/export-1.json（JSON，1 条会话）',
+    });
+    expect(out.error).toBe(false);
+    expect(out.text).toContain('export-1.json');
+    expect(out.message).toBe(null);
+  });
+  it('失败/空输出 → export_fail 错误 key', () => {
+    [null, { errno: 1, stdout: '' }, { errno: 0, stdout: '   ' }].forEach(function (r) {
+      const out = exportOutcome(r);
+      expect(out.error).toBe(true);
+      expect(out.message).toEqual({ key: 'export_fail' });
+      expect(out.text).toBe('');
+    });
+  });
+});
+
+describe('deviceItems 设备自检', () => {
+  const t = (key) => key;
+
+  it('完整 device 块按固定顺序输出行', () => {
+    const doc = {
+      device: {
+        supply: 'battery',
+        cells_physical: 2,
+        cells_report: 2,
+        cell_evidence: 'voltage',
+        current_unit: 'ma',
+        current_scale: 1000,
+        counter_unit: 'uah',
+        design_source: 'sysfs',
+        design_mismatch: true,
+        calibrated: true,
+        features: [
+          { key: 'charge_session', ok: true },
+          { key: 'ica', ok: false },
+        ],
+      },
+    };
+    const rows = deviceItems(doc, t);
+    expect(rows.map((row) => row.field)).toEqual([
+      'dev_supply',
+      'dev_cells',
+      'dev_voltage',
+      'dev_current',
+      'dev_counter',
+      'dev_design',
+      'dev_cal',
+      'dev_feat',
+    ]);
+    const byField = Object.fromEntries(rows.map((row) => [row.field, row.value]));
+    expect(byField.dev_supply).toBe('battery');
+    expect(byField.dev_cells).toBe('2');
+    expect(byField.dev_voltage).toBe('settings_device_voltage_series');
+    expect(byField.dev_current).toBe('mA ×1000');
+    expect(byField.dev_counter).toBe('µAh');
+    expect(byField.dev_design).toBe('settings_device_design_sysfs · settings_device_mismatch');
+    expect(byField.dev_cal).toBe('settings_device_calibrated_yes');
+    expect(byField.dev_feat).toEqual(['device_feat_charge_session']);
+  });
+
+  it('单芯电压保留物理电芯未知状态', () => {
+    const rows = deviceItems({ device: { cells_report: 1 } }, t);
+    expect(rows.find((row) => row.field === 'dev_cells').value).toBe('settings_device_unknown');
+    expect(rows.find((row) => row.field === 'dev_voltage').value).toBe(
+      'settings_device_voltage_single'
+    );
+  });
+
+  it('旧 daemon 没有 device 块 → 输出空数组（整段不渲染）', () => {
+    expect(deviceItems({}, t)).toEqual([]);
+    expect(deviceItems({ device: null }, t)).toEqual([]);
+  });
+});
+
 describe('diagOutcome 诊断复制结果', () => {
   it('命令失败或空输出 → diag_error，带标记 error', () => {
     expect(diagOutcome({ errno: 1, stdout: '', stderr: 'x' }, false)).toEqual({

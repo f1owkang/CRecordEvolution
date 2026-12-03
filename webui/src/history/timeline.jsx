@@ -67,6 +67,11 @@ function toTimelineRow(event, t, lang) {
     if (isFinite(minutes) && minutes > 0) sub.push(t('hist_duration', { n: minutes }));
     addDetail(t('hist_detail_time'), fmtRange(lang, charge.start_ts, charge.end_ts));
     if (charge.temp_avg != null) addDetail(t('hist_detail_temp'), fmtInt(charge.temp_avg) + ' ℃');
+    if (charge.temp_min != null && charge.temp_max != null)
+      addDetail(
+        t('hist_detail_temp_range'),
+        fmtInt(charge.temp_min) + '~' + fmtInt(charge.temp_max) + ' ℃'
+      );
     if (charge.c_rate != null)
       addDetail(t('hist_detail_rate'), Number(charge.c_rate).toFixed(2) + ' C');
     if (charge.est_mah != null)
@@ -134,7 +139,7 @@ function SocBar({ soc, kind }) {
 }
 
 // 时间轴一行：默认只显示标题/时间/主指标/两个副指标，点按展开详情。
-function TimelineEvent({ event, kind, open, onToggle }) {
+function TimelineEvent({ event, kind, open, onToggle, onOpenDetail }) {
   const { t, lang } = useTr();
   const row = toTimelineRow(event, t, lang);
   if (!row) return null;
@@ -196,7 +201,23 @@ function TimelineEvent({ event, kind, open, onToggle }) {
             ))}
           </div>
         ) : null}
-        {open ? <div class="tl-det">{detailEls}</div> : null}
+        {open ? (
+          <div class="tl-det">
+            {detailEls}
+            {onOpenDetail ? (
+              <button
+                type="button"
+                class="tl-curve"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onOpenDetail(event);
+                }}
+              >
+                {t('hist_detail_curves')}
+              </button>
+            ) : null}
+          </div>
+        ) : null}
       </div>
     </div>
   );

@@ -1,6 +1,14 @@
-import { CHART_H, CHART_W, fmtInt, fmtShortDate, fmtTs } from '../core.js';
+import { CHART_H, CHART_W, REASON_KEY, fmtInt, fmtShortDate, fmtTs } from '../core.js';
 import { plural } from '../i18n.js';
-import { ascByTs, pickPairs, svgBars, svgLine, svgScatter, svgTsLine } from '../charts.js';
+import {
+  ascByTs,
+  pickPairs,
+  svgBars,
+  svgEvidence,
+  svgLine,
+  svgScatter,
+  svgTsLine,
+} from '../charts.js';
 
 // 迷你图与大图成对生成：无数据点时都返回空串，TrendTile 据此判「不可点」。
 // draw(height, sel) 由各图决定画法；sel 是选中下标（小图永远不传）。
@@ -24,6 +32,24 @@ function timeValue(lang, ts, value) {
 
 function capacityReadout(lang, row) {
   return timeValue(lang, row.ts, fmtInt(row.mah) + ' mAh');
+}
+
+// 未采信原因走 core.REASON_KEY 的机器码映射；未知/旧数据不编造原因。
+function rejectedReasonText(t, reason) {
+  const key = REASON_KEY[reason];
+  return key ? t(key) : t('hist_evidence_reason_unknown');
+}
+
+// 容量证据点读数：时间 · 容量 · 是否采信 · （未采信时的原因）。
+// 已采信点不重复打印「已采信」，用户从图例与点形已能识别；未采信点显式标注，
+// 避免把灰色点误读成普通数据。
+function evidenceReadout(lang, t, row) {
+  const parts = [fmtTs(lang, row.end_ts), fmtInt(row.mah) + ' mAh'];
+  if (row.rejected) {
+    parts.push(t('hist_evidence_rejected_tag'));
+    parts.push(rejectedReasonText(t, row.invalid_reason));
+  }
+  return parts.join(' · ');
 }
 
 function sessionReadout(lang, t, row) {
@@ -58,6 +84,14 @@ function tileSel(sel, key) {
   return sel && sel.tiles ? sel.tiles[key] : null;
 }
 
+// 会话结束时间唯一匹配才有入口：旧库同秒会话无法确认是哪一条时省略。
+// 未采信会话也保留入口——用户需要从灰色点追溯到原始记录与拒绝原因。
+function chargeEvidence(sessions, ts) {
+  if (!Number.isSafeInteger(ts) || ts <= 0) return null;
+  const matches = sessions.filter((session) => session?.end_ts === ts);
+  return matches.length === 1 ? { ts, kind: 'charge', charge: matches[0] } : null;
+}
+
 // 「N 个点 · 起–止日期」：容量 hero 与小多图共用；sessions 需要先映射成 { x: end_ts }。
 function pointsCaption(lang, points) {
   let text = plural(
@@ -81,23 +115,95 @@ function pointsCaption(lang, points) {
 // 趋势页的派生模型：纯函数，把 trends 文档收敛成两张 hero 卡与小多图的
 // 文案/SVG/点按读数，组件只负责排版。第 4 个参数 sel = { cap, ses, tiles }
 // 传入各图的选中下标（用于画高亮圈），越界下标由 charts 内部忽略。
-function buildTrendModel(trends, t, lang, sel) {
+function buildTrendModel(trends, t, lang, sel, opts) {
   const trendData = trends || {};
   sel = sel || {};
+  // 默认只看有效样本：未采信样本可能远离基线，默认展开会把有效点压扁、看起来
+  // 像数据出错；想看时由 `未采信 N` 胶囊显式打开。
+  const showRejected = !!(opts && opts.showRejected);
 
-  // 容量：估算点连线 + 最新估算值 + 与上一次估算的差值。
+  // 容量证据：会话估算散点叠在采信基线上。保留未采信样本能看到估算的形成过程，
+  // 而不是只给一条平滑曲线；开关只影响散点，采信基线始终保留。
   const estRows = Array.isArray(trendData.estimates) ? trendData.estimates : [];
   const capRows = ascRows(estRows, 'mah');
-  const capSvg = capRows.length
-    ? svgLine(capRows, CHART_W, CHART_H, 'var(--accent)', null, sel.cap)
-    : '';
   const latestEst = capRows.length ? capRows[capRows.length - 1] : null;
+  // 基线是「当前采信值」的水平参考线，不再把整段 EMA 历史画进同一张散点图：
+  // 后者横跨的时间比会话更早、纵轴又被旧值拉宽，容易看起来像两套对不上的数据。
+  // 长期 EMA 轨迹由下方「长期容量档案」承担。
+  const baselineLevel = latestEst ? latestEst.mah : null;
+  const allSessions = Array.isArray(trendData.sessions) ? trendData.sessions : [];
+  const evidenceAll = allSessions
+    .filter(function (session) {
+      const endTs = Number(session?.end_ts);
+      const rawMah = session?.est_mah;
+      const mah = Number(rawMah);
+      return (
+        Number.isSafeInteger(endTs) &&
+        endTs > 0 &&
+        rawMah != null &&
+        rawMah !== '' &&
+        isFinite(mah) &&
+        mah > 0
+      );
+    })
+    .slice()
+    .sort(function (a, b) {
+      return Number(a.end_ts) - Number(b.end_ts);
+    })
+    .map(function (session) {
+      return {
+        ...session,
+        x: Number(session.end_ts),
+        y: Number(session.est_mah),
+        mah: Number(session.est_mah),
+        rejected: session.valid !== true,
+      };
+    });
+  const evidenceValid = evidenceAll.filter(function (row) {
+    return !row.rejected;
+  });
+  const evidenceRejected = evidenceAll.filter(function (row) {
+    return row.rejected;
+  });
+  const evidenceRows = showRejected ? evidenceAll : evidenceValid;
+  // 水平基线只取会话可见时间范围；没有会话时退到估算点的时间范围。
+  const lineXs = evidenceRows.length
+    ? [evidenceRows[0].x, evidenceRows[evidenceRows.length - 1].x]
+    : capRows.length
+      ? [capRows[0].ts, capRows[capRows.length - 1].ts]
+      : [];
+  const baselineLine =
+    baselineLevel != null && lineXs.length === 2 && lineXs[0] !== lineXs[1]
+      ? [
+          { x: lineXs[0], y: baselineLevel },
+          { x: lineXs[1], y: baselineLevel },
+        ]
+      : [];
+  const capSvg = svgEvidence(evidenceRows, baselineLine, CHART_W, CHART_H, {
+    color: 'var(--accent)',
+    sel: sel.cap,
+  });
   const capVal = latestEst ? fmtInt(latestEst.mah) + ' mAh' : '—';
   let estDelta = null;
   if (latestEst && capRows.length >= 2) {
     const diff = latestEst.mah - capRows[capRows.length - 2].mah;
     estDelta = t('hist_est_delta', { n: (diff >= 0 ? '+' : '') + fmtInt(diff) });
   }
+  // 容量读数行给「可见点数 + 日期 + 纵轴范围」，有效/未采信数量由图例与开关
+  // 承载，避免同一行重复计数。范围用可见点 + 基线计算，和图上画出的量程一致。
+  const visibleY = evidenceRows.map(function (row) {
+    return row.y;
+  });
+  if (baselineLevel != null) visibleY.push(baselineLevel);
+  const yRange = visibleY.length
+    ? t('hist_cap_range', {
+        lo: fmtInt(Math.round(Math.min.apply(null, visibleY))),
+        hi: fmtInt(Math.round(Math.max.apply(null, visibleY))),
+      })
+    : '';
+  const capCaption = evidenceRows.length
+    ? pointsCaption(lang, evidenceRows) + (yRange ? ' · ' + yRange : '')
+    : '';
 
   // 长期容量档案：来自永久保留的每日汇总（daily 表），不受 --days 范围筛选影响，
   // 因此始终展示本机有史以来的容量点；点按读数与容量趋势卡同格式。
@@ -112,7 +218,7 @@ function buildTrendModel(trends, t, lang, sel) {
     : '';
 
   // 充电会话：只取结算有效、且有涨幅的会话，值优先展示最近一次的涨幅。
-  const sessions = (Array.isArray(trendData.sessions) ? trendData.sessions : []).filter(
+  const sessions = allSessions.filter(
     (session) => session && session.valid && isFinite(Number(session.delta_pct))
   );
   // svgBars 按传入顺序画柱，data-i 即数组下标：这里显式按结束时间升序，
@@ -221,6 +327,7 @@ function buildTrendModel(trends, t, lang, sel) {
 
   const hasAnyData =
     capRows.length ||
+    evidenceAll.length ||
     archiveRows.length ||
     sesRows.length ||
     disAsc.length ||
@@ -283,11 +390,17 @@ function buildTrendModel(trends, t, lang, sel) {
   return {
     capSvg,
     capVal,
-    capCaption: pointsCaption(lang, pickPairs(capRows, 'ts', 'mah')),
-    capRows,
+    capCaption,
+    capRows: evidenceRows,
+    capEvidence: chargeEvidence(allSessions, evidenceRows[sel.cap]?.end_ts),
     capFormat: function (row) {
-      return capacityReadout(lang, row);
+      return evidenceReadout(lang, t, row);
     },
+    evidenceCounts: {
+      valid: evidenceValid.length,
+      rejected: evidenceRejected.length,
+    },
+    baselineCount: baselineLine.length ? 1 : 0,
     estDelta,
     archiveSvg,
     archiveVal,
@@ -301,6 +414,7 @@ function buildTrendModel(trends, t, lang, sel) {
     sesCap,
     sesNote: sesRows.length ? t('hist_sessions_note') : null,
     sesRows,
+    sesEvidence: chargeEvidence(allSessions, sesRows[sel.ses]?.end_ts),
     sesFormat: function (row) {
       return sessionReadout(lang, t, row);
     },

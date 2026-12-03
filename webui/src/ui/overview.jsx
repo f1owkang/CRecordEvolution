@@ -68,7 +68,7 @@ function Cell(props) {
   );
 }
 
-// 充电中实时卡：插在健康度主卡与指标格之间；model 为 null（无 live / 非充电）时整卡不渲染。
+// 实时卡放在健康度下方；model 为 null 时整卡不渲染。
 // 各分段（状态/指标/会话/预计）缺失时各自省略，占位符不进入 DOM。
 function ChargeCard(props) {
   const model = props.model;
@@ -81,6 +81,12 @@ function ChargeCard(props) {
           <span class={'badge ' + model.statusClass}>{model.statusText}</span>
         ) : null}
       </div>
+      {model.cap != null && (
+        <div class="charge-level">
+          <span>{model.cap}%</span>
+          <progress max="100" value={model.cap} aria-label={model.title} />
+        </div>
+      )}
       {model.metrics.length ? (
         <div class="charge-metrics">
           {model.metrics.map(function (metric) {
@@ -104,20 +110,27 @@ function Overview(props) {
   return (
     <section class={'page' + (props.active ? ' is-active' : '')} id="page_overview" role="tabpanel">
       <section class="hero">
-        <span class={m.badgeClass}>{m.badgeText}</span>
-        <div class="hero-line">
-          <span>{m.pctText}</span>
-          <span class="unit">{'%'}</span>
+        <div class="hero-head">
+          <span>{t('health_title')}</span>
+          {m.badgeText ? <span class={m.badgeClass}>{m.badgeText}</span> : null}
         </div>
+        {m.pctText != null ? (
+          <div class="hero-line">
+            <span>{m.pctText}</span>
+            <span class="unit">%</span>
+          </div>
+        ) : m.unavailableText ? (
+          <div class="hero-unavailable">{m.unavailableText}</div>
+        ) : null}
         <div class="sub">{m.subText}</div>
+        {m.estMetaText ? <div class="hero-meta">{m.estMetaText}</div> : null}
         {m.tempText ? <div class="hero-temp">{m.tempText}</div> : null}
       </section>
       <ChargeCard model={m.charge} />
+      {/* 主卡已给出「实测 / 设计」与样本量，指标格不再重复设计容量与实测估算 */}
       <section class="grid">
-        <Cell label={t('label_design')} value={m.designText} />
         <Cell label={t('label_full')} value={m.fullText} />
         <Cell label={t('label_cycles')} value={m.cyclesText} />
-        <Cell label={t('label_est')} value={m.estText} />
         <Cell label={t('label_cyceq')} value={m.cyceqText} />
         <Cell label={t('label_rmoh')} value={m.rmohText} />
         <div

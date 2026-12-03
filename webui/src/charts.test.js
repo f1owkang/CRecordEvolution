@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { pickPairs, svgBars, svgLine, svgScatter, svgTsLine } from './charts.js';
+import { pickPairs, svgBars, svgEvidence, svgLine, svgScatter, svgTsLine } from './charts.js';
 
 // 会话柱（svgBars）的选中态：选中柱用系列色、其余柱换成低强调色、无高亮圈。
 // 高亮圈是折线/散点单点定位用的，柱有整段填充，用颜色层次区分即可。
@@ -166,5 +166,71 @@ describe('svgLine / svgTsLine / svgScatter 对缺失值降级', () => {
       ACCENT
     );
     expect(pointCount(svg)).toBe(2);
+  });
+
+  it('svgTsLine 选中时画垂直游标，并用 domain 固定共享时间轴', () => {
+    const data = [
+      { ts: 1000, v: 1 },
+      { ts: 2000, v: 2 },
+      { ts: 3000, v: 3 },
+    ];
+    const svg = svgTsLine(data, 320, 110, ACCENT, 'v', null, 1, {
+      min: 1000,
+      max: 5000,
+    });
+    expect(svg).toContain('class="ts-cursor"');
+    const cursorX = Number(/class="ts-cursor" x1="([\d.]+)"/.exec(svg)[1]);
+    // domain 1000–5000 时 ts=2000 落在 27.5% 处（5% 留白 + 25%×90%），即 x=88
+    expect(cursorX).toBeCloseTo(88, 0);
+    expect(svg).toContain('class="pt-sel"');
+    // 未选中时不应有游标；没有 domain 时仍在 5%–95% 的自动量程里
+    expect(svgTsLine(data, 320, 110, ACCENT, 'v')).not.toContain('ts-cursor');
+    const auto = svgTsLine(data, 320, 110, ACCENT, 'v', null, 1);
+    expect(Number(/class="ts-cursor" x1="([\d.]+)"/.exec(auto)[1])).toBeCloseTo(160, 0);
+  });
+});
+
+describe('svgEvidence 容量证据散点', () => {
+  const points = [
+    { x: 1000, y: 4600, rejected: false },
+    { x: 2000, y: 9800, rejected: true },
+    { x: 3000, y: 4500, rejected: false },
+  ];
+  const baseline = [
+    { x: 1000, y: 4620 },
+    { x: 3000, y: 4500 },
+  ];
+
+  it('有效点实心、未采信点空心且不靠颜色区分，基线单独画线', () => {
+    const svg = svgEvidence(points, baseline, 320, 110, { color: ACCENT, sel: 1 });
+    expect(pointCount(svg)).toBe(3);
+    expect(svg).toContain('data-rej="1"');
+    expect(svg).toContain('stroke-opacity=".55"');
+    expect(svg).toMatch(/class="pt-sel"/);
+    // 未采信点的可见圆是描边圆，不是实心填充。
+    expect(svg).toMatch(/data-rej="1"[^>]*fill="none"/);
+  });
+
+  it('没有会话点但有基线时仍返回图；两者都为空返回空串', () => {
+    const onlyBaseline = svgEvidence([], baseline, 320, 110, {});
+    expect(onlyBaseline).toContain('<svg');
+    expect(pointCount(onlyBaseline)).toBe(0);
+    expect(svgEvidence([], [], 320, 110, {})).toBe('');
+  });
+
+  it('缺失坐标的点被跳过，不影响命中下标连续性', () => {
+    const svg = svgEvidence(
+      [
+        { x: null, y: 4600, rejected: false },
+        { x: 2000, y: 4500, rejected: false },
+        { x: 3000, y: 'x', rejected: true },
+      ],
+      [],
+      320,
+      110,
+      {}
+    );
+    expect(pointCount(svg)).toBe(1);
+    expect(svg).toContain('data-i="0"');
   });
 });

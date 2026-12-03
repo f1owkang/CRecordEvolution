@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { CB_OBSERVE_MS, hostColorSupported, run, syncModuleLang } from './core.js';
+import { CB_OBSERVE_MS, hostColorSupported, parseJsonResult, run, syncModuleLang } from './core.js';
 
 const CB_PREFIX = '__cr_cb_';
 
@@ -148,6 +148,62 @@ describe('run 传输级联', () => {
     expect(result.stderr).toBe('timeout');
     expect(typeof globalThis.window[cbName]).toBe('undefined');
     expect(cbNames()).toEqual([]);
+  });
+});
+
+describe('parseJsonResult 协议与结构校验', () => {
+  it('protocol 高于前端支持版本 → err_protocol；缺失时兼容旧 daemon', () => {
+    expect(
+      parseJsonResult({ errno: 0, stdout: JSON.stringify({ protocol: 2, channel: 'stable' }) })
+        .error
+    ).toEqual({ key: 'err_protocol' });
+    expect(parseJsonResult({ errno: 0, stdout: '{"channel":"stable"}' }).doc.channel).toBe(
+      'stable'
+    );
+    expect(
+      parseJsonResult({ errno: 0, stdout: JSON.stringify({ protocol: 1, channel: 'stable' }) })
+        .error
+    ).toBeUndefined();
+  });
+
+  it('required 顶层字段缺失或类型不符 → err_struct', () => {
+    const bad = parseJsonResult(
+      { errno: 0, stdout: '{"events":[]}' },
+      {
+        events: 'array',
+        summary: 'object',
+      }
+    );
+    expect(bad.error).toEqual({ key: 'err_struct' });
+    const notArray = parseJsonResult(
+      { errno: 0, stdout: '{"events":{},"summary":{}}' },
+      {
+        events: 'array',
+      }
+    );
+    expect(notArray.error).toEqual({ key: 'err_struct' });
+    const ok = parseJsonResult(
+      { errno: 0, stdout: '{"events":[],"summary":{}}' },
+      {
+        events: 'array',
+        summary: 'object',
+      }
+    );
+    expect(ok.error).toBeUndefined();
+    expect(Array.isArray(ok.doc.events)).toBe(true);
+  });
+
+  it('副作用命令在观察窗超时后不再降级重发', async () => {
+    vi.useFakeTimers();
+    const exec = vi.fn(function () {
+      return null; // cbName 形式不回调 → 观察窗超时
+    });
+    installHost(exec);
+    const pending = run('batteryd once', { sideEffect: true });
+    await vi.advanceTimersByTimeAsync(CB_OBSERVE_MS + 500);
+    const result = await pending;
+    expect(result.errno).toBe(-1);
+    expect(exec).toHaveBeenCalledTimes(1);
   });
 });
 

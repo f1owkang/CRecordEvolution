@@ -320,6 +320,106 @@ function svgScatter(data, w, h, color, sel) {
   return svgOpen(w, h) + chartBase(w, h) + dots + ring + '</svg>';
 }
 
+// 容量证据散点：会话估算点叠在采信基线上。有效样本实心、未采信样本空心
+// （不只靠颜色区分，兼顾色觉可访问性）；data-rej=1 既标在可见空心圆上也标在
+// 透明命中圈上，供样式与冒烟/调试定位。baseline 为 estimates 的采信时间序列，
+// 缺失时只画散点。
+function svgEvidence(points, baseline, w, h, opts) {
+  // null / 空串不参与 Number() 转换（Number(null)=0 会在时间轴左端造出假点）。
+  function hasXY(p) {
+    return (
+      p &&
+      p.x != null &&
+      p.x !== '' &&
+      p.y != null &&
+      p.y !== '' &&
+      isFinite(Number(p.x)) &&
+      isFinite(Number(p.y))
+    );
+  }
+  const raw = (Array.isArray(points) ? points : []).filter(hasXY);
+  const base = (Array.isArray(baseline) ? baseline : []).filter(hasXY);
+  if (!raw.length && !base.length) return '';
+  const xs = raw.concat(base).map(function (p) {
+    return Number(p.x);
+  });
+  const ys = raw.concat(base).map(function (p) {
+    return Number(p.y);
+  });
+  const tx = minMax(xs);
+  const ty = minMax(ys);
+  // 顶部多留一点空：最高值贴边时容易被误读成标题旁的装饰点；底部仍留 5%。
+  function evidenceYPad(p) {
+    return 0.1 + p * 0.85;
+  }
+  function toXY(p) {
+    return {
+      x: spanPad(normPt(Number(p.x), tx.min, tx.max)),
+      y: evidenceYPad(normPt(Number(p.y), ty.min, ty.max)),
+    };
+  }
+  let baselinePath = '';
+  if (base.length >= 2) {
+    const asc = base.slice().sort(function (a, b) {
+      return Number(a.x) - Number(b.x);
+    });
+    baselinePath =
+      '<path d="' +
+      ptsToPath(
+        asc.map(function (p) {
+          return toXY(p);
+        }),
+        w,
+        h
+      ) +
+      '" fill="none" style="stroke:var(--accent)" stroke-width="1.5" stroke-opacity=".55" stroke-linejoin="round"/>';
+  }
+  const color = opts && opts.color ? opts.color : 'var(--accent)';
+  const si = selIndex(opts ? opts.sel : null, raw.length);
+  // 长历史缩小可见点，避免点连成一片；命中圈仍保持 12px。
+  const dotR = raw.length > 40 ? 2.5 : 4;
+  let dots = '',
+    ring = '';
+  for (let i = 0; i < raw.length; i++) {
+    const p = toXY(raw[i]);
+    const cx = (p.x * w).toFixed(1);
+    const cy = ((1 - p.y) * h).toFixed(1);
+    if (i === si) ring = selRing(cx, cy, w, h);
+    if (raw[i].rejected) {
+      dots +=
+        '<circle data-rej="1" cx="' +
+        cx +
+        '" cy="' +
+        cy +
+        '" r="' +
+        dotR +
+        '" fill="none" style="stroke:var(--mute)" stroke-width="1.8" pointer-events="none"/>';
+    } else {
+      dots +=
+        '<circle cx="' +
+        cx +
+        '" cy="' +
+        cy +
+        '" r="' +
+        dotR +
+        '" style="fill:' +
+        color +
+        '" fill-opacity=".9" pointer-events="none"/>';
+    }
+    dots +=
+      '<circle class="pt" data-i="' +
+      i +
+      '"' +
+      (raw[i].rejected ? ' data-rej="1"' : '') +
+      ' cx="' +
+      cx +
+      '" cy="' +
+      cy +
+      '" r="12" fill="transparent"/>';
+  }
+  return svgOpen(w, h) + chartBase(w, h) + baselinePath + dots + ring + '</svg>';
+}
+
 // sessions delta 条形：每条会话一个 <rect>，高度按 delta_pct 占比；仅 1 条也渲染。
 // 可见柱不接事件，命中用铺满槽位的透明 <rect>（data-i 与传入的升序数组对齐）。
 // 选中态：选中柱保持系列色，其余柱改用调用方传入的低强调色（core.js 按 3:1 下限
@@ -377,18 +477,23 @@ function svgBars(data, w, h, color, sel, dimColor) {
 }
 
 // ts→key 通用曲线：自动 min/max 归一化；refY 有效时纳入取值范围并以虚线画出参考线；
-// 仅 1 点渲染单点（含参考线）
-function svgTsLine(data, w, h, color, key, refY, sel) {
+// domain 给出时强制使用同一时间横轴（会话详情的统一时间轴：某条序列缺采样点时，
+// 游标仍与其它图对齐）；仅 1 点渲染单点（含参考线）。
+// sel 有效时额外画一条贯穿全高的垂直游标，和选中的数据点同步。
+function svgTsLine(data, w, h, color, key, refY, sel, domain) {
   const raw = pickPairs(Array.isArray(data) ? data : [], 'ts', key);
   if (!raw.length) return '';
   raw.sort(function (a, b) {
     return a.x - b.x;
   });
-  const tx = minMax(
-    raw.map(function (p) {
-      return p.x;
-    })
-  );
+  const tx =
+    domain && isFinite(domain.min) && isFinite(domain.max) && domain.max >= domain.min
+      ? { min: Number(domain.min), max: Number(domain.max) }
+      : minMax(
+          raw.map(function (p) {
+            return p.x;
+          })
+        );
   const ys = raw.map(function (p) {
     return p.y;
   });
@@ -416,7 +521,19 @@ function svgTsLine(data, w, h, color, key, refY, sel) {
   // 数据点标记 + 透明命中圈（点按看详情），与折线同色
   const si = selIndex(sel, raw.length);
   let marks = '',
-    ring = '';
+    ring = '',
+    cursor = '';
+  if (si >= 0) {
+    const sx = (toXY(raw[si]).x * w).toFixed(1);
+    cursor =
+      '<line class="ts-cursor" x1="' +
+      sx +
+      '" y1="0" x2="' +
+      sx +
+      '" y2="' +
+      h +
+      '" style="stroke:var(--mute)" stroke-opacity=".35" stroke-width="1" stroke-dasharray="3,3" pointer-events="none"/>';
+  }
   for (let i = 0; i < raw.length; i++) {
     let p = toXY(raw[i]);
     let cx = (p.x * w).toFixed(1),
@@ -445,12 +562,13 @@ function svgTsLine(data, w, h, color, key, refY, sel) {
       '" fill="none" style="stroke:' +
       color +
       '" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>' +
+      cursor +
       marks +
       ring;
   } else {
-    body = marks + ring;
+    body = cursor + marks + ring;
   }
   return svgOpen(w, h) + chartBase(w, h) + refLine + body + '</svg>';
 }
 
-export { pickPairs, ascByTs, svgLine, svgScatter, svgBars, svgTsLine };
+export { pickPairs, ascByTs, svgLine, svgScatter, svgEvidence, svgBars, svgTsLine };

@@ -1,4 +1,4 @@
-import { CMD_HISTORY, HIST_PAGE_LIMIT, parseJsonResult } from '../core.js';
+import { CMD_HISTORY, CMD_SESSION, HIST_PAGE_LIMIT, parseJsonResult } from '../core.js';
 
 // history 子命令的合法枚举与默认值：这些值会拼进 root shell 的固定模板，
 // 只接受白名单内的值，其余一律回退默认，绝不透传任意字符串。
@@ -42,6 +42,13 @@ function buildHistoryCmd(params) {
   return cmd;
 }
 
+// session 命令拼装：end_ts 必须是安全正整数后填进固定模板，其余输入直接拒绝。
+function buildSessionCmd(ts, kind) {
+  if (!Number.isSafeInteger(ts) || ts <= 0) return '';
+  if (kind !== 'charge' && kind !== 'discharge') return '';
+  return CMD_SESSION + ' ' + ts + ' ' + kind;
+}
+
 // 事件身份：kind + 结束时刻不足以唯一标识一条记录——同一秒结束的两条会话
 // （多 daemon 遗留重复行清理前的窗口期）或同 ts 的放电行会并存，只按 kind:ts
 // 去重会静默丢掉其中一条。带上各自的起始信息（charge.start_ts /
@@ -83,9 +90,8 @@ function mergeHistoryEvents(previous, next) {
 // history 结果 → {doc} 或 {error:{key,vars}}：共用 core.parseJsonResult 的
 // errno/stdout/JSON/结构校验，再补一层「events 必须是数组」。
 function parseHistoryResult(result) {
-  const parsed = parseJsonResult(result);
+  const parsed = parseJsonResult(result, { events: 'array', summary: 'object' });
   if (parsed.error) return parsed;
-  if (!Array.isArray(parsed.doc.events)) return { error: { key: 'err_struct' } };
   return parsed;
 }
 
@@ -151,6 +157,7 @@ export {
   HISTORY_DEFAULT_DAYS,
   HISTORY_DEFAULT_TYPE,
   buildHistoryCmd,
+  buildSessionCmd,
   historyBefore,
   historyEventKey,
   mergeHistoryEvents,

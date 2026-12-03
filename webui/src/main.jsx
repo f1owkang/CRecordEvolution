@@ -2,7 +2,16 @@ import { render } from 'preact';
 import { useEffect, useRef, useState } from 'preact/hooks';
 import { translate } from './i18n.js';
 import { hasExec, requestEdgeToEdge } from './core.js';
-import { LangCtx, TopBar, Overview, Settings, Dock, Gate, ErrorBanner } from './ui/index.js';
+import {
+  LangCtx,
+  TopBar,
+  Overview,
+  Health,
+  Settings,
+  Dock,
+  Gate,
+  ErrorBanner,
+} from './ui/index.js';
 import { History } from './history/index.js';
 import { useDocPolling } from './useDocPolling.js';
 import { useUiPrefs } from './useUiPrefs.js';
@@ -58,10 +67,10 @@ function App() {
 
   useEffect(
     function () {
-      document.title =
-        page === 0
-          ? 'CRecord Evolution'
-          : translate(lang, page === 1 ? 'page_history' : 'page_settings') + ' · CRecord Evolution';
+      const titleKey = ['', 'page_health', 'page_history', 'page_settings'][page];
+      document.title = titleKey
+        ? translate(lang, titleKey) + ' · CRecord Evolution'
+        : 'CRecord Evolution';
     },
     [lang, page]
   );
@@ -77,19 +86,19 @@ function App() {
     function apply() {
       raf = 0;
       const width = el.clientWidth || 1;
-      const progress = Math.max(0, Math.min(2, el.scrollLeft / width));
+      const progress = Math.max(0, Math.min(3, el.scrollLeft / width));
       const indicator = document.getElementById('dockInd');
       if (indicator) indicator.style.transform = 'translateX(' + progress * 100 + '%)';
       // 标题横向 track 与页面滚动同一进度：滑到一半时两张标题各露一半。
       const titles = document.getElementById('titleTrack');
-      if (titles) titles.style.transform = 'translate3d(' + -progress * (100 / 3) + '%,0,0)';
+      if (titles) titles.style.transform = 'translate3d(' + -progress * 25 + '%,0,0)';
       const titleEls = document.querySelectorAll('.topbar-title');
       for (let i = 0; i < titleEls.length; i++) {
         titleEls[i].style.opacity = String(Math.max(0, 1 - Math.abs(progress - i)));
       }
       clearTimeout(settle);
       settle = setTimeout(function () {
-        const next = Math.max(0, Math.min(2, Math.round(progress)));
+        const next = Math.max(0, Math.min(3, Math.round(progress)));
         if (next !== current) {
           current = next;
           pageRef.current = next;
@@ -164,7 +173,7 @@ function App() {
   }
 
   function goPage(i) {
-    const next = Math.max(0, Math.min(2, i));
+    const next = Math.max(0, Math.min(3, i));
     if (next === pageRef.current) {
       const panel = activePageScroller();
       if (panel) panel.scrollTo({ top: 0, behavior: 'smooth' });
@@ -193,10 +202,11 @@ function App() {
     >
       <ErrorBanner err={err} />
       <Overview doc={doc} active={page === 0} />
-      <History active={page === 1} reloadKey={histReload} />
+      <Health doc={doc} active={page === 1} reloadKey={histReload} />
+      <History active={page === 2} reloadKey={histReload} />
       <Settings
         doc={doc}
-        active={page === 2}
+        active={page === 3}
         themeMode={themeMode}
         amoled={amoled}
         dynamicColor={dynamicColor}

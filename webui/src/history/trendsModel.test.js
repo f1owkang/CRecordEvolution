@@ -4,6 +4,146 @@ import { buildTrendModel } from './trendsModel.js';
 
 const t = (key, vars) => translate('zh', key, vars);
 
+describe('趋势到会话证据', () => {
+  const charge = {
+    start_ts: 1000,
+    end_ts: 2000,
+    delta_pct: 30,
+    est_mah: 4500,
+    valid: true,
+  };
+  const estimate = { ts: 2000, mah: 4500 };
+
+  it('按结束时间关联会话，不把每日档案作为单次会话', () => {
+    const trends = { estimates: [estimate], archive: [estimate], sessions: [charge] };
+    const model = buildTrendModel(trends, t, 'zh', { cap: 0, ses: 0 });
+    const evidence = { ts: 2000, kind: 'charge', charge };
+    expect(model.capEvidence).toEqual(evidence);
+    expect(model.sesEvidence).toEqual(evidence);
+    const archive = buildTrendModel(trends, t, 'zh', { archive: 0 });
+    expect(archive.capEvidence).toBeNull();
+    expect(archive.sesEvidence).toBeNull();
+  });
+
+  it('未采信会话仍可从灰色点追溯，但不会出现在会话柱里', () => {
+    const rejected = {
+      ...charge,
+      start_ts: 1100,
+      valid: false,
+      invalid_reason: 'temp_out_of_range',
+    };
+    const model = buildTrendModel(
+      { estimates: [estimate], sessions: [rejected] },
+      t,
+      'zh',
+      { cap: 0 },
+      { showRejected: true }
+    );
+    expect(model.capEvidence).toEqual({ ts: 2000, kind: 'charge', charge: rejected });
+    expect(model.sesEvidence).toBeNull();
+    expect(model.capFormat(model.capRows[0])).toContain('未采信');
+    expect(model.capFormat(model.capRows[0])).toContain('温度出界');
+  });
+
+  it('没有会话或同秒记录无法唯一确认时省略入口', () => {
+    const none = buildTrendModel({ estimates: [estimate], sessions: [] }, t, 'zh', { cap: 0 });
+    expect(none.capEvidence).toBeNull();
+    const duplicate = { ...charge, start_ts: 1100 };
+    const ambiguous = buildTrendModel(
+      { estimates: [estimate], sessions: [charge, duplicate] },
+      t,
+      'zh',
+      { cap: 0 }
+    );
+    expect(ambiguous.capEvidence).toBeNull();
+  });
+});
+
+describe('容量证据散点', () => {
+  const sessions = [
+    {
+      start_ts: 900,
+      end_ts: 1000,
+      start_cap: 20,
+      end_cap: 40,
+      delta_pct: 20,
+      est_mah: 4600,
+      valid: true,
+    },
+    {
+      start_ts: 1900,
+      end_ts: 2000,
+      start_cap: 20,
+      end_cap: 60,
+      delta_pct: 40,
+      est_mah: 9800,
+      valid: false,
+      invalid_reason: 'outlier',
+    },
+    {
+      start_ts: 2900,
+      end_ts: 3000,
+      start_cap: 20,
+      end_cap: 65,
+      delta_pct: 45,
+      est_mah: 4500,
+      valid: true,
+    },
+  ];
+  const estimates = [
+    { ts: 1000, mah: 4620 },
+    { ts: 3000, mah: 4500 },
+  ];
+
+  it('默认只画有效样本 + 采信基线，未采信只保留计数', () => {
+    const model = buildTrendModel({ estimates, sessions }, t, 'zh', {});
+    expect(
+      model.capRows.map(function (row) {
+        return row.end_ts;
+      })
+    ).toEqual([1000, 3000]);
+    expect(model.evidenceCounts).toEqual({ valid: 2, rejected: 1 });
+    expect(model.baselineCount).toBe(1);
+    expect(model.capSvg).not.toContain('data-rej');
+    expect(model.capSvg).toContain('stroke-opacity=".55"');
+    expect(model.capCaption).toContain('2 个点');
+    expect(model.capCaption).toContain('4500–4600 mAh');
+    // 计数只在胶囊/图例出现一次，caption 不重复
+    expect(model.capCaption).not.toContain('未采信');
+  });
+
+  it('打开未采信后加入离群点，计数与量程同步变化', () => {
+    const model = buildTrendModel({ estimates, sessions }, t, 'zh', {}, { showRejected: true });
+    expect(
+      model.capRows.map(function (row) {
+        return row.end_ts;
+      })
+    ).toEqual([1000, 2000, 3000]);
+    expect(model.capSvg).toContain('data-rej="1"');
+    expect(model.capCaption).toContain('3 个点');
+    expect(model.capCaption).toContain('4500–9800 mAh');
+  });
+
+  it('缺少估算值的会话不画点，未采信原因未知时不编造', () => {
+    const model = buildTrendModel(
+      {
+        estimates,
+        sessions: [
+          null,
+          { end_ts: 1000, est_mah: null, valid: false, invalid_reason: 'mystery' },
+          { end_ts: 2000, est_mah: 4500, valid: false, invalid_reason: 'mystery' },
+        ],
+      },
+      t,
+      'zh',
+      {},
+      { showRejected: true }
+    );
+    expect(model.capRows).toHaveLength(1);
+    expect(model.capFormat(model.capRows[0])).toContain('原因未记录');
+  });
+});
+
 describe('buildTrendModel 长期容量档案', () => {
   it('档案点按时间升序、最新值折算为 mAh 并标注永久保留', () => {
     const model = buildTrendModel(

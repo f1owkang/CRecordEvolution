@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'preact/hooks';
 import { selectedText } from '../chartTap.js';
+import { fmtInt } from '../core.js';
 import { ChartSurface } from '../ui/ChartSurface.jsx';
 import { useTr } from '../ui/index.js';
 import { buildTrendModel } from './trendsModel.js';
@@ -76,7 +77,22 @@ function TrendHero(props) {
       ) : (
         <div class="trend-empty">{props.empty}</div>
       )}
-      {props.svg ? <TrendDet text={props.det} hint={props.hint} /> : null}
+      {props.svg && props.evidenceLabel ? (
+        <div class="trend-readout">
+          <TrendDet text={props.det} hint={props.hint} />
+          <button
+            type="button"
+            class="tl-curve trend-evidence"
+            disabled={!props.openEvidence}
+            onClick={props.openEvidence}
+          >
+            {props.evidenceLabel}
+          </button>
+        </div>
+      ) : props.svg ? (
+        <TrendDet text={props.det} hint={props.hint} />
+      ) : null}
+      {props.controls || null}
       <div class="trend-cap">{props.caption}</div>
       {props.extra ? <div class="trend-cap">{props.extra}</div> : null}
     </section>
@@ -121,25 +137,66 @@ const NO_SEL = { cap: null, archive: null, ses: null, tileKey: null, tileIndex: 
 
 // 趋势视图：派生数据全部在 buildTrendModel，这里只维护「哪张图的哪个点被选中」
 // 并把模型排成两张 hero + 四张小图。
-function TrendsView({ trends, openTile, onToggleTile }) {
+function TrendsView({ trends, openTile, onToggleTile, onOpenDetail }) {
   const { t, lang } = useTr();
   const [sel, setSel] = useState(NO_SEL);
+  // 未采信样本默认收起：默认画面只留有效样本与基线，避免离群点压扁量程；
+  // `未采信 N` 胶囊可随时打开，数据没有被删除。
+  const [showRejected, setShowRejected] = useState(false);
   // 数据换了一份（切范围/筛选/刷新）就清空选中，避免旧下标指向新的点。
   useEffect(
     function () {
       setSel(NO_SEL);
+      setShowRejected(false);
     },
     [trends]
   );
   const selMap = { cap: sel.cap, archive: sel.archive, ses: sel.ses, tiles: {} };
   if (openTile != null && sel.tileKey === openTile) selMap.tiles[openTile] = sel.tileIndex;
-  const model = buildTrendModel(trends, t, lang, selMap);
+  const model = buildTrendModel(trends, t, lang, selMap, { showRejected });
   if (!model.hasAnyData) return <TrendEmpty message={t('hist_empty_trends')} />;
 
   const hint = t('tap_hint');
+  const evidenceLabel = t('hist_open_evidence');
+  const counts = model.evidenceCounts;
+  const hasRejected = counts.rejected > 0;
   function selectCap(index) {
     setSel((old) => (old.cap === index ? old : { ...old, cap: index }));
   }
+  // 切换未采信样本时清空容量选中：下标所指的行在两种视图里不同。
+  function toggleRejected() {
+    setShowRejected((value) => !value);
+    setSel((old) => (old.cap == null ? old : { ...old, cap: null }));
+  }
+  const capacityControls =
+    counts.valid + counts.rejected > 0 ? (
+      <div class="evidence-controls">
+        <div class="evidence-legend">
+          <span class="evidence-key">
+            <span class="evidence-dot" aria-hidden="true" />
+            {t('hist_evidence_valid', { n: fmtInt(counts.valid) })}
+          </span>
+          {model.baselineCount > 0 && (
+            <span class="evidence-key">
+              <span class="evidence-line" aria-hidden="true" />
+              {t('hist_evidence_baseline')}
+            </span>
+          )}
+        </div>
+        {/* 未采信点既是图例也是开关：按压态=已显示，计数始终保留 */}
+        {hasRejected && (
+          <button
+            type="button"
+            class="evidence-toggle"
+            aria-pressed={showRejected ? 'true' : 'false'}
+            onClick={toggleRejected}
+          >
+            <span class="evidence-dot is-rejected" aria-hidden="true" />
+            {t('hist_evidence_rejected', { n: fmtInt(counts.rejected) })}
+          </button>
+        )}
+      </div>
+    ) : null;
   function selectArchive(index) {
     setSel((old) => (old.archive === index ? old : { ...old, archive: index }));
   }
@@ -166,7 +223,7 @@ function TrendsView({ trends, openTile, onToggleTile }) {
 
   const capacityHero = {
     title: t('hist_trend_capacity'),
-    value: model.capVal,
+    value: t('hist_cap_baseline_value', { v: model.capVal }),
     svg: model.capSvg,
     empty: t('hist_empty_trends'),
     caption: model.capCaption,
@@ -174,8 +231,11 @@ function TrendsView({ trends, openTile, onToggleTile }) {
     points: model.capRows,
     det: selectedText(model.capRows, model.capFormat, sel.cap),
     hint,
+    controls: capacityControls,
     onSelect: selectCap,
     onScrub: selectCap,
+    evidenceLabel,
+    openEvidence: model.capEvidence ? () => onOpenDetail(model.capEvidence) : null,
   };
   const archiveHero = {
     title: t('hist_trend_archive'),
@@ -201,6 +261,8 @@ function TrendsView({ trends, openTile, onToggleTile }) {
     hint,
     onSelect: selectSes,
     onScrub: setSes,
+    evidenceLabel,
+    openEvidence: model.sesEvidence ? () => onOpenDetail(model.sesEvidence) : null,
   };
   const tiles = model.tiles.map(function (tile) {
     const open = openTile === tile.key;

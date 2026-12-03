@@ -31,6 +31,7 @@ function TimelineList({
   error,
   openKey,
   onToggleEvent,
+  onOpenDetail,
   onLoadMore,
   onRetry,
 }) {
@@ -55,6 +56,7 @@ function TimelineList({
                 kind={item.event.kind}
                 open={openKey === item.key}
                 onToggle={() => onToggleEvent(openKey === item.key ? null : item.key)}
+                onOpenDetail={onOpenDetail}
               />
             ))}
           </section>

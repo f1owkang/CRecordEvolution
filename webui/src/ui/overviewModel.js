@@ -5,9 +5,13 @@ import { ascByTs, pickPairs, svgLine } from '../charts.js';
 // 质量哨兵的四路容量口径，数组顺序即详情里的展示顺序
 const QUAL_CHANNELS = ['ema', 'mid', 'dis', 'full'];
 
+// 估算超过这个时长仍未被新会话刷新就标「已过期」：容量估算本身是慢变量，
+// 14 天足以排除一次放电校准的正常间隔，又不会把一个月不充电误报成失效。
+const HEALTH_STALE_SEC = 14 * 86400;
+
 // 数值字段可能缺失/为 null：只有有限数才参与展示，其余返回 null 由调用方省略。
 function finiteNumber(v) {
-  if (v == null) return null;
+  if (v == null || v === '') return null;
   const n = Number(v);
   return isFinite(n) ? n : null;
 }
@@ -77,12 +81,13 @@ function chargeEtaText(live, t) {
     : t('charge_eta_h', { h: fmtInt(h) });
 }
 
-// 概览「充电中实时卡」：显隐判定与全部文案都在这层算好，组件只铺 DOM。
-// 旧 daemon 没有 live 或非充电态时整卡返回 null；lang 目前不参与格式化，
-// 保留与 buildOverviewModel 一致的签名，便于按语言分流。
+// 实时卡只展示已读到的字段，充电进度与 ETA 仅随充电状态显示。
 function buildChargeModel(doc, lang, t) {
-  if (!chargeActive(doc)) return null;
-  const live = doc.live;
+  const live = doc?.live;
+  if (!live || typeof live !== 'object') return null;
+  const rawCap = finiteNumber(live.cap ?? live.charging?.cap);
+  const cap = rawCap != null && rawCap >= 0 && rawCap <= 100 ? Math.round(rawCap) : null;
+  const active = live.status !== 'Discharging' && chargeActive(doc);
   const metrics = [
     chargeMetric(t, 'charge_current', chargeCurrent(live.current_ua)),
     chargeMetric(t, 'charge_power', chargePower(live.power_mw)),
@@ -90,14 +95,18 @@ function buildChargeModel(doc, lang, t) {
   ].filter(function (item) {
     return item != null;
   });
+  const statusText = chargeStatusText(live, t);
+  if (cap == null && !statusText && !metrics.length && !active) return null;
   return {
     title: t('charge_title'),
-    statusText: chargeStatusText(live, t),
-    statusClass: live.status === 'Charging' || !live.status ? 'meas' : 'kernel',
+    cap,
+    statusText,
+    statusClass: active ? 'meas' : 'kernel',
     metrics,
     // 会话进度与预计充满合并成一行；任一段缺失时只保留其余段落。
-    metaText:
-      [chargeSessionText(live, t), chargeEtaText(live, t)].filter(Boolean).join(' · ') || null,
+    metaText: active
+      ? [chargeSessionText(live, t), chargeEtaText(live, t)].filter(Boolean).join(' · ') || null
+      : null,
   };
 }
 
@@ -107,26 +116,6 @@ function overviewSubText(doc, hasEst, est, design, t) {
   if (hasEst) return est + ' / ' + design + ' mAh';
   if (doc.full_mah != null) return t('sub_full', { mah: doc.full_mah });
   return '\u00a0';
-}
-
-// 实测估算格：有估算值时展示容量（ML 通道且 sigma 有效时追加「±sigma」，
-// 英文把 ± 放到容量前面），没有估算值时回退到学习进度文案
-function overviewEstText(doc, lang, est, t) {
-  if (est != null) {
-    const sigmaMah = Number(doc.est_mah_sigma);
-    const hasSigma = doc.channel === 'ml' && doc.est_mah_sigma != null && isFinite(sigmaMah);
-    if (lang === 'en' && hasSigma) return est + ' ±' + Math.round(sigmaMah) + ' mAh';
-    return est + ' mAh' + (hasSigma ? ' ±' + Math.round(sigmaMah) + ' mAh' : '');
-  }
-  const sampleCount = doc && doc.samples != null ? doc.samples : 0;
-  return plural(
-    lang,
-    sampleCount,
-    'est_learning_one',
-    'est_learning_many',
-    { n: fmtInt(sampleCount) },
-    'est_learning_zero'
-  );
 }
 
 // 容量趋势格：stable / insufficient 优先，其次按周斜率走回升 / 衰减文案
@@ -164,21 +153,72 @@ function overviewQualDetail(quality, t) {
   });
 }
 
+// 估算解释行只保留「多少证据 + 多新」：来源口径与质量等级各自有独立卡片/状态，
+// 不再挤在健康主卡里；两段都缺失时整行不出现。
+function overviewAgeText(sec, t) {
+  if (sec == null || !isFinite(sec)) return '';
+  if (sec < 3600) return t('overview_age_min', { n: Math.max(1, Math.round(sec / 60)) });
+  if (sec < 86400) return t('overview_age_hour', { n: Math.round(sec / 3600) });
+  return t('overview_age_day', { n: Math.round(sec / 86400) });
+}
+
+function overviewEstMeta(doc, t) {
+  if (!doc) return '';
+  const parts = [];
+  if (doc.samples != null && isFinite(Number(doc.samples))) {
+    parts.push(t('overview_meta_samples', { n: fmtInt(doc.samples) }));
+  }
+  if (doc.est_age_sec != null) {
+    const age = overviewAgeText(Number(doc.est_age_sec), t);
+    if (age) parts.push(t('overview_meta_updated', { age }));
+  }
+  return parts.length ? t('overview_meta_evidence', { list: parts.join(' · ') }) : '';
+}
+
+// 健康度状态（ready/learning/unavailable/uncertain/stale）由字段推导：
+// 设计容量缺失=不可用；还没有采信估算=学习中；互检不一致=存疑；估算太久未刷新
+// =已过期；其余=正常。未知字段不猜测，按已有证据降级。
+const BACKEND_HEALTH_CLASS = {
+  ready: 'meas',
+  learning: 'kernel',
+  unavailable: 'muted',
+  uncertain: 'warn',
+  stale: 'muted',
+  error: 'warn',
+};
+
+function healthStatus(doc, hasEst, quality) {
+  if (!doc) return null;
+  // 后端 MetricStatus 是权威状态；只有旧 daemon 没有 evidence 时才退回前端推导。
+  const backend = doc.evidence && doc.evidence.status;
+  if (backend && BACKEND_HEALTH_CLASS[backend]) {
+    return { state: backend, cls: BACKEND_HEALTH_CLASS[backend] };
+  }
+  if (!(finiteNumber(doc.design_mah) > 0)) return { state: 'unavailable', cls: 'muted' };
+  if (!hasEst) return { state: 'learning', cls: 'kernel' };
+  if (quality && quality.ok === false) return { state: 'uncertain', cls: 'warn' };
+  const age = finiteNumber(doc.est_age_sec);
+  if (age != null && age > HEALTH_STALE_SEC) return { state: 'stale', cls: 'muted' };
+  return { state: 'ready', cls: 'meas' };
+}
+
 // 概览页的派生模型：纯函数，只把 JSON 文档变成可渲染的字符串 / 布尔 / 点集，
 // 不调 hook、不碰 DOM，便于单测与逐字符比对。
 function buildOverviewModel(doc, lang, t) {
-  const design = doc ? doc.design_mah : null;
-  const est = doc ? doc.est_mah : null;
-  const hasEst = est != null && design != null && Number(design) > 0;
-  const pctText = doc
-    ? hasEst
-      ? String(Math.round((est / design) * 100))
-      : fmtInt(doc.pct)
-    : '--';
-  const badgeClass = 'badge ' + (hasEst ? 'meas' : 'kernel');
-  const badgeText = hasEst ? t('badge_measured') : t('badge_kernel');
+  const design = finiteNumber(doc?.design_mah);
+  const est = finiteNumber(doc?.est_mah);
+  const hasEst = est > 0 && design > 0;
+  const kernelPct = finiteNumber(doc?.pct);
+  const pctText = hasEst
+    ? String(Math.round((est / design) * 100))
+    : kernelPct != null
+      ? fmtInt(kernelPct)
+      : null;
+  const status = healthStatus(doc, hasEst, doc ? doc.quality : null);
+  const badgeClass = 'badge ' + (status ? status.cls : 'kernel');
+  const badgeText = status ? t('health_status_' + status.state) : '';
+  const healthState = status ? status.state : null;
   const subText = overviewSubText(doc, hasEst, est, design, t);
-  const estText = overviewEstText(doc, lang, est, t);
   const trendMahPerWeek = doc ? Number(doc.trend_mah_per_week) : NaN;
   const hasTrendMahPerWeek = doc && doc.trend_mah_per_week != null && isFinite(trendMahPerWeek);
   const trendText = overviewTrendText(doc, hasTrendMahPerWeek, trendMahPerWeek, t);
@@ -234,14 +274,13 @@ function buildOverviewModel(doc, lang, t) {
     );
   const estCap = capParts.join(' · ');
   return {
+    healthState,
     badgeClass,
     badgeText,
     pctText,
     subText,
-    designText: fmtInt(design),
     fullText: fmtInt(doc ? doc.full_mah : null),
     cyclesText: fmtInt(doc ? doc.cycles : null),
-    estText,
     cyceqText: fmtFix(doc ? doc.cycle_equiv : null, 2),
     rmohText: doc && doc.r_moh != null ? fmtFix(doc.r_moh, 1) + ' mΩ' : t('rmoh_collecting'),
     trendText,
@@ -251,6 +290,8 @@ function buildOverviewModel(doc, lang, t) {
     qualityDetailText,
     showEst,
     tempText,
+    estMetaText: hasEst ? overviewEstMeta(doc, t) : '',
+    unavailableText: doc ? t(design > 0 ? 'health_unavailable' : 'health_design_missing') : null,
     estSvg,
     estPoints,
     estCap,
@@ -258,4 +299,4 @@ function buildOverviewModel(doc, lang, t) {
   };
 }
 
-export { buildOverviewModel, buildChargeModel };
+export { buildOverviewModel, buildChargeModel, overviewAgeText };

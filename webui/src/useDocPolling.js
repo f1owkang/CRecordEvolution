@@ -41,7 +41,7 @@ function useDocFetch() {
         });
       }
       // errno/stdout/JSON/结构校验走 core 的共用解析，错误模型与历史页一致。
-      const request = runJsonDoc(CMD_JSON).then(function (parsed) {
+      const request = runJsonDoc(CMD_JSON, { channel: 'string' }).then(function (parsed) {
         if (parsed.error) return fail(parsed.error);
         const data = parsed.doc;
         lastDoc.current = data;
@@ -134,7 +134,7 @@ function useDocPolling() {
   function refreshNow() {
     if (busy) return;
     setBusy(true);
-    run(CMD_ONCE).then(function () {
+    run(CMD_ONCE, { sideEffect: true }).then(function () {
       setTimeout(function () {
         fetchDoc(true).then(function () {
           if (resetRef.current) resetRef.current();
