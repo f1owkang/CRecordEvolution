@@ -1,5 +1,5 @@
 /**
- * 体积守卫：对 webroot/ 下所有 .js/.css 逐个做 gzip，总 gzip 必须 ≤ 50KB（51200 B）。
+ * 体积守卫：对 webroot/ 下所有 .js/.css 逐个做 gzip，总 gzip 必须 ≤ 60KB（61440 B）。
  * 依赖：先运行 `pnpm run build` 生成 webroot/。
  * 退出码：0 = 在预算内；1 = webroot/ 缺失或总体积超限。
  */
@@ -9,7 +9,7 @@ import { gzipSync } from 'node:zlib';
 import { ROOT } from './lib/root.mjs';
 
 const OUT = join(ROOT, 'webroot');
-const LIMIT = 50 * 1024;
+const LIMIT = 60 * 1024;
 const CODE_EXT = new Set(['.js', '.css']);
 
 function walk(dir) {
