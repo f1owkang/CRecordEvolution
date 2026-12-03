@@ -1,6 +1,6 @@
 {
   "name": "cre-record-evolution-webui",
-  "version": "1.4.2",
+  "version": "1.4.3",
   "private": true,
   "license": "GPL-2.0-only",
   "type": "module",
