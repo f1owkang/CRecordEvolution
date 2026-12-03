@@ -1,6 +1,6 @@
 /**
  * README 截图生成：起本地静态服务器 + 注入 mock ksu.exec，用无头 Edge/Chrome
- * 拍概览 / 历史记录 / 历史趋势 / 设置四页（zh+en），直接覆盖 .github/images/。
+ * 拍概览 / 健康 / 历史记录 / 历史趋势 / 设置（zh+en），直接覆盖 .github/images/。
  * 依赖：webroot/ 构建产物（先 pnpm build）+ 本机 Edge/Chrome（或 CHROME_PATH）。
  * 视口 390×844、deviceScaleFactor=2；截图按 CSS 像素输出（390 宽），README 里
  * 缩到 200 宽仍清晰。截图里的电池数据全部是虚构演示数据，不代表真实设备。
@@ -66,11 +66,16 @@ const server = createServer((req, res) => {
 
 const now = Math.floor(Date.now() / 1000);
 const day = 86400;
+const moduleProp = readFileSync(join(ROOT, 'module.prop'), 'utf8');
+const version = /^version=(.+)$/m.exec(moduleProp)?.[1];
+const versionCode = /^versionCode=(\d+)$/m.exec(moduleProp)?.[1];
+if (!version || !versionCode) throw new Error('module.prop 缺少截图所需的版本号');
+const demoVersion = `${version}(${versionCode})`;
 
 // —— 虚构演示数据：数值自洽（估算 4520mAh / 设计 5000mAh ≈ 90%，当前 76% 充电中）——
 const jsonDoc = {
   channel: 'stable',
-  version: '1.4.0(40)',
+  version: demoVersion,
   design_mah: 5000,
   full_mah: 4820,
   cycles: 232,
@@ -141,7 +146,7 @@ const jsonDoc = {
       eta_min: 42,
     },
   },
-  daemon: { version: '1.4.0(40)', ts: now, age_sec: 12 },
+  daemon: { version: demoVersion, ts: now, age_sec: 12 },
   recent: [
     { ts: now - day * 24, mah: 4680 },
     { ts: now - day * 21, mah: 4655 },
@@ -294,7 +299,7 @@ const DEMO = {
   json: jsonDoc,
   diag:
     'CRecordEvolution diag（已脱敏：无序列号/IMEI/MAC/账号）\n' +
-    'module=1.4.0(40) channel=stable root=KernelSU android=16(sdk36) abi=arm64\n' +
+    `module=${demoVersion} channel=stable root=KernelSU android=16(sdk36) abi=arm64\n` +
     'device=OnePlus PJE110 (aston)\n' +
     'calib=x1000 ma I_node=/sys/class/power_supply/battery/current_now\n' +
     'est=4520mAh samples=46 cycleEq=1.68\n' +
