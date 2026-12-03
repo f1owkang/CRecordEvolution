@@ -8,12 +8,14 @@ on:
     branches: [main]
     paths:
       - 'cmd/**'
+      - 'internal/**'
       - 'go.mod'
       - 'go.sum'
       - '.github/workflows/go.yml'
   pull_request:
     paths:
       - 'cmd/**'
+      - 'internal/**'
       - 'go.mod'
       - 'go.sum'
       - '.github/workflows/go.yml'
@@ -27,10 +29,10 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - name: Checkout
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
       - name: Setup Go
-        uses: actions/setup-go@v7
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
         with:
           go-version-file: go.mod
           cache: true
@@ -38,7 +40,7 @@ jobs:
       # go.mod 里 go 指令为 1.26.x，setup-go 按 go-version-file 取值
       - name: gofmt check
         run: |
-          unformatted="$(gofmt -l ./cmd)"
+          unformatted="$(gofmt -l ./cmd ./internal)"
           if [ -n "$unformatted" ]; then
             echo "::error::以下文件未通过 gofmt："
             echo "$unformatted"
@@ -50,3 +52,10 @@ jobs:
 
       - name: go test
         run: go test ./... -count=1
+
+      # 依赖漏洞扫描：工具在 CI 内安装（固定由 Go module proxy 校验），扫描
+      # 直接/间接依赖与可达调用；发现已知漏洞时失败，避免带漏洞发版。
+      - name: govulncheck
+        run: |
+          go install golang.org/x/vuln/cmd/govulncheck@latest
+          govulncheck ./...

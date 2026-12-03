@@ -14,7 +14,7 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - name: Checkout
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           fetch-depth: 0
 
@@ -28,7 +28,7 @@ jobs:
           fi
 
       - name: Setup Go
-        uses: actions/setup-go@v7
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
         with:
           go-version-file: go.mod
 
@@ -43,12 +43,12 @@ jobs:
         run: CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -trimpath -ldflags "-s -w" -o bin/batteryd ./cmd/batteryd
 
       - name: Setup pnpm
-        uses: pnpm/action-setup@v6
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6
         with:
           version: 11.28.5
 
       - name: Setup Node
-        uses: actions/setup-node@v7
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
           node-version: 24
           cache: pnpm
@@ -123,6 +123,12 @@ jobs:
           # 与 update.json 的 changelog 资产，保持 Markdown 可读
           printf '\n`%s` 为实验通道（在线学习算法），手动刷入，不提供应用内更新。\n' "${ML_ASSET_NAME}" >> changelog.txt
 
+      # 发布资产 SHA-256：用户刷入前可校验下载完整性（README 注意事项有说明）。
+      - name: Generate SHA-256 checksums
+        run: |
+          sha256sum "${ASSET_NAME}" "${ML_ASSET_NAME}" changelog.txt > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
       # 官方校验器：发布前检查 ZIP 结构、module.prop、versionCode 是否大于上一版、
       # assetPattern 是否只命中一个资产；失败则不会创建 release，不浪费不可变版本号
       - name: KernelSU Modules precheck
@@ -134,7 +140,7 @@ jobs:
       # 仓库开启 release immutability 后，资源只能在 release 仍为 draft 时上传：
       # 先建 draft、传完资源，再由下一步发布（发布瞬间才锁定）。
       - name: Create draft GitHub Release
-        uses: softprops/action-gh-release@v3
+        uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60 # v3
         with:
           name: CRecord Evolution ${{ github.ref_name }}
           # release notes 同时是 KernelSU 模块页与更新弹窗里的更新日志
@@ -147,6 +153,7 @@ jobs:
             ${{ env.ASSET_NAME }}
             ${{ env.ML_ASSET_NAME }}
             changelog.txt
+            SHA256SUMS.txt
 
       - name: Publish release
         env:

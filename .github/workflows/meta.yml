@@ -41,7 +41,7 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - name: Checkout
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
       # 本地只能 bash -n 当语法网（POSIX sh 语义仍需真机验证），但这已能拦住
       # 引号/循环/if 未闭合这类会让安装器直接报 syntax error 的低级错误。
