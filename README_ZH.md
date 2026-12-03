@@ -20,26 +20,42 @@
 
 ## 界面预览
 
-WebUI 三页（概览 / 历史 / 设置）一览。截图中的电池数据为**虚构的演示数据**，仅用于展示界面效果，不代表真实设备或实测结果。
+WebUI 四页（概览 / 健康 / 历史 / 设置）一览。截图中的电池数据为**虚构的演示数据**，仅用于展示界面效果，不代表真实设备或实测结果。
 
 <div align="center">
 
-| 概览 | 历史 · 记录 | 历史 · 趋势 | 设置 |
-| :---: | :---: | :---: | :---: |
-| <a href=".github/images/overview-zh.png"><img src=".github/images/overview-zh.png" width="200" alt="概览页面"></a> | <a href=".github/images/history-zh.png"><img src=".github/images/history-zh.png" width="200" alt="历史记录"></a> | <a href=".github/images/trends-zh.png"><img src=".github/images/trends-zh.png" width="200" alt="历史趋势"></a> | <a href=".github/images/settings-zh.png"><img src=".github/images/settings-zh.png" width="200" alt="设置页面"></a> |
+| 概览 | 健康 | 历史 · 记录 | 历史 · 趋势 | 设置 |
+| :---: | :---: | :---: | :---: | :---: |
+| <a href=".github/images/overview-zh.png"><img src=".github/images/overview-zh.png" width="168" alt="概览页面"></a> | <a href=".github/images/health-zh.png"><img src=".github/images/health-zh.png" width="168" alt="健康页面"></a> | <a href=".github/images/history-zh.png"><img src=".github/images/history-zh.png" width="168" alt="历史记录"></a> | <a href=".github/images/trends-zh.png"><img src=".github/images/trends-zh.png" width="168" alt="历史趋势"></a> | <a href=".github/images/settings-zh.png"><img src=".github/images/settings-zh.png" width="168" alt="设置页面"></a> |
 
 </div>
 
 ## 特性
 
 - **模块描述**：两行显示内核/实测健康度与容量、循环次数和温度；窄屏自动精简标签，不折行。
-- **概览**：健康度、实测容量、内阻与可信度；充电时显示实时电流、功率、电压、本次进度与预计充满。
-- **历史**：按 7/30/90 天与充电/放电筛选，时间轴分页；每条记录用 SOC 区间条显示当前电量与本次变化，趋势图可点按读数，按天汇总的容量档案永久保留。
+- **概览**优先显示当前电量、状态及可用的实时读数，其后是健康度与估算容量。健康主卡用一行紧凑说明有效样本数与更新时间，并给出状态徽章：实测 / 学习中 / 存疑 / 已过期 / 不可用；测量质量保留在独立的数据可信度卡片。充电时还会按可用数据展示本次进度与预计充满时间。
+- **健康**回答电池是否老化：SOH/估算容量、后端状态与证据链版本、四路互检、永久每日容量档案，以及 ICA/CCCT/放电观测。
+- **历史**提供 7／30／90 天筛选、分页充放电时间轴和永久保留的每日容量档案。容量趋势把已采信会话的估算画成散点，叠加采信基线；未采信样本默认收起，由带计数的胶囊一键展开。选中估算点或充电会话柱时，若能确认对应记录，可直接打开会话详情：电池侧功率、电流、电压、逐点温度和电量共用同一时间轴，点按或拖动任一图表都会同步一条垂直游标和五项读数；系统提供屏幕状态属性时，一条窄带会显示整段会话的亮屏/息屏/AOD，并给出各状态的采样时长与电池侧能量；选中采样点同时给出当前状态，属性不可用时保持未知。
 - **多路互检**：内核满充、中段校准、放电差分与会话结算各算一路，偏差过大时标注「存疑」。
 - **衰减趋势**：趋势显著时给出每周衰减与「约 N 个月后降至 80%」，数据不足时不显示。
 - **WebUI**：悬浮胶囊或 Material 3 底栏、横向切页、折叠顶栏；支持浅色/深色、AMOLED 纯黑、管理器取色与中英双语。
 - **完全离线**：无网络权限、无遥测，数据只写入 `data/battery.db`。
 - **多管理器**：Magisk v20.4+ / KernelSU / APatch / MMRL，仅 arm64；升级保留旧学习记录。
+
+## 设计原则
+
+CRecordEvolution 是测量工具，不是把每个空位都填满数字的仪表盘。产品规则如下：
+
+- **测量优先**：直接观测、内核报告、计算结果、统计估算和预测是不同层级的数据，必须分别标注；不可获得就明确不可用。
+- **证据优先**：容量值只和它背后的会话、采样一样可信；界面展示证据链，而不是只给一个百分比。
+- **渐进披露**：概览回答「现在怎么样」，健康回答「是否老化」，历史回答「发生过什么」，会话详情再展开逐点原始轨迹。
+- **一个指标一种含义**：SOC、SOH、EFC、W、Wh、mAh、mΩ 在所有页面保持同一定义。
+- **默认无感**：daemon 安静记录，不设签到、每日损伤警告或焦虑文案。
+- **设备能力感知**：厂商内核、电量计和电池拓扑不同；不支持的能力明确说明，不用虚构数据补齐。
+- **本地优先**：无账号、无网络请求、无遥测，数据留在设备上。
+- **效率即功能**：采样开销、存储保留策略和 WebUI 体积预算都属于产品质量。
+
+浓缩成一句话：**简单是界面的责任，准确是算法的责任，可信是整个系统的责任。**
 
 ## 安装
 
@@ -59,13 +75,14 @@ WebUI 三页（概览 / 历史 / 设置）一览。截图中的电池数据为**
 ### 注意事项
 
 - 两个变体同 id、同名，互斥安装；ML 实验版靠模块 **Version** 字段的 `-ML` 后缀与资产名区分，模块描述与稳定版一致。
-- 升级保留 `data/battery.db` 学习记录（安装器自动复制）；从旧模块 id `Charging_Record` 升级需先卸载旧模块。
+- 升级保留 `data/battery.db` 学习记录：安装器先结束旧守护进程，再用 SQLite 一致性备份生成快照并校验，校验失败会中止安装而不是冒着撕裂数据库的风险继续；从旧模块 id `Charging_Record` 升级需先卸载旧模块。
 - 升级后请尽快重启：重启前旧守护进程仍按旧口径写库，设置页会提示「已升级，重启后生效」；Magisk 低版本没有 Action 按钮，也只能等重启刷新。
 - 语言跟随系统（或沿用旧版选择），也可在 WebUI 切换，模块描述会立即刷新。
 - 只有 KernelSU / APatch / MMRL 能打开模块 WebUI（Magisk 只负责刷入）；底栏可在悬浮胶囊与贴底样式间切换，图表数据点可点按查看数值。
 - 满电旁路供电也会记放电：状态仍是 **Full**、但电量计确实在下降时，按电量计方向累计；整段显示电量没掉时不落行，只累计使用量。
 - 旧版多 daemon 遗留的重复会话/放电会自动清理，并把重复会话的充入电量从累计吞吐中扣回；不落会话的浮充段可能仍略偏高，不影响容量估算。
 - 设计容量自动裁决不适合你的机型时，用 `batteryd design set <mAh>` 手动指定，`design clear` 恢复自动识别。
+- 每个 Release 附 `SHA256SUMS.txt`：下载后先对准备刷入的 zip 执行 `sha256sum -c SHA256SUMS.txt`（或手动比对哈希）再刷入。
 
 ## 工作原理
 
@@ -88,7 +105,7 @@ WebUI 三页（概览 / 历史 / 设置）一览。截图中的电池数据为**
 
 ### 容量趋势
 
-三种状态：攒够 21 天数据前显示进度；测不出明显变化时显示「无显著变化」；真衰减了才显示每周掉多少。健康电池长期停在「无显著变化」是正常的，短期噪声通常大于真实衰减。
+三种状态：攒够 28 天数据前显示进度；测不出明显变化时显示「无显著变化」；真衰减了才显示每周掉多少。健康电池长期停在「无显著变化」是正常的，短期噪声通常大于真实衰减。
 
 ### 附加观测
 
@@ -146,7 +163,14 @@ WebUI 三页（概览 / 历史 / 设置）一览。截图中的电池数据为**
 <details>
 <summary>升级模块会不会丢学习记录？</summary>
 
-不会。刷入脚本会把旧版本的 `data/`（含 `battery.db`）复制进新版本，估算记录和循环历史完整保留。
+不会。安装器确认旧守护进程退出后，用 SQLite 一致性备份（`VACUUM INTO`）给 `battery.db` 生成快照，并校验完整性与会话行数，通过后才替换数据目录；任一步失败都会中止安装、旧模块与旧数据保持原样，不会静默丢记录，估算记录和循环历史完整保留。
+
+</details>
+
+<details>
+<summary>换了新电池，健康度还会被旧电池数据影响吗？</summary>
+
+不会。更换电池后执行 `batteryd battery new --yes`：清空当前电池档案的 EMA、ML 参数、内阻基准与衰减趋势基线（历史会话与估算记录仍保留，只是不再参与当前估算），循环当量从 0 重新累计；电流刻度与设备识别结果不受影响。若新电池容量与旧电池不同，再用 `design set` 校准设计容量。新档案需要几天重新收敛。
 
 </details>
 
@@ -156,32 +180,36 @@ WebUI 源码在 `webui/`（Preact + Vite），构建产物输出到 `webroot/`�
 
 ```sh
 pnpm install --frozen-lockfile
-pnpm run verify   # 构建 + 离线扫描 + 50KB gzip 上限
+pnpm run verify   # 构建 + 离线扫描 + 60KB gzip 上限
 
 go test ./... -count=1
 CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -trimpath -ldflags "-s -w" -o bin/batteryd ./cmd/batteryd
 ```
 
-`bin/batteryd` 是随模块分发的原生可执行文件：`once` 刷新一次描述并打印读数（Action 按钮执行的就是它），`json` 输出概览/设置页快照，`history` 输出历史页分页数据，`diag` 输出脱敏诊断摘要（设置页「复制诊断」执行它）。开机常驻由 `service.sh` 启动 `batteryd daemon`；完整发版流程见 [`AGENTS.md`](AGENTS.md)。
+`bin/batteryd` 是随模块分发的原生可执行文件：`once` 刷新一次描述并打印读数（Action 按钮执行的就是它），`json` 输出概览/设置页快照，`history` 输出历史页分页数据，`session <end_ts> [charge|discharge]` 输出单次会话详情与采样曲线（历史页「查看曲线」使用），`diag` 输出脱敏诊断摘要（设置页「复制诊断」执行它），`cells` 查看/手动校准电芯拓扑，`battery new --yes` 在更换电池后重建学习档案，`export --format csv|json|sqlite` 导出历史/趋势或完整数据库快照，`restore <db> --yes` 在停止模块后从快照恢复。开机常驻由 `service.sh` 启动 `batteryd daemon`；完整发版流程见 [`AGENTS.md`](AGENTS.md)。
 
 ## 论文支撑
 
 设计过程中参考过的论文（PDF 库见 [`docs/`](docs/)）：
 
-- He & Shin, ACM e-Energy '23 —— 静置电压指纹
-- Severson et al., Nature Energy 2019 及其后续 —— 容量衰减预测
-- Lin et al., Energy 2022 —— 恒流充电时长（CCCT）
-- Fly & Chen 2020、MDPI Energies 2024 综述 —— 增量容量分析（ICA）
-- arXiv 2410.06422 —— 概率 ML 不确定性量化
-- Zhang et al., ICCK 2025 —— 库仑计累积误差
+- Severson 等，*Nature Energy*（2019），利用早期循环数据预测循环寿命。 [PDF](docs/01-severson2019-nature-energy-a.pdf) · [出版记录](https://doi.org/10.1038/s41560-019-0356-8)
+- He 与 Shin，ACM e-Energy（2023），松弛电压指纹。 [PDF](docs/02-vhealth-eenergy23-acm-a.pdf) · [出版记录](https://doi.org/10.1145/3575813.3576875)
+- Lin 等，*Energy*（2022），恒流充电时长（CCCT）。 [SSRN 预印本 PDF](docs/03-lin2022-ccct-energy-ssrn-preprint-a.pdf) · [正式发表版](https://doi.org/10.1016/j.energy.2022.123556) · [SSRN 4018988](https://doi.org/10.2139/ssrn.4018988)
+- Fly 与 Chen，*Journal of Energy Storage*（2020），充放电倍率对 ICA 的影响。 [PDF](docs/04-flychen2020-ica-rate-jes-b.pdf) · [出版记录](https://doi.org/10.1016/j.est.2020.101329)
+- Beatty、Strickland 与 Ferreira，*Energies*（2024），ICA/DVA 曲线生成方法综述。 [PDF](docs/05-mdpi2024-ica-dqdv-review-b.pdf) · [出版记录](https://doi.org/10.3390/en17174309)
+- Kenney 等（2024），容量衰减预测与概率模型不确定性。 [PDF](docs/06-arxiv2410.06422-bayesian-fade-c.pdf) · [arXiv v1](https://arxiv.org/abs/2410.06422v1)
+- Zhang、Fu 与 Pei，*ICCK Transactions on Electric and Hybrid Vehicles*（2025），库仑计数估计 SOC 的误差背景。 [PDF](docs/07-icck2025-coulomb-counting-d.pdf) · [出版记录](https://www.icck.org/article/abs/tehv.2025.326438)
+- He 与 Shin（2017），同一 V-Health 研究的早期预印本。 [PDF](docs/08-arxiv1711.03651-vhealth-preprint-c.pdf) · [arXiv v1](https://arxiv.org/abs/1711.03651v1)
 
-采用程度不一：Lin 2022（CCCT）与 He & Shin（静置电压）是直接采用的方法原型，参数按本机数据重新定标；其余是方法动机与背景阅读。核心容量反推是通用工程做法，不依赖上述论文。
+本软件将 Lin 等的固定电压窗 CCCT 用于观测，单芯等效 4.20–4.30 V 窗口和筛选门槛来自项目实现。V-Health 为低负载电压观测提供研究背景，软件记录电压与当时电量，V-Health 则用松弛电压时间序列与指纹映射来估算健康度。放电隐含容量的推算和校准筛选由本项目定义。
 
 > ML 版显示的 ± 是 RLS 相对不确定度指标，不是严格的统计置信区间。
 
 ## 参与贡献
 
 欢迎提交 issue 与 PR。本地构建/测试命令与提交规范见 [`CONTRIBUTING.md`](.github/CONTRIBUTING.md)，漏洞请按 [`SECURITY.md`](.github/SECURITY.md) 私下报告；请遵循 [`CODE_OF_CONDUCT.md`](.github/CODE_OF_CONDUCT.md)。
+
+新增功能按五项评估：真实用户价值、数据准确性、运行与维护成本、与只读监测定位的契合度、结论背后的证据强度。只增加一张卡片、却不能回答一个可追溯问题的功能，通常不值得扩大界面；设备无法提供的能力应明确降级，而不是用虚构数据填充。
 
 反馈电池或估算问题时，请附上脱敏后的 `batteryd diag` 输出（设置 → 复制诊断），不要只发截图。
 

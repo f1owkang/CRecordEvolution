@@ -87,7 +87,32 @@ const jsonDoc = {
   weeks_to_80: 15,
   trend_from_mah: 4680,
   trend_to_mah: 4530,
-  quality: { ok: true, spread_pct: 4, ema_mah: 4520, mid_mah: 4600, dis_mah: 4500, full_mah: 4820 },
+  quality: {
+    ok: true,
+    spread_pct: 4,
+    grade: 'good',
+    channels: 4,
+    calibrated: true,
+    ema_mah: 4520,
+    mid_mah: 4600,
+    dis_mah: 4500,
+    full_mah: 4820,
+  },
+  evidence: {
+    value_mah: 4520,
+    design_mah: 5000,
+    source: 'counter',
+    status: 'ready',
+    updated_at: now - 5400,
+    sample_count: 46,
+    session_ids: ['1700000000-1700003600'],
+    algorithm_version: 'stable-1',
+    calibration_version: 'v3',
+    battery_epoch: '#1',
+  },
+  est_source: 'counter',
+  est_updated: now - 5400,
+  est_age_sec: 5400,
   updated: '2026-11-07 00:30:00',
   samples_n: 1680,
   sessions_n: 42,
@@ -127,6 +152,7 @@ const jsonDoc = {
     { ts: now - day * 6, mah: 4565 },
     { ts: now - day * 3, mah: 4528 },
     { ts: now - day, mah: 4520 },
+    { ts: now - 1200, mah: 4522 },
   ],
   sessions: [],
   rest_points: [],
@@ -181,6 +207,37 @@ const sessions = [
     c_rate: 0.44,
   },
 ];
+// 演示「未采信样本」：灰色空心点仍保留在容量散点里，图例与开关可验证。
+const rejectedSessions = [
+  {
+    start_ts: now - day * 5 - 3600,
+    end_ts: now - day * 5,
+    start_cap: 22,
+    end_cap: 36,
+    delta_pct: 14,
+    est_mah: 4880,
+    valid: false,
+    invalid_reason: 'delta_lt_20',
+    temp_avg: 31,
+    c_rate: 0.36,
+  },
+  {
+    start_ts: now - day * 3 - 3600,
+    end_ts: now - day * 3,
+    start_cap: 30,
+    end_cap: 76,
+    delta_pct: 46,
+    est_mah: 4470,
+    valid: false,
+    invalid_reason: 'temp_out_of_range',
+    temp_avg: 43,
+    c_rate: 0.62,
+  },
+];
+const allSessions = sessions
+  .concat(rejectedSessions)
+  .sort((a, b) => Number(a.end_ts) - Number(b.end_ts));
+
 const discharges = [
   {
     ts: now - day * 5 - 7200,
@@ -247,7 +304,7 @@ const DEMO = {
     days: 7,
     since: now - day * 7,
     until: now,
-    sessions: sessions.length,
+    sessions: allSessions.length,
     valid_sessions: sessions.length,
     discharges: discharges.length,
     samples: 6420,
@@ -259,7 +316,7 @@ const DEMO = {
   },
   trends: {
     estimates: jsonDoc.recent.map((r) => ({ ...r })),
-    sessions,
+    sessions: allSessions,
     discharge: discharges,
     rest_points: restPoints,
     ccct,
@@ -374,6 +431,12 @@ try {
     await sleep(500);
     await shoot(page, `overview-${lang}.png`);
 
+    await page.click('#nav_health');
+    await page.waitForSelector('#page_health.is-active', { timeout: 15000 });
+    await page.waitForSelector('#page_health .health-archive .chart', { timeout: 15000 });
+    await sleep(400);
+    await shoot(page, `health-${lang}.png`);
+
     await page.click('#nav_history');
     await page.waitForSelector('#page_history .tl-item', { timeout: 15000 });
     await page.locator('#page_history .tl-card').first().click();
@@ -397,7 +460,7 @@ try {
     await shoot(page, `settings-${lang}.png`);
 
     await context.close();
-    console.log(`已生成 ${lang} 四张截图`);
+    console.log(`已生成 ${lang} 五张截图`);
   }
 } finally {
   await browser.close();
