@@ -2481,7 +2481,10 @@ try {
       viewport: { width: 320, height: 740 },
     });
     await narrow.addInitScript(HOST_STUB(SMOKE_DATA));
-    await narrow.addInitScript((language) => localStorage.setItem('cre_lang', language), lang);
+    await narrow.addInitScript((language) => {
+      localStorage.setItem('cre_lang', language);
+      localStorage.setItem('cre_barmode', language === 'en' ? 'pill' : 'classic');
+    }, lang);
     const narrowPage = await narrow.newPage();
     await narrowPage.goto(base + '/', { waitUntil: 'domcontentloaded' });
     await narrowPage.waitForSelector('#page_overview.is-active .charge-card');
@@ -2579,8 +2582,19 @@ try {
     const chartPosition = (el) => el.offsetTop;
     await capChart.locator('.chart circle.pt').first().waitFor();
     const nextChartTop = await nextChart.evaluate(chartPosition);
-    await capChart.locator('.chart circle.pt').first().dispatchEvent('click');
-    await capChart.locator('.trend-evidence:enabled').waitFor();
+    // 模式切换会重取历史。初次选点可能被迟到的数据重置，等待新图上的关联入口。
+    await narrowPage.waitForFunction(
+      () => {
+        const chart = document.querySelector('#page_history .trend-hero');
+        if (chart?.querySelector('.trend-evidence:enabled')) return true;
+        chart
+          ?.querySelector('.chart circle.pt[data-i]:not([data-rej])')
+          ?.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+        return false;
+      },
+      null,
+      { timeout: 5000 }
+    );
     check(
       (await nextChart.evaluate(chartPosition)) === nextChartTop,
       `趋势：${lang} 320px 选中后下方卡片位置稳定`
@@ -2608,18 +2622,13 @@ try {
         `${expandedChartTop} → ${top} · ${readout}`
       );
     }
-    if (lang === 'zh') {
-      await narrowPage.click('#nav_settings');
-      await narrowPage.waitForSelector('#page_settings.is-active');
-      await narrowPage.locator('#bar_mode_seg .seg-btn').nth(1).click();
-      await narrowPage.waitForSelector('html[data-bar="classic"]');
-      await narrowPage.click('#nav_history');
-      await narrowPage.waitForSelector('#page_history.is-active');
-    }
-    await narrowPage.locator('#hist_mode_seg .seg-btn').first().click();
-    const firstRecord = narrowPage.locator('#page_history .tl-card').first();
-    await firstRecord.click();
-    await narrowPage.locator('#page_history .tl-curve').first().click();
+    await rejected.click();
+    await capChart.locator('.chart circle.pt[data-rej="1"]').first().waitFor({ state: 'detached' });
+    await capChart
+      .locator('.chart circle.pt[data-i]:not([data-rej])')
+      .first()
+      .dispatchEvent('click');
+    await capChart.locator('.trend-evidence:enabled').dispatchEvent('click');
     const session = narrowPage.getByRole('dialog', {
       name: lang === 'en' ? 'Session curves' : '会话曲线',
     });

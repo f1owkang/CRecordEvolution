@@ -644,7 +644,7 @@ const LANGS = {
     health_chain_sessions: 'Sessions',
     health_chain_raw: 'Readings',
     health_chain_archive: 'Archive',
-    health_chain_flow: 'Health → Trend → Estimate → Session → Sample',
+    health_chain_flow: 'Health → Trend → Est. → Session → Sample',
     health_quality_title: 'Cross-check',
     health_quality_spread: 'Spread {n}% · {channels} routes',
     health_quality_calibrated: 'Calibrated',
