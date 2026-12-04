@@ -1,120 +1,290 @@
 package main
 
 import (
+	"encoding/json"
+	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"sort"
-	"strconv"
 	"strings"
 	"testing"
 )
 
-// 真实设备轨迹回放（需显式提供脱敏导出的 battery.db）：
+// 真机回放：将 CRE_ESTIMATOR_REPLAY 指向清单 JSON，然后运行
 //
-//	CRE_REPLAY_DB=/path/to/battery.db go test ./cmd/batteryd -run TestReplayEstimatorComparison -v
+//	go test ./cmd/batteryd -run '^TestReplayEstimatorComparison$' -v
 //
-// 数据库会先复制到临时目录再迁移/打开，原文件只读不改。对照同一串有效会话上
-// legacy EMA、质量权重 EMA、RLS 与 Kalman 的误差；参考值优先取导出目录旁的
-// data/design_mah，缺失时取最后 10 笔会话隐含容量的中位数（收敛参考，不是
-// 电池真实容量）。没有真实标签时它只用于比较算法稳定性，不能当成精度结论。
+// 清单例（相对路径以清单所在目录为准）：
+//
+//	{
+//	  "train": [{"device_id":"A", "db":"a/battery.db", "design_uah":5000000, "report_cells":1}],
+//	  "test": [{"device_id":"B", "db":"b/battery.db", "design_uah":5000000, "report_cells":1}],
+//	  "references": "measured-capacity.json"
+//	}
+//
+// 外部实测容量 JSON 单独提供，数组元素例：
+//
+//	{"device_id":"B", "end_ts":1800003600, "capacity_uah":4750000, "source":"实验台恒流放电与独立电量积分，记录编号 B-01"}
+//
+// 每台物理设备使用同一稳定脱敏 ID，只列一次。end_ts 是参考适用的会话结束
+// Unix 秒；只填写可明确配对的参考，不从相邻点插值。容量口径须与估算一致。
+// 不使用设计容量、内核 full、counter 隐含容量或同源会话积分作为参考。
+// references 可省略；没有外部参考时只报告稳定性/可用性。CRE_REPLAY_DB 仍
+// 可单库运行该模式，此时设计容量未知并使用单芯电压口径。数据库快照包括 WAL。
+// sessions 表缺当时的采样覆盖、电流离散度和全量刻度信息，无法重建完整产线输入；
+// 清单可用 calibrated=true 声明已确认整段历史的积分单位，默认未知。
+// 换电池的设备可指定 after_ts，只回放该时刻以后开账的会话。
 func TestReplayEstimatorComparison(t *testing.T) {
-	src := os.Getenv("CRE_REPLAY_DB")
-	if src == "" {
-		t.Skip("未设 CRE_REPLAY_DB，跳过真实数据回放")
+	manifestPath := os.Getenv("CRE_ESTIMATOR_REPLAY")
+	singleDB := os.Getenv("CRE_REPLAY_DB")
+	if manifestPath == "" && singleDB == "" {
+		t.Skip("未设置 CRE_ESTIMATOR_REPLAY 或 CRE_REPLAY_DB")
 	}
+	var train, test []replayDevice
+	if manifestPath != "" {
+		var err error
+		train, test, err = loadReplayManifest(t.TempDir(), manifestPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+	} else {
+		if _, err := os.Stat(singleDB); os.IsNotExist(err) {
+			t.Skipf("未找到 CRE_REPLAY_DB：%v", err)
+		}
+		d, err := loadReplayDevice(t.TempDir(), replayDeviceFile{ID: "单设备回放", DB: singleDB, ReportCells: 1})
+		if err != nil {
+			t.Fatal(err)
+		}
+		test = []replayDevice{d}
+	}
+	results, noise, err := compareReplay(train, test)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Logf("设备隔离：训练 %d 台、测试 %d 台；Kalman 过程噪声 %.2f%%/会话；收敛需连续 %d 笔共同计分点误差 ≤%d%%",
+		len(train), len(test), noise*100, replayConvergencePoints, replayConvergenceErrorPct)
+	for i, scores := range results {
+		t.Log("\n" + formatReplayScores(scores))
+		coldStart, err := scoreReplay(test[i], []replayEstimator{
+			{"first-anchor", NewStable(newMemKV())},
+			{"weighted-median", &coldStartMedian{stable: NewStable(newMemKV())}},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Log("\n冷启动对照\n" + formatReplayScores(coldStart))
+	}
+}
+
+func TestEstimatorReplayManifest(t *testing.T) {
 	dir := t.TempDir()
+	writeJSON := func(name string, doc any) string {
+		t.Helper()
+		path := filepath.Join(dir, name)
+		data, err := json.Marshal(doc)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, data, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return path
+	}
+
+	dbName := "device.db"
+	st := openTestStore(t, filepath.Join(dir, dbName))
+	defer st.Close() // 保持连接打开，让回放快照读取已提交的 WAL。
+	for _, row := range []Session{
+		{StartTs: 21, EndTs: 30, StartCap: 98, EndCap: 100, InvalidReason: "delta_lt_20"},
+		{StartTs: 25, EndTs: 40, StartCap: 40, EndCap: 100, CounterUAh: 3_000_000, Valid: true},
+		{StartTs: 11, EndTs: 20, StartCap: 40, EndCap: 100, CounterUAh: 2_700_000, Valid: true},
+	} {
+		if _, err := st.InsertSession(row); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writeJSON("reference.json", []replayCapacityReference{
+		{DeviceID: "phone", EndTs: 20, CapacityUAh: 4_200_000, Source: "独立合成标签 01"},
+		{DeviceID: "phone", EndTs: 30, CapacityUAh: 4_200_000, Source: "独立合成标签 02"},
+	})
+	manifest := replayManifest{
+		Test:       []replayDeviceFile{{ID: "phone", DB: dbName, DesignUAh: 5_500_000, ReportCells: 1}},
+		References: "reference.json",
+	}
+	path := writeJSON("manifest.json", manifest)
+	train, test, err := loadReplayManifest(t.TempDir(), path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rows := test[0].Sessions; len(rows) != 3 || rows[0].EndTs != 20 || rows[1].EndTs != 30 || rows[1].Valid {
+		t.Fatalf("会话需按结束时间正序保留旧拒绝记录：%+v", rows)
+	}
+	scores, _, err := compareReplay(train, test)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, s := range scores[0].Algorithms {
+		if scores[0].Common != 2 || s.MAEUAh != 300_000 || s.Rejections != 1 || s.Available != 3 {
+			t.Fatalf("外部标签或拒收后的显示值错误：%+v", scores[0])
+		}
+	}
+
+	manifest.Train = []replayDeviceFile{{ID: "alias", DB: dbName, ReportCells: 1}}
+	_, _, err = loadReplayManifest(t.TempDir(), writeJSON("manifest.json", manifest))
+	if err == nil || !strings.Contains(err.Error(), "同一个数据库文件") {
+		t.Fatalf("应拒绝重复数据库：%v", err)
+	}
+}
+
+type replayManifest struct {
+	Train      []replayDeviceFile `json:"train"`
+	Test       []replayDeviceFile `json:"test"`
+	References string             `json:"references"`
+}
+
+type replayDeviceFile struct {
+	ID          string `json:"device_id"`
+	DB          string `json:"db"`
+	DesignUAh   int64  `json:"design_uah"`
+	ReportCells int    `json:"report_cells"`
+	Calibrated  bool   `json:"calibrated"`
+	AfterTs     int64  `json:"after_ts"` // 可选：仅回放此时刻以后开账的会话（例如换电池后）
+}
+
+type replayCapacityReference struct {
+	DeviceID    string `json:"device_id"`
+	EndTs       int64  `json:"end_ts"`
+	CapacityUAh int64  `json:"capacity_uah"`
+	Source      string `json:"source"`
+}
+
+func loadReplayManifest(tmp, path string) (train, test []replayDevice, err error) {
+	var m replayManifest
+	if err := readReplayJSON(path, &m); err != nil {
+		return nil, nil, err
+	}
+	refs, err := loadReplayReferences(filepath.Dir(path), m.References)
+	if err != nil {
+		return nil, nil, err
+	}
+	seenDB := make(map[string]os.FileInfo)
+	result := [2][]replayDevice{}
+	for i, cohort := range [][]replayDeviceFile{m.Train, m.Test} {
+		for _, f := range cohort {
+			f.ID = strings.TrimSpace(f.ID)
+			if _, exists := seenDB[f.ID]; exists || f.ID == "" {
+				return nil, nil, fmt.Errorf("设备 ID 为空或重复 %q，训练与测试必须按设备隔离", f.ID)
+			}
+			if f.DB == "" || f.DesignUAh < 0 || f.DesignUAh > 30_000_000 || f.AfterTs < 0 || (f.ReportCells != 1 && f.ReportCells != 2) {
+				return nil, nil, fmt.Errorf("设备 %q 的 db、design_uah、after_ts 或 report_cells 无效", f.ID)
+			}
+			f.DB = replayInputPath(filepath.Dir(path), f.DB)
+			info, err := os.Stat(f.DB)
+			if err != nil {
+				return nil, nil, fmt.Errorf("设备 %q 数据库：%w", f.ID, err)
+			}
+			for id, prior := range seenDB {
+				if os.SameFile(info, prior) {
+					return nil, nil, fmt.Errorf("设备 %q 与 %q 引用了同一个数据库文件", f.ID, id)
+				}
+			}
+			seenDB[f.ID] = info
+			d, err := loadReplayDevice(tmp, f)
+			if err != nil {
+				return nil, nil, err
+			}
+			d.Reference = refs[f.ID]
+			delete(refs, f.ID)
+			result[i] = append(result[i], d)
+		}
+	}
+	if len(refs) != 0 {
+		return nil, nil, fmt.Errorf("外部参考含 %d 台未列入清单的设备", len(refs))
+	}
+	return result[0], result[1], nil
+}
+
+func loadReplayReferences(dir, path string) (map[string]map[int64]int64, error) {
+	if path == "" {
+		return nil, nil
+	}
+	var rows []replayCapacityReference
+	if err := readReplayJSON(replayInputPath(dir, path), &rows); err != nil {
+		return nil, err
+	}
+	refs := make(map[string]map[int64]int64)
+	for _, ref := range rows {
+		id := strings.TrimSpace(ref.DeviceID)
+		if id == "" || ref.EndTs <= 0 || ref.CapacityUAh <= 0 || strings.TrimSpace(ref.Source) == "" {
+			return nil, fmt.Errorf("外部参考须包含合法的设备、结束时间、实测容量和来源（%q / %d）", id, ref.EndTs)
+		}
+		if refs[id] == nil {
+			refs[id] = make(map[int64]int64)
+		}
+		if _, exists := refs[id][ref.EndTs]; exists {
+			return nil, fmt.Errorf("外部参考重复标注设备 %q 的时间戳 %d", id, ref.EndTs)
+		}
+		refs[id][ref.EndTs] = ref.CapacityUAh
+	}
+	return refs, nil
+}
+
+func replayInputPath(dir, path string) string {
+	if filepath.IsAbs(path) {
+		return path
+	}
+	return filepath.Join(dir, path)
+}
+
+func readReplayJSON(path string, dst any) error {
+	f, err := os.Open(path)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	dec := json.NewDecoder(f)
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(dst); err != nil {
+		return fmt.Errorf("读取回放 JSON %s：%w", path, err)
+	}
+	if err := dec.Decode(new(any)); err != io.EOF {
+		return fmt.Errorf("回放 JSON %s 含额外数据", path)
+	}
+	return nil
+}
+
+func loadReplayDevice(tmp string, f replayDeviceFile) (replayDevice, error) {
+	dir, err := os.MkdirTemp(tmp, "device-")
+	if err != nil {
+		return replayDevice{}, err
+	}
+	defer os.RemoveAll(dir)
 	dst := filepath.Join(dir, "battery.db")
-	if err := copyFile(src, dst); err != nil {
-		t.Skipf("复制 %s 失败: %v", src, err)
+	// 通过 SQLite 快照保留已提交的 WAL，再在临时副本迁移历史 schema。
+	if _, err := backupDatabase(f.DB, dst); err != nil {
+		return replayDevice{}, fmt.Errorf("设备 %q 的 SQLite 快照：%w", f.ID, err)
 	}
 	st, err := OpenStore(dst)
 	if err != nil {
-		t.Fatalf("打开回放库: %v", err)
+		return replayDevice{}, fmt.Errorf("打开设备 %q 的回放库：%w", f.ID, err)
 	}
-	defer func() { _ = st.Close() }()
-
-	rows, err := st.SessionsSince(0)
+	defer st.Close()
+	rows, err := st.SessionsSince(f.AfterTs)
 	if err != nil {
-		t.Fatal(err)
+		return replayDevice{}, fmt.Errorf("读取设备 %q 的回放会话：%w", f.ID, err)
 	}
-	var sessions []SettledSession
-	var truths []int64
+	sort.Slice(rows, func(i, j int) bool { return rows[i].EndTs < rows[j].EndTs })
+	d := replayDevice{ID: f.ID, ReportCells: f.ReportCells}
 	for _, s := range rows {
-		if !s.Valid {
+		if f.AfterTs > 0 && s.StartTs <= f.AfterTs {
 			continue
 		}
-		delta := s.EndCap - s.StartCap
-		if delta < minDeltaCap {
-			continue
-		}
-		sr := SettledSession{
-			Session: s, AccUAs: s.AccUAs, CounterUAh: s.CounterUAh,
-			CounterKnown: s.CounterUAh > 0, Calibrated: true,
-		}
-		sessions = append(sessions, sr)
-		truths = append(truths, fullCapacityUAh(sr, delta))
+		// valid 是生产估算器的旧裁决。回放所有会话，由候选算法重新裁决。
+		d.Sessions = append(d.Sessions, SettledSession{
+			Session: s, AccUAs: s.AccUAs, CounterUAh: s.CounterUAh, DesignUAh: f.DesignUAh,
+			CounterKnown: s.CounterUAh > 0, Calibrated: f.Calibrated,
+		})
 	}
-	if len(sessions) < trendMinPts {
-		t.Skipf("有效会话仅 %d 笔（< %d），不足以对照", len(sessions), trendMinPts)
-	}
-
-	scores := CompareEstimators(sessions, truths)
-	if len(scores) != 4 {
-		t.Fatalf("应返回 4 个估算器结果，got %d", len(scores))
-	}
-	ref := replayReferenceUAh(src, truths)
-	t.Logf("回放 %d 笔有效会话（参考容量 %d mAh，来源 %s）", len(sessions), ref/1000, replayRefSource)
-	t.Logf("逐会话相对每次 counter 隐含容量的误差:\n%s", formatScoreTable(scores))
-	for _, sc := range scores {
-		if sc.FinalEst <= 0 {
-			t.Fatalf("%s 未产生有效最终估计", sc.Name)
-		}
-		if ref > 0 {
-			errPct := float64(sc.FinalEst-ref) / float64(ref) * 100
-			t.Logf("%-12s final=%d mAh  相对参考=%+.1f%%", sc.Name, sc.FinalEst/1000, errPct)
-		}
-	}
-}
-
-// replayRefSource 记录参考值的来源，便于日志区分「真实设计容量」与「收敛参考」。
-var replayRefSource = "late-session consensus"
-
-// replayReferenceUAh 优先读导出目录旁的 data/design_mah；否则取最后 10 笔
-// counter 隐含容量的中位数，作为「稳定收敛参考」。
-func replayReferenceUAh(dbPath string, truths []int64) int64 {
-	override := filepath.Join(filepath.Dir(dbPath), "design_mah")
-	if b, err := os.ReadFile(override); err == nil {
-		if v, err := strconv.ParseInt(strings.TrimSpace(string(b)), 10, 64); err == nil && v > 0 {
-			replayRefSource = "design_mah"
-			return v * 1000
-		}
-	}
-	n := len(truths)
-	if n == 0 {
-		return 0
-	}
-	start := n - 10
-	if start < 0 {
-		start = 0
-	}
-	tail := append([]int64(nil), truths[start:]...)
-	sort.Slice(tail, func(i, j int) bool { return tail[i] < tail[j] })
-	replayRefSource = "late-session consensus"
-	return tail[len(tail)/2]
-}
-
-// 参考值优先用导出目录旁的 data/design_mah；缺失时用尾部中位数。
-func TestReplayReferenceFallback(t *testing.T) {
-	dir := t.TempDir()
-	db := filepath.Join(dir, "battery.db")
-	truths := []int64{4_000_000, 4_100_000, 4_200_000, 4_300_000}
-	if got := replayReferenceUAh(db, truths); got != 4_200_000 || replayRefSource != "late-session consensus" {
-		t.Fatalf("无 design_mah 时参考 = %d/%s, want 4_200_000/consensus", got, replayRefSource)
-	}
-	if err := os.WriteFile(filepath.Join(dir, "design_mah"), []byte("5000\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if got := replayReferenceUAh(db, truths); got != 5_000_000 || replayRefSource != "design_mah" {
-		t.Fatalf("有 design_mah 时参考 = %d/%s, want 5000000/design_mah", got, replayRefSource)
-	}
+	return d, nil
 }

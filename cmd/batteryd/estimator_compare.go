@@ -1,131 +1,109 @@
-// 估算器对照基准（离线、纯计算）：同一串充电会话分别喂给
-//
-//	legacy EMA（固定 30%/10% 权重）
-//	adaptive EMA（当前 Stable 质量权重）
-//	RLS（ML 实验版）
-//	Kalman（随机游走容量状态 + 会话质量噪声）
-//
-// 并用已知真实容量的合成轨迹比较相对误差。它只回答「在同一批数据上各算法
-// 的输出误差是多少」，不代表真机精度：真实轨迹需要脱敏回放（见 replay 用例与
-// CRE_REPLAY_DB）才能评价。ML 仍只通过 -X main.channel=ml 的实验通道启用，
-// 在真实误差证明之前不改变默认通道。
+// 离线估算器对照。真实设备的输入和独立参考由 replay 用例提供。
 package main
 
 import (
 	"errors"
+	"fmt"
 	"math"
-	"math/rand"
-	"strconv"
+	"strings"
 )
 
-// estimatorScore 是一个估算器在一条轨迹上的汇总。
-type estimatorScore struct {
-	Name       string
-	MAPct      float64 // 预热后各会话估计相对真实容量的平均绝对百分比误差
-	FinalEst   int64   // 最后一次采信估计（µAh）
-	FinalTruth int64   // 轨迹终点真实容量（µAh）
-	Updates    int     // 实际采纳/更新的会话数
-	Rejections int     // 门控拒绝或离群剔除的会话数
+const (
+	defaultKalmanProcessNoise = 0.005
+	replayConvergenceErrorPct = 5
+	replayConvergencePoints   = 3
+)
+
+// replayDevice 的会话按结束时间正序排列。标签按结束时间记录，允许缺失。
+// 标签只交给评分器，设计容量仍由每笔会话单独提供。
+type replayDevice struct {
+	ID          string
+	ReportCells int
+	Sessions    []SettledSession
+	Reference   map[int64]int64 // Unix 秒 → 外部实测容量（µAh）
 }
 
-// benchEstimator 是统一驱动的估算器接口：Update 返回本次融合后的容量
-// （µAh）；如返回 RejectError 表示会话被门控拒绝（保留上一次估计）。
-type benchEstimator interface {
-	Name() string
-	Update(sr SettledSession) (int64, error)
+type replayScores struct {
+	Device                    string
+	Sessions, Labeled, Common int
+	Algorithms                []estimatorScore
+}
+
+type estimatorScore struct {
+	Name                           string
+	FinalEst                       int64 // µAh
+	Available, Updates, Rejections int
+	FirstAvailable, Converged      int // 1 基会话序号；0 表示未达到
+	MAEUAh, MAPct                  float64
+	MeanAbsChangeUAh               float64
+}
+
+type replayEstimator struct {
+	name string
+	impl Estimator
+}
+
+func newReplayEstimators(cells int, kalmanNoise float64) []replayEstimator {
+	return []replayEstimator{
+		{"legacy-ema", &legacyEMA{}},
+		{"adaptive-ema", NewStable(newMemKV())},
+		{"rls-ml", NewLearning(newMemKV(), cells)},
+		{"kalman", &kalmanBench{processNoise: kalmanNoise}},
+	}
 }
 
 // legacyEMA 是固定权重 Stable：满充 3/10、未满充 1/10。
-type legacyEMA struct {
-	ema     int64
-	samples int64
-}
+type legacyEMA struct{ ema int64 }
 
-func (l *legacyEMA) Name() string { return "legacy-ema" }
-func (l *legacyEMA) Update(sr SettledSession) (int64, error) {
+func (l *legacyEMA) OnSession(sr SettledSession) (EstUpdate, error) {
 	res := evaluateStable(sr)
 	if !res.Accepted {
-		return 0, &RejectError{Result: res}
+		return EstUpdate{}, &RejectError{Result: res}
 	}
-	if l.samples == 0 {
+	if l.ema > 0 {
+		l.ema = emaBlend(l.ema, res.EstUAh, sr.EndCap)
+	} else {
 		l.ema = res.EstUAh
-		l.samples = 1
-		return l.ema, nil
 	}
-	l.ema = emaBlend(l.ema, res.EstUAh, sr.EndCap)
-	l.samples++
-	return l.ema, nil
+	return EstUpdate{EstUAh: l.ema}, nil
 }
 
-// stableBench 用生产 Stable（自适应质量权重）驱动。
-type stableBench struct{ st *Stable }
-
-func (s *stableBench) Name() string { return "adaptive-ema" }
-func (s *stableBench) Update(sr SettledSession) (int64, error) {
-	upd, err := s.st.OnSession(sr)
-	if err != nil {
-		return 0, err
-	}
-	return upd.EstUAh, nil
-}
-
-// rlsBench 用生产 ML 实验估算器驱动。
-type rlsBench struct{ ml *Learning }
-
-func (r *rlsBench) Name() string { return "rls-ml" }
-func (r *rlsBench) Update(sr SettledSession) (int64, error) {
-	upd, err := r.ml.OnSession(sr)
-	if err != nil {
-		return 0, err
-	}
-	return upd.EstUAh, nil
-}
-
-// kalmanBench 是一维随机游走 Kalman：状态为满容量，按会话质量给观测噪声。
-// 它不使用 EMA 历史，只保留 x/P，作为「带不确定度的递推估计」对照。
+// kalmanBench 是一维随机游走 Kalman，按会话质量给观测噪声。
 type kalmanBench struct {
-	x, p     float64
-	seeded   bool
-	updates  int
-	rejected int
+	x, p         float64
+	processNoise float64
 }
 
-func (k *kalmanBench) Name() string { return "kalman" }
-func (k *kalmanBench) Update(sr SettledSession) (int64, error) {
+func (k *kalmanBench) OnSession(sr SettledSession) (EstUpdate, error) {
+	// 每个会话观测时点都推进过程方差；观测拒收时容量显示仍保持。
+	k.p += math.Pow(k.processNoise*k.x, 2)
 	res := evaluateStable(sr)
 	if !res.Accepted {
-		k.rejected++
-		return 0, &RejectError{Result: res}
+		return EstUpdate{}, &RejectError{Result: res}
 	}
 	z := float64(res.EstUAh)
-	rel := 0.06 // 积分口径观测噪声（真实设备积分相对电量计偏低 5~15%）
+	rel := 0.06
 	if sr.CounterUAh > 0 {
-		rel = 0.03 // 电量计差分更稳
+		rel = 0.03
 	}
 	if !sr.Calibrated {
 		rel *= 1.5
 	}
-	if sr.CurrentStdUA > 0 && sr.AvgI > 0 {
-		if cv := float64(sr.CurrentStdUA) / float64(absI64(sr.AvgI)); cv > 0.8 {
-			rel *= 1.2
-		}
+	if sr.CurrentStdUA > 0 && sr.AvgI > 0 && float64(sr.CurrentStdUA)/float64(sr.AvgI) > 0.8 {
+		rel *= 1.2
 	}
 	r := math.Pow(rel*z, 2)
-	if !k.seeded {
-		k.x, k.p, k.seeded = z, r, true
-		k.updates++
-		return int64(k.x), nil
+	if k.x == 0 {
+		k.x, k.p = z, r
+	} else {
+		gain := k.p / (k.p + r)
+		k.x += gain * (z - k.x)
+		k.p *= 1 - gain
 	}
-	// 容量自身缓慢变化：每次会话过程噪声取当前容量的 0.5%。
-	k.p += math.Pow(0.005*k.x, 2)
-	gain := k.p / (k.p + r)
-	k.x += gain * (z - k.x)
-	k.p *= 1 - gain
-	k.updates++
-	return int64(k.x), nil
+	return EstUpdate{EstUAh: int64(k.x)}, nil
 }
 
-// memKV 是估算器的内存 kv（对照基准不碰数据库）。
+// 对照基准的估算器状态按设备重建，只写入内存。
 type memKV struct{ m map[string]string }
 
 func newMemKV() *memKV { return &memKV{m: make(map[string]string)} }
@@ -140,123 +118,197 @@ func (m *memKV) KVSet(k, v string) error {
 	return nil
 }
 
-// CompareEstimators 在同一串会话上并行驱动四种估算器，返回各自误差汇总。
-// truths 与 sessions 等长，是每笔会话结束时的真实容量（µAh）。预热期
-// benchWarmup 笔不计误差：前几笔都还在建种子/训练学习期，误差没有比较意义。
-func CompareEstimators(sessions []SettledSession, truths []int64) []estimatorScore {
-	if len(sessions) != len(truths) {
-		return nil
+func validateReplaySplit(train, test []replayDevice) error {
+	if len(test) == 0 {
+		return errors.New("回放需要至少一台测试设备")
 	}
-	estimators := []benchEstimator{
-		&legacyEMA{},
-		&stableBench{st: NewStable(newMemKV())},
-		&rlsBench{ml: NewLearning(newMemKV(), 1)},
-		&kalmanBench{},
-	}
-	const benchWarmup = 5
-	scores := make([]estimatorScore, len(estimators))
-	for ei, est := range estimators {
-		var absPctSum float64
-		var counted, updates, rejections int
-		var last int64
-		for i, sr := range sessions {
-			got, err := est.Update(sr)
-			if err != nil {
-				var rej *RejectError
-				if errors.As(err, &rej) {
-					rejections++
-					continue
+	type sessionIdentity struct{ startTs, endTs, startCap, endCap, accUAs, counterUAh int64 }
+	trainSessions := make(map[sessionIdentity]string)
+	seen := make(map[string]bool)
+	for split, cohort := range [][]replayDevice{train, test} {
+		for _, d := range cohort {
+			if d.ID == "" || seen[d.ID] {
+				return fmt.Errorf("设备 ID 为空或重复 %q，训练与测试必须按设备隔离", d.ID)
+			}
+			seen[d.ID] = true
+			if (d.ReportCells != 1 && d.ReportCells != 2) || len(d.Sessions) == 0 {
+				return fmt.Errorf("设备 %q 缺有效电芯口径或会话", d.ID)
+			}
+			var previousEnd int64
+			matched := 0
+			for _, s := range d.Sessions {
+				if s.EndTs <= previousEnd {
+					return fmt.Errorf("设备 %q 的会话结束时间未严格递增，时间戳 %d", d.ID, s.EndTs)
 				}
+				previousEnd = s.EndTs
+				// 除设备 ID 外，检查换名导出时仍共享的会话记录。
+				identity := sessionIdentity{s.StartTs, s.EndTs, s.StartCap, s.EndCap, s.AccUAs, s.CounterUAh}
+				if split == 0 {
+					trainSessions[identity] = d.ID
+				} else if id, exists := trainSessions[identity]; exists {
+					return fmt.Errorf("测试设备 %q 和训练设备 %q 共享会话（%d）", d.ID, id, s.EndTs)
+				}
+				if ref, ok := d.Reference[s.EndTs]; ok {
+					if ref <= 0 {
+						return fmt.Errorf("设备 %q 在 %d 的外部参考容量必须为正", d.ID, s.EndTs)
+					}
+					matched++
+				}
+			}
+			if matched != len(d.Reference) {
+				return fmt.Errorf("设备 %q 的 %d 个外部参考时间戳与会话结束时间不匹配", d.ID, len(d.Reference)-matched)
+			}
+		}
+	}
+	return nil
+}
+
+// compareReplay 只在有标签的训练设备上选择 Kalman 过程噪声。测试设备的
+// 状态从零开始，按时间在线更新，EMA 和 RLS 使用既有参数。
+func compareReplay(train, test []replayDevice) ([]replayScores, float64, error) {
+	if err := validateReplaySplit(train, test); err != nil {
+		return nil, 0, err
+	}
+	noise, err := tuneReplayKalman(train)
+	if err != nil {
+		return nil, 0, err
+	}
+	results := make([]replayScores, 0, len(test))
+	for _, d := range test {
+		scores, err := scoreReplay(d, newReplayEstimators(d.ReportCells, noise))
+		if err != nil {
+			return nil, 0, err
+		}
+		results = append(results, scores)
+	}
+	return results, noise, nil
+}
+
+func tuneReplayKalman(train []replayDevice) (float64, error) {
+	bestNoise, bestError := defaultKalmanProcessNoise, math.Inf(1)
+	// 默认值先试；误差相同保留先尝试的值。每台有可计分点的设备等权。
+	for _, noise := range []float64{defaultKalmanProcessNoise, 0.002, 0.01} {
+		var sum float64
+		var devices int
+		for _, d := range train {
+			if len(d.Reference) == 0 {
 				continue
 			}
-			last = got
-			updates++
-			if i >= benchWarmup && truths[i] > 0 && got > 0 {
-				absPctSum += math.Abs(float64(got-truths[i])) / float64(truths[i]) * 100
-				counted++
+			scores, err := scoreReplay(d, []replayEstimator{{"kalman", &kalmanBench{processNoise: noise}}})
+			if err != nil {
+				return 0, err
+			}
+			if scores.Common > 0 {
+				sum += scores.Algorithms[0].MAPct
+				devices++
 			}
 		}
-		score := estimatorScore{
-			Name: est.Name(), FinalEst: last, Updates: updates, Rejections: rejections,
+		if devices > 0 && sum/float64(devices) < bestError {
+			bestNoise, bestError = noise, sum/float64(devices)
 		}
-		if counted > 0 {
-			score.MAPct = absPctSum / float64(counted)
-		}
-		if len(truths) > 0 {
-			score.FinalTruth = truths[len(truths)-1]
-		}
-		scores[ei] = score
 	}
-	return scores
+	return bestNoise, nil
 }
 
-// syntheticTrajectory 生成一条已知真实容量的合成会话轨迹（µAh）。kind:
-//   - healthy：缓慢线性衰减 + 1% 电量计噪声；
-//   - noisy：每 9 笔有 1 笔电量计 +25% 离群，其余 1.5% 噪声；
-//   - unite：第 30 笔出现一次性 ×10 单位毛刺，其余同 healthy。
-//
-// 固定随机种子保证测试可复现；积分口径按真机偏差取电量计值的 0.94（电流
-// 积分系统性偏低），用来检验各算法对双口径差异的稳健性。
-func syntheticTrajectory(kind string, n int) ([]SettledSession, []int64) {
-	rng := rand.New(rand.NewSource(20261202))
-	const design = int64(5_000_000)
-	sessions := make([]SettledSession, 0, n)
-	truths := make([]int64, 0, n)
-	base := int64(1_800_000_000)
-	for i := 0; i < n; i++ {
-		trueCap := design - int64(i)*3_000 // 60 笔约衰减 3.6%
-		start := int64(20 + rng.Intn(40))
-		delta := int64(35 + rng.Intn(40))
-		if start+delta > 100 {
-			delta = 100 - start
-		}
-		counter := trueCap * delta / 100
-		noise := 1 + rng.NormFloat64()*0.01
-		switch kind {
-		case "noisy":
-			if i%9 == 4 {
-				noise = 1.25
+// scoreReplay 以测试会话结束为共同计分时点，算更新后的容量值。门控拒绝
+// 保持上次可显示的容量，所以拒收本身无法剔除困难点。误差采用有独立参考且
+// 所有算法都有容量值的交集；同时报告全时点可用率，显式反映学习期的代价。
+// 收敛按相继的共同计分点验证，耗时以经过的所有会话数计。
+func scoreReplay(d replayDevice, estimators []replayEstimator) (replayScores, error) {
+	result := replayScores{Device: d.ID, Sessions: len(d.Sessions), Labeled: len(d.Reference),
+		Algorithms: make([]estimatorScore, len(estimators))}
+	streaks := make([]int, len(estimators))
+	for i, est := range estimators {
+		result.Algorithms[i].Name = est.name
+	}
+	for i, sr := range d.Sessions {
+		ref := d.Reference[sr.EndTs]
+		common := ref > 0
+		for j, est := range estimators {
+			score := &result.Algorithms[j]
+			previous := score.FinalEst
+			update, err := est.impl.OnSession(sr)
+			if err != nil {
+				var rejected *RejectError
+				if !errors.As(err, &rejected) {
+					return replayScores{}, fmt.Errorf("设备 %q 会话 %d %s 更新失败：%w", d.ID, sr.EndTs, est.name, err)
+				}
+				score.Rejections++
+			} else if update.EstUAh > 0 {
+				score.Updates++
+				score.FinalEst = update.EstUAh
+			}
+			if score.FinalEst > 0 {
+				score.Available++
+				if score.FirstAvailable == 0 {
+					score.FirstAvailable = i + 1
+				}
+				if previous > 0 {
+					score.MeanAbsChangeUAh += math.Abs(float64(score.FinalEst - previous))
+				}
 			} else {
-				noise = 1 + rng.NormFloat64()*0.015
-			}
-		case "unite":
-			if i == 30 {
-				noise = 10
+				common = false
 			}
 		}
-		counter = int64(float64(counter) * noise)
-		integral := int64(float64(counter) * 3600 * 0.94)
-		dur := int64(3600)
-		tempMin := int64(27 + rng.Intn(3))
-		tempMax := tempMin + int64(2+rng.Intn(5))
-		sess := Session{
-			StartTs: base + int64(i)*dur, EndTs: base + int64(i+1)*dur,
-			StartCap: start, EndCap: start + delta,
-			AccUAs: integral, AvgI: integral / dur,
-			CRate:   float64(integral/dur) / 1_000_000,
-			TempMin: tempMin, TempMax: tempMax, TempAvg: (tempMin + tempMax) / 2,
-			VStart: 4_200_000, Duration: dur, Valid: true,
+		if !common {
+			continue
 		}
-		sessions = append(sessions, SettledSession{
-			Session: sess, AccUAs: integral, CounterUAh: counter, DesignUAh: design,
-			CounterKnown: true, Calibrated: true,
-			CurrentStdUA: int64(150_000 + rng.Intn(200_000)),
-		})
-		truths = append(truths, trueCap)
+		result.Common++
+		for j := range result.Algorithms {
+			score := &result.Algorithms[j]
+			absErr := math.Abs(float64(score.FinalEst - ref))
+			errPct := absErr / float64(ref) * 100
+			score.MAEUAh += absErr
+			score.MAPct += errPct
+			if errPct > replayConvergenceErrorPct {
+				streaks[j] = 0
+			} else {
+				streaks[j]++
+				if streaks[j] == replayConvergencePoints && score.Converged == 0 {
+					score.Converged = i + 1
+				}
+			}
+		}
 	}
-	return sessions, truths
+	for j := range result.Algorithms {
+		score := &result.Algorithms[j]
+		if result.Common > 0 {
+			score.MAEUAh /= float64(result.Common)
+			score.MAPct /= float64(result.Common)
+		}
+		if score.Available > 1 {
+			score.MeanAbsChangeUAh /= float64(score.Available - 1)
+		}
+	}
+	return result, nil
 }
 
-// formatScoreTable 把对照结果排成便于测试日志阅读的表格。
-func formatScoreTable(scores []estimatorScore) string {
-	out := ""
-	for _, s := range scores {
-		out += "  " + s.Name +
-			"  mae=" + strconv.FormatFloat(s.MAPct, 'f', 2, 64) + "%" +
-			"  final=" + strconv.FormatInt(s.FinalEst/1000, 10) + "mAh" +
-			"  truth=" + strconv.FormatInt(s.FinalTruth/1000, 10) + "mAh" +
-			"  updates=" + strconv.Itoa(s.Updates) +
-			"  rejected=" + strconv.Itoa(s.Rejections) + "\n"
+func formatReplayScores(scores replayScores) string {
+	var out strings.Builder
+	fmt.Fprintf(&out, "%s：%d 笔会话，%d 个独立参考时点，%d 个共同计分时点\n",
+		scores.Device, scores.Sessions, scores.Labeled, scores.Common)
+	if scores.Common == 0 {
+		out.WriteString("  无共同独立参考计分点，仅报告稳定性与可用性\n")
 	}
-	return out
+	for _, s := range scores.Algorithms {
+		fmt.Fprintf(&out, "  %-12s 可用=%d/%d (%.1f%%) 首次可用=%s 更新=%d 拒收=%d",
+			s.Name, s.Available, scores.Sessions, 100*float64(s.Available)/float64(scores.Sessions),
+			replaySessionNumber(s.FirstAvailable), s.Updates, s.Rejections)
+		if s.Available > 1 {
+			fmt.Fprintf(&out, " 平均相邻显示变化=%.1f mAh", s.MeanAbsChangeUAh/1000)
+		}
+		if scores.Common > 0 {
+			fmt.Fprintf(&out, " MAE=%.1f mAh MAPE=%.2f%% 收敛=%s", s.MAEUAh/1000, s.MAPct,
+				replaySessionNumber(s.Converged))
+		}
+		out.WriteByte('\n')
+	}
+	return out.String()
+}
+
+func replaySessionNumber(n int) string {
+	if n == 0 {
+		return "未达到"
+	}
+	return fmt.Sprintf("第 %d 笔", n)
 }
