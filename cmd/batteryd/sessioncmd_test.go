@@ -3,6 +3,8 @@ package main
 import (
 	"encoding/json"
 	"path/filepath"
+	"reflect"
+	"slices"
 	"testing"
 	"time"
 )
@@ -91,6 +93,93 @@ func TestBuildSessionDetail(t *testing.T) {
 	}
 	if _, err := buildSessionDetail(s, disEnd, "charge"); err == nil {
 		t.Fatal("指定充电时不能退回同时间的放电记录")
+	}
+}
+
+func TestSessionScreenSummaryUsesStoredSamples(t *testing.T) {
+	s := openTestStore(t, filepath.Join(t.TempDir(), "session.db"))
+	defer func() { _ = s.Close() }()
+
+	const base = int64(1_800_000_000)
+	const end = base + 4035
+	if _, err := s.InsertSession(Session{StartTs: base - 15, EndTs: end}); err != nil {
+		t.Fatal(err)
+	}
+	for _, sample := range []struct {
+		offset, state, uv int64
+	}{
+		{0, screenOn, 4_000_000},
+		{60, screenOff, 4_000_000},
+		{120, screenOn, 4_000_000},
+		{3720, screenOn, 4_000_000}, // 两端同为亮屏、8 W，中间整整一小时缺测。
+		{3780, screenDoze, 4_000_000},
+		{3840, screenUnknown, 4_000_000},
+		{3900, screenOn, 4_000_000},
+		{3960, screenOff, 0},
+		{4020, screenOff, 4_000_000},
+	} {
+		if err := s.InsertSampleFull(SampleRow{
+			TS: base + sample.offset, UA: 2_000_000, UV: sample.uv, Screen: sample.state,
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	full, err := buildSessionDetail(s, end, "charge")
+	if err != nil {
+		t.Fatal(err)
+	}
+	thin, err := buildSessionDetailWithSampleLimit(s, end, "charge", 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(full.Samples) != 9 || len(thin.Samples) != 2 || !reflect.DeepEqual(full.ScreenSummary, thin.ScreenSummary) {
+		t.Fatalf("图点上限改变了屏幕汇总：完整 %+v，抽稀 %+v", full.ScreenSummary, thin.ScreenSummary)
+	}
+	want := &sessionScreenSummary{
+		StartTS: base - 15, EndTS: end,
+		Runs: [][2]int64{
+			{sessionScreenUncovered, 15}, {screenOn, 60}, {screenOff, 60},
+			{sessionScreenUncovered, 3600}, {screenOn, 60}, {screenDoze, 60},
+			{screenUnknown, 60}, {sessionScreenUncovered, 135},
+		},
+		Totals: [sessionScreenUncovered + 1]sessionScreenTotal{
+			screenOn: {Secs: 120, EnergyUWh: 266667}, screenOff: {Secs: 60, EnergyUWh: 133333},
+			screenDoze: {Secs: 60, EnergyUWh: 133333}, screenUnknown: {Secs: 60},
+			sessionScreenUncovered: {Secs: 3750},
+		},
+	}
+	if !reflect.DeepEqual(full.ScreenSummary, want) {
+		t.Fatalf("一小时缺口不能计入亮屏 8 Wh：得到 %+v，期望 %+v", full.ScreenSummary, want)
+	}
+}
+
+func TestSessionScreenCoverageBoundaries(t *testing.T) {
+	const start = int64(1_800_000_000)
+	for _, gap := range []int64{sessionChargeMaxGapSecs, sessionDischargeMaxGapSecs} {
+		rows := []SampleRow{
+			{TS: start, UA: -1_000_000, UV: 4_000_000, Screen: screenOff},
+			{TS: start + gap, UA: -2_000_000, UV: 4_000_000, Screen: screenOff},
+			{TS: start + 2*gap + 1, UA: -2_000_000, UV: 4_000_000, Screen: screenOff},
+		}
+		end := rows[2].TS
+		got := summarizeSessionScreen(rows, start, end, gap)
+		wantRuns := [][2]int64{{screenOff, gap}, {sessionScreenUncovered, gap + 1}}
+		wantEnergyUWh := (6_000_000*gap + 1800) / 3600 // 4 W 和 8 W 两端均值为 6 W。
+		if !slices.Equal(got.Runs, wantRuns) || got.Totals[screenOff].EnergyUWh != wantEnergyUWh {
+			t.Fatalf("最大间距 %d 秒：得到 %+v", gap, got)
+		}
+		for _, flags := range []int64{sampleFlagSuppressed, sampleFlagCurrentMissing} {
+			rows[1].Flags = flags
+			if got := summarizeSessionScreen(rows, start, end, gap); !slices.Equal(got.Runs, [][2]int64{{sessionScreenUncovered, end - start}}) {
+				t.Fatalf("采样 flags=%d 没有有效电池功率，应未覆盖：%+v", flags, got)
+			}
+		}
+		for _, samples := range [][]SampleRow{nil, rows[:1]} {
+			empty := summarizeSessionScreen(samples, start, end, gap)
+			if !slices.Equal(empty.Runs, [][2]int64{{sessionScreenUncovered, end - start}}) {
+				t.Fatalf("没有相邻样本时整段应未覆盖：%+v", empty)
+			}
+		}
 	}
 }
 

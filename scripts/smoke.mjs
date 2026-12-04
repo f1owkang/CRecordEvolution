@@ -470,6 +470,11 @@ window.ksu = {
       else out = JSON.stringify({
         charge: event.charge,
         discharge: event.discharge,
+        screen_summary: window.__crLegacySession ? undefined : {
+          start_ts: ts - 60, end_ts: ts,
+          runs: [[4, 15], [2, 45]],
+          totals: [{}, {}, { secs: 45, energy_uwh: 112192 }, {}, { secs: 15 }]
+        },
         samples: [
           { ts: ts - 60, current_ua: 1500000, voltage_uv: null, cap: 70, temp_c: 0 },
           { ts: ts - 45, current_ua: 1800000, voltage_uv: 4120000, cap: 71, temp_c: 28, screen: 'on' },
@@ -1211,14 +1216,19 @@ try {
   check((await detail.locator('line.ts-cursor').count()) === 5, '会话：五条曲线共享同一条垂直游标');
   check((await detail.locator('.sd-screen-strip').count()) === 1, '会话：屏幕状态在时间轴上成条带');
   check(
-    (await detail.locator('.sd-screen-summary').innerText()).includes('On'),
-    '会话：屏幕状态给出采样时长'
+    (await detail.locator('.sd-screen-summary').innerText()) === 'On 45 s · Not covered 15 s',
+    '会话：亮屏与未覆盖分别显示后端汇总时长'
   );
   check(
-    (await detail.locator('.sd-energy-summary').innerText()).includes('Wh'),
-    '会话：屏幕状态给出电池侧能量'
+    (await detail.locator('.sd-energy-summary').innerText()) ===
+      'Energy by screen state · On 0.11 Wh',
+    '会话：仅已覆盖区间计入电池侧能量'
   );
-  check((await detail.locator('.sd-screen-seg').count()) >= 2, '会话：屏幕条带按采样区间分段');
+  check(
+    (await detail.locator('.sd-screen-seg.uncovered').count()) === 1 &&
+      (await detail.locator('.sd-screen-seg.on').count()) === 1,
+    '会话：未覆盖区间在屏幕条带上单独标记'
+  );
   check(
     (await detail.locator('.sd-screen').innerText()).includes('On'),
     '会话：选中采样点显示屏幕状态'
@@ -1295,7 +1305,20 @@ try {
   );
   await detail.getByRole('button', { name: 'Close' }).click();
   await detail.waitFor({ state: 'hidden' });
+  await page.evaluate(() => {
+    window.__crLegacySession = true;
+  });
   await page.locator('#page_history .tl-curve').click();
+  await sampleTime.waitFor();
+  check(
+    (await detail.locator('.sd-chart').count()) === 5 &&
+      (await detail.locator('.sd-screen').innerText()).includes('On') &&
+      (await detail.locator('.sd-screen-panel').count()) === 0,
+    '会话：旧 JSON 保留曲线和单点屏幕状态'
+  );
+  await page.evaluate(() => {
+    window.__crLegacySession = false;
+  });
   await detail.locator('.sd-grip').waitFor();
   await detail.locator('.sd-grip').evaluate((el) =>
     Promise.all(
@@ -2582,19 +2605,22 @@ try {
     const chartPosition = (el) => el.offsetTop;
     await capChart.locator('.chart circle.pt').first().waitFor();
     const nextChartTop = await nextChart.evaluate(chartPosition);
-    // 模式切换会重取历史。初次选点可能被迟到的数据重置，等待新图上的关联入口。
-    await narrowPage.waitForFunction(
-      () => {
-        const chart = document.querySelector('#page_history .trend-hero');
-        if (chart?.querySelector('.trend-evidence:enabled')) return true;
-        chart
-          ?.querySelector('.chart circle.pt[data-i]:not([data-rej])')
-          ?.dispatchEvent(new MouseEvent('click', { bubbles: true }));
-        return false;
-      },
-      null,
-      { timeout: 5000 }
-    );
+    // 等待采信点选中后关联入口启用，避免历史重新取数或关闭筛选时选中被清空。
+    function selectAcceptedEvidence() {
+      return narrowPage.waitForFunction(
+        () => {
+          const chart = document.querySelector('#page_history .trend-hero');
+          if (chart?.querySelector('.trend-evidence:enabled')) return true;
+          chart
+            ?.querySelector('.chart circle.pt[data-i]:not([data-rej])')
+            ?.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+          return false;
+        },
+        null,
+        { timeout: 5000 }
+      );
+    }
+    await selectAcceptedEvidence();
     check(
       (await nextChart.evaluate(chartPosition)) === nextChartTop,
       `趋势：${lang} 320px 选中后下方卡片位置稳定`
@@ -2624,15 +2650,18 @@ try {
     }
     await rejected.click();
     await capChart.locator('.chart circle.pt[data-rej="1"]').first().waitFor({ state: 'detached' });
-    await capChart
-      .locator('.chart circle.pt[data-i]:not([data-rej])')
-      .first()
-      .dispatchEvent('click');
+    await capChart.locator('.trend-evidence:disabled').waitFor({ state: 'attached' });
+    await selectAcceptedEvidence();
     await capChart.locator('.trend-evidence:enabled').dispatchEvent('click');
     const session = narrowPage.getByRole('dialog', {
       name: lang === 'en' ? 'Session curves' : '会话曲线',
     });
     await session.getByRole('slider').waitFor();
+    check(
+      (await session.locator('.sd-screen-summary').innerText()) ===
+        (lang === 'en' ? 'On 45 s · Not covered 15 s' : '亮屏 45 秒 · 未覆盖 15 秒'),
+      `会话：${lang} 屏幕覆盖范围使用当前语言显示`
+    );
     const sheetStyle = await session.evaluate((el) => ({
       width: el.clientWidth,
       viewport: document.documentElement.clientWidth,

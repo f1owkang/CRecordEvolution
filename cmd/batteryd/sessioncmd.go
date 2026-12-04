@@ -9,7 +9,15 @@ import (
 
 // sessionSampleLimit 单次会话详情下发的采样点上限：15s 步长下 5 小时约 1200
 // 点，足够画曲线；超过时按等距抽稀，避免一次详情把长会话的全部样本都发出。
-const sessionSampleLimit = 1200
+const (
+	sessionSampleLimit = 1200
+
+	// 充电通常 15/30s，非 Charging 的会话尾段为 60s，另留 15s 抖动余量。
+	// 放电每 300s 落库，给 60s 轮询留一拍余量。
+	sessionChargeMaxGapSecs    = 75
+	sessionDischargeMaxGapSecs = disSampleGapSecs + 60
+	sessionScreenUncovered     = screenDoze + 1
+)
 
 // sessionSamplePoint 是会话详情曲线的一点（原始单位：µA/µV/%/µAh）。
 type sessionSamplePoint struct {
@@ -25,11 +33,26 @@ type sessionSamplePoint struct {
 // sessionDetailDoc 是 `batteryd session <end_ts> [charge|discharge]` 的输出：充电/放电记录二选一，
 // 外加该时段采样曲线与采信/拒绝原因。
 type sessionDetailDoc struct {
-	Protocol  int                  `json:"protocol"`
-	Charge    *sessionEntry        `json:"charge,omitempty"`
-	Discharge *dischargeEntry      `json:"discharge,omitempty"`
-	Samples   []sessionSamplePoint `json:"samples"`
-	Reason    string               `json:"reason,omitempty"`
+	Protocol      int                   `json:"protocol"`
+	Charge        *sessionEntry         `json:"charge,omitempty"`
+	Discharge     *dischargeEntry       `json:"discharge,omitempty"`
+	Samples       []sessionSamplePoint  `json:"samples"`
+	Reason        string                `json:"reason,omitempty"`
+	ScreenSummary *sessionScreenSummary `json:"screen_summary,omitempty"`
+}
+
+type sessionScreenTotal struct {
+	Secs      int64 `json:"secs,omitempty"`
+	EnergyUWh int64 `json:"energy_uwh,omitempty"`
+}
+
+// Runs 从 StartTS 开始按 [状态, 秒数] 依次排列，相邻同状态区间合并。
+// Totals 按同一枚举索引：未知、息屏、亮屏、AOD、未覆盖。
+type sessionScreenSummary struct {
+	StartTS int64                                          `json:"start_ts"`
+	EndTS   int64                                          `json:"end_ts"`
+	Runs    [][2]int64                                     `json:"runs"`
+	Totals  [sessionScreenUncovered + 1]sessionScreenTotal `json:"totals"`
 }
 
 // 旧调用省略类型时保持充电优先。
@@ -54,6 +77,10 @@ func parseSessionArgs(args []string) (int64, string, error) {
 // buildSessionDetail 读取指定结束时刻的充电/放电记录与该时段采样。只读：
 // 供 WebUI 详情使用；未找到记录时返回错误。
 func buildSessionDetail(st *Store, endTs int64, kind string) (*sessionDetailDoc, error) {
+	return buildSessionDetailWithSampleLimit(st, endTs, kind, sessionSampleLimit)
+}
+
+func buildSessionDetailWithSampleLimit(st *Store, endTs int64, kind string, sampleLimit int) (*sessionDetailDoc, error) {
 	var sess *Session
 	var dis *DischargeRow
 	var err error
@@ -101,16 +128,71 @@ func buildSessionDetail(st *Store, endTs int64, kind string) (*sessionDetailDoc,
 	if err != nil {
 		return nil, err
 	}
-	if len(rows) > sessionSampleLimit {
-		rows = downsampleSessionSamples(rows, sessionSampleLimit)
+	maxGapSecs := int64(sessionChargeMaxGapSecs)
+	if dis != nil {
+		maxGapSecs = sessionDischargeMaxGapSecs
 	}
-	for _, r := range rows {
+	doc.ScreenSummary = summarizeSessionScreen(rows, from, to, maxGapSecs)
+	for _, r := range downsampleSessionSamples(rows, sampleLimit) {
 		doc.Samples = append(doc.Samples, sessionSamplePoint{
 			TS: r.TS, UA: r.UA, UV: r.UV, Cap: r.Cap, TempC: r.TempC,
 			Screen: screenText(r.Screen), CC: r.CounterUAh,
 		})
 	}
 	return doc, nil
+}
+
+// summarizeSessionScreen 用 [from,to] 内未抽稀、按时刻升序的存储行汇总整个会话。
+// 每段状态取左端采样，能量用两端功率幅值做梯形积分。首尾无配对证据的时间不外推。
+func summarizeSessionScreen(rows []SampleRow, from, to, maxGapSecs int64) *sessionScreenSummary {
+	if to <= from {
+		return nil
+	}
+	summary := &sessionScreenSummary{StartTS: from, EndTS: to}
+	var energyUWh [sessionScreenUncovered + 1]float64
+	appendRun := func(state, secs int64) {
+		if secs <= 0 {
+			return
+		}
+		summary.Totals[state].Secs += secs
+		last := len(summary.Runs) - 1
+		if last >= 0 && summary.Runs[last][0] == state {
+			summary.Runs[last][1] += secs
+		} else {
+			summary.Runs = append(summary.Runs, [2]int64{state, secs})
+		}
+	}
+	if len(rows) == 0 {
+		appendRun(sessionScreenUncovered, to-from)
+		return summary
+	}
+	appendRun(sessionScreenUncovered, rows[0].TS-from)
+	for i := 1; i < len(rows); i++ {
+		left, right := rows[i-1], rows[i]
+		secs := right.TS - left.TS
+		if secs <= 0 {
+			continue
+		}
+		if secs > maxGapSecs || left.UV <= 0 || right.UV <= 0 ||
+			(left.Flags|right.Flags)&(sampleFlagSuppressed|sampleFlagCurrentMissing) != 0 {
+			appendRun(sessionScreenUncovered, secs)
+			continue
+		}
+		state := left.Screen
+		if state < screenOff || state > screenDoze {
+			appendRun(screenUnknown, secs)
+			continue
+		}
+		appendRun(state, secs)
+		leftPower := math.Abs(float64(left.UA)) * float64(left.UV)
+		rightPower := math.Abs(float64(right.UA)) * float64(right.UV)
+		energyUWh[state] += (leftPower + rightPower) * float64(secs) / (2 * 3600 * 1e6)
+	}
+	appendRun(sessionScreenUncovered, to-rows[len(rows)-1].TS)
+	for state := screenOff; state <= screenDoze; state++ {
+		summary.Totals[state].EnergyUWh = int64(math.Round(energyUWh[state]))
+	}
+	return summary
 }
 
 // downsampleSessionSamples 等距抽稀到 limit 点（保留首末点），只用于展示。

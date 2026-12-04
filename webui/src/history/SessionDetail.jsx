@@ -3,6 +3,11 @@ import { useTr } from '../ui/index.js';
 import { ChartSurface } from '../ui/ChartSurface.jsx';
 import { ascByTs, pickPairs, svgTsLine } from '../charts.js';
 import { fmtFix, fmtInt, fmtTs } from '../core.js';
+import {
+  sessionScreenDomain,
+  sessionScreenSegments,
+  sessionScreenTotals,
+} from './sessionDetailModel.js';
 import { toTimelineRow } from './timeline.jsx';
 
 const SERIES = [
@@ -57,12 +62,54 @@ function seriesValue(point, config) {
 }
 
 function fmtScreenDuration(seconds, t) {
+  if (seconds < 60) return t('sd_screen_secs', { n: seconds });
   const minutes = Math.round(seconds / 60);
   if (minutes < 60) return t('sd_dur_min', { n: minutes });
   return t('sd_dur_hm', { h: Math.floor(minutes / 60), m: minutes % 60 });
 }
 
-function SessionCharts({ samples, lang, t }) {
+function SessionScreen({ summary, timeDomain, selectedTs, t }) {
+  const segments = useMemo(() => sessionScreenSegments(summary, timeDomain), [summary, timeDomain]);
+  const totals = useMemo(() => sessionScreenTotals(summary), [summary]);
+  if (!segments.length) return null;
+  const selectedPct = ((selectedTs - timeDomain.min) / (timeDomain.max - timeDomain.min)) * 100;
+  const durations = totals
+    .map(({ state, secs }) => t('sd_screen_' + state) + ' ' + fmtScreenDuration(secs, t))
+    .join(' · ');
+  const energy = totals
+    .filter(({ state }) => state !== 'unknown' && state !== 'uncovered')
+    .map(
+      ({ state, energyUWh }) => t('sd_screen_' + state) + ' ' + fmtFix(energyUWh / 1e6, 2) + ' Wh'
+    )
+    .join(' · ');
+  return (
+    <section class="sd-screen-panel" aria-label={t('sd_screen_section')}>
+      <h3>{t('sd_screen_section')}</h3>
+      <div class="sd-screen-strip" aria-hidden="true">
+        {segments.map(({ state, width }, index) => (
+          <span key={index} class={'sd-screen-seg ' + state} style={{ width: width + '%' }} />
+        ))}
+        {selectedTs != null && (
+          <span
+            class="sd-screen-cursor"
+            style={{ left: Math.max(0, Math.min(100, selectedPct)) + '%' }}
+          />
+        )}
+      </div>
+      {durations && <div class="sd-screen-summary">{durations}</div>}
+      {energy && (
+        <>
+          <div class="sd-energy-summary">
+            {t('sd_energy_by_screen')} · {energy}
+          </div>
+          <div class="sd-energy-note">{t('sd_energy_note')}</div>
+        </>
+      )}
+    </section>
+  );
+}
+
+function SessionCharts({ samples, screenSummary, screenDomain, lang, t }) {
   const [index, setIndex] = useState(samples.length - 1);
   const selected = samples[index] || samples[samples.length - 1];
   const time = fmtTs(lang, selected.ts, true);
@@ -82,13 +129,10 @@ function SessionCharts({ samples, lang, t }) {
       }),
     [samples]
   );
-  // 所有序列共用采样窗口的横轴：某条序列缺点时，共享游标仍与其它图对齐。
+  // 同一横轴包含会话首尾的缺口。旧 JSON 的时间轴仍按首末采样点确定。
   const timeDomain = useMemo(
-    function () {
-      const xs = samples.map((sample) => Number(sample.ts)).filter((ts) => isFinite(ts));
-      return xs.length ? { min: Math.min.apply(null, xs), max: Math.max.apply(null, xs) } : null;
-    },
-    [samples]
+    () => screenDomain || { min: samples[0].ts, max: samples[samples.length - 1].ts },
+    [samples, screenDomain]
   );
   const series = useMemo(
     () =>
@@ -101,65 +145,6 @@ function SessionCharts({ samples, lang, t }) {
       })),
     [seriesSamples]
   );
-  const screenSegments = useMemo(
-    function () {
-      if (!timeDomain || timeDomain.max <= timeDomain.min) return [];
-      const out = [];
-      for (let i = 0; i < samples.length; i++) {
-        const start = Number(samples[i].ts);
-        const end = i + 1 < samples.length ? Number(samples[i + 1].ts) : timeDomain.max;
-        if (!isFinite(start) || !isFinite(end) || end <= start) continue;
-        const state = samples[i].screen || 'unknown';
-        const last = out[out.length - 1];
-        if (last && last.state === state && last.end === start) last.end = end;
-        else out.push({ state, start, end });
-      }
-      return out;
-    },
-    [samples, timeDomain]
-  );
-  const selectedPct =
-    timeDomain && timeDomain.max > timeDomain.min
-      ? ((Number(selected.ts) - timeDomain.min) / (timeDomain.max - timeDomain.min)) * 100
-      : 0;
-  const screenTotals = useMemo(
-    function () {
-      const totals = { on: 0, off: 0, doze: 0 };
-      for (const segment of screenSegments) {
-        if (totals[segment.state] != null) totals[segment.state] += segment.end - segment.start;
-      }
-      return totals;
-    },
-    [screenSegments]
-  );
-  const screenSummary = ['on', 'off', 'doze']
-    .filter((state) => screenTotals[state] > 0)
-    .map((state) => t('sd_screen_' + state) + ' ' + fmtScreenDuration(screenTotals[state], t))
-    .join(' · ');
-  const screenEnergy = useMemo(
-    function () {
-      const totals = { on: 0, off: 0, doze: 0 };
-      const hasPower = (sample) =>
-        Number(sample.voltage_uv) > 0 &&
-        sample.current_ua != null &&
-        Number.isFinite(Number(sample.current_ua));
-      for (let i = 0; i + 1 < samples.length; i++) {
-        const state = samples[i].screen;
-        if (totals[state] == null) continue;
-        if (!hasPower(samples[i]) || !hasPower(samples[i + 1])) continue;
-        const seconds = Number(samples[i + 1].ts) - Number(samples[i].ts);
-        if (!(seconds > 0)) continue;
-        const power = (samplePowerW(samples[i]) + samplePowerW(samples[i + 1])) / 2;
-        totals[state] += (power * seconds) / 3600;
-      }
-      return totals;
-    },
-    [samples]
-  );
-  const energySummary = ['on', 'off', 'doze']
-    .filter((state) => screenEnergy[state] > 0.001)
-    .map((state) => t('sd_screen_' + state) + ' ' + screenEnergy[state].toFixed(2) + ' Wh')
-    .join(' · ');
   return (
     <div class="sd-charts">
       <p class="sd-chart-hint">{t('sd_chart_hint')}</p>
@@ -192,8 +177,12 @@ function SessionCharts({ samples, lang, t }) {
       </div>
       {timeDomain.max > timeDomain.min && (
         <div class="sd-time-range">
-          <span aria-label={t('sd_range_start')}>{fmtTs(lang, timeDomain.min, true)}</span>
-          <span aria-label={t('sd_range_end')}>{fmtTs(lang, timeDomain.max, true)}</span>
+          <span aria-label={screenDomain ? undefined : t('sd_range_start')}>
+            {fmtTs(lang, timeDomain.min, true)}
+          </span>
+          <span aria-label={screenDomain ? undefined : t('sd_range_end')}>
+            {fmtTs(lang, timeDomain.max, true)}
+          </span>
         </div>
       )}
       {series.map((config) => {
@@ -237,43 +226,19 @@ function SessionCharts({ samples, lang, t }) {
           </div>
         );
       })}
-      {screenSegments.length > 0 && (
-        <section class="sd-screen-panel" aria-label={t('sd_screen_section')}>
-          <h3>{t('sd_screen_section')}</h3>
-          <div class="sd-screen-strip" role="img" aria-label={t('sd_screen')}>
-            {screenSegments.map((segment, segmentIndex) => (
-              <span
-                key={segmentIndex}
-                class={'sd-screen-seg ' + segment.state}
-                style={{
-                  width:
-                    ((segment.end - segment.start) / (timeDomain.max - timeDomain.min)) * 100 + '%',
-                }}
-              />
-            ))}
-            <span
-              class="sd-screen-cursor"
-              style={{ left: Math.max(0, Math.min(100, selectedPct)) + '%' }}
-            />
-          </div>
-          {screenSummary ? <div class="sd-screen-summary">{screenSummary}</div> : null}
-          {energySummary && (
-            <>
-              <div class="sd-energy-summary">
-                {t('sd_energy_by_screen')} · {energySummary}
-              </div>
-              <div class="sd-energy-note">{t('sd_energy_note')}</div>
-            </>
-          )}
-        </section>
-      )}
+      <SessionScreen
+        summary={screenSummary}
+        timeDomain={timeDomain}
+        selectedTs={selected.ts}
+        t={t}
+      />
     </div>
   );
 }
 
 // 单次会话详情底部弹层：记录摘要 + 功率/电流/电压/温度/SOC 五条曲线。
 // 五条线共用同一采样时间轴和一条垂直游标，点按/拖动任一图都会同步所有读数。
-// 数据只来自 `batteryd session <end_ts> <kind>`，后端最多返回 1200 个点；
+// 数据来自 `batteryd session <end_ts> <kind>`，曲线最多 1200 点，屏幕汇总独立返回。
 // 图表仍由 charts.js 生成 SVG、ChartSurface 承载，不在组件里拼字符串。
 function SessionDetail(props) {
   const { t, lang } = useTr();
@@ -299,6 +264,8 @@ function SessionDetail(props) {
   const samples = ascByTs(doc.samples).filter(
     (sample) => Number.isSafeInteger(sample?.ts) && sample.ts > 0
   );
+  const screenSummary = doc.screen_summary;
+  const screenDomain = sessionScreenDomain(screenSummary);
   const charge = doc.charge;
   const discharge = doc.discharge;
   const event = charge
@@ -399,11 +366,16 @@ function SessionDetail(props) {
               <SessionCharts
                 key={(charge?.end_ts || discharge?.ts || 'detail') + ':' + samples.length}
                 samples={samples}
+                screenSummary={screenSummary}
+                screenDomain={screenDomain}
                 lang={lang}
                 t={t}
               />
             ) : (
-              <div class="sd-state">{t('sd_empty')}</div>
+              <>
+                <div class="sd-state">{t('sd_empty')}</div>
+                <SessionScreen summary={screenSummary} timeDomain={screenDomain} t={t} />
+              </>
             )}
             <div class="sd-note">{t('sd_samples', { n: samples.length })}</div>
           </div>

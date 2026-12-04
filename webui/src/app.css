@@ -2537,12 +2537,12 @@ button,
   }
 }
 
-/* 屏幕状态条：按采样区间着色，未知段留底色；游标跟随选中采样点。 */
+/* 屏幕状态条：未知段留底色，未覆盖段用斜纹；游标跟随选中采样点。 */
 .sd-screen-strip {
   position: relative;
   display: flex;
   height: 6px;
-  margin-top: 8px;
+  margin: 8px 5% 0; /* 与 svgTsLine 的横轴边距对齐。 */
   overflow: hidden;
   border-radius: 999px;
   background: var(--border);
@@ -2559,6 +2559,9 @@ button,
 }
 .sd-screen-seg.doze {
   background: var(--data-screen-doze);
+}
+.sd-screen-seg.uncovered {
+  background: repeating-linear-gradient(135deg, transparent 0 3px, var(--faint) 3px 4px);
 }
 .sd-screen-cursor {
   position: absolute;
