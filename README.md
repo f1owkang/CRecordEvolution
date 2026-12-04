@@ -33,10 +33,10 @@ The four WebUI pages (Overview / Health / History / Settings) at a glance. The b
 ## Features
 
 - **Module description** shows kernel and measured health, capacity, cycles and temperature, with shorter labels on narrow screens.
-- **Overview** shows live charge, progress and time to full. The health card gives status, accepted samples and update age.
-- **Health** combines four capacity checks, a permanent daily archive and observations such as ICA and CCCT. Significant trends show weekly loss and time to 80%.
-- **History** filters charge and discharge by 7/30/90 days, reveals rejected estimates on demand and opens five synchronized session curves with screen state.
-- **Interface** offers Miuix and Material 3 navigation, swipe paging, a collapsing header, light/dark/AMOLED themes, host colors and English/Chinese.
+- **Overview** shows live charge, progress and time to full, plus the device model and any battery technology or model reported by the device. The health card gives status, accepted samples and update age.
+- **Health** shows a recent capacity trend, a permanent daily archive, four capacity checks, the evidence behind the latest estimate, and observations such as ICA and CCCT.
+- **History** filters charge and discharge by 7/30/90 days, reveals rejected estimates on demand, and previews or opens five synchronized session curves. Full curves include screen state when available.
+- **Interface** offers Miuix and Material 3 navigation, swipe paging, a collapsing header, light/dark/AMOLED themes, host colors, preset and custom accents, a system font option, and English/Chinese.
 - **Fully offline**, with zero telemetry and on-device records and learning data.
 
 ## Installation
