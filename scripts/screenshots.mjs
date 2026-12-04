@@ -366,6 +366,26 @@ window.ksu = {
     if (cmd.indexOf('batteryd json') >= 0) out = JSON.stringify(D.json);
     else if (cmd.indexOf('batteryd diag') >= 0) out = D.diag;
     else if (cmd.indexOf('batteryd history') >= 0) out = JSON.stringify(crHistoryDoc(cmd));
+    else if (cmd.indexOf('batteryd session ') >= 0) {
+      var ts = Number(cmd.split(' ').slice(-2)[0]);
+      var row = D.events.find(function (event) { return event.ts === ts; });
+      if (!row || !row.charge) errno = 1;
+      else {
+        var start = row.charge.start_ts;
+        var from = row.charge.start_cap;
+        var to = row.charge.end_cap;
+        var samples = [0, .21, .48, .74, .92, 1].map(function (progress, index) {
+          return {
+            ts: Math.round(start + (ts - start) * index / 5),
+            cap: Math.round(from + (to - from) * progress),
+            current_ua: [2200000, 4300000, 4000000, 3250000, 1800000, 500000][index],
+            voltage_uv: 3800000 + index * 90000,
+            temp_c: [28, 30, 32, 33, 32, 30][index]
+          };
+        });
+        out = JSON.stringify({ charge: row.charge, samples: samples });
+      }
+    }
     else if (cmd.indexOf('cat ') === 0) { errno = 1; }
     setTimeout(function () {
       var fn = typeof cb === 'string' ? window[cb] : (typeof opts === 'function' ? opts : cb);
@@ -444,8 +464,8 @@ try {
 
     await page.click('#nav_history');
     await page.waitForSelector('#page_history .tl-item', { timeout: 15000 });
-    await page.locator('#page_history .tl-card').first().click();
-    await page.waitForSelector('#page_history .tl-det', { timeout: 5000 });
+    await page.locator('#page_history .tl-toggle').first().click();
+    await page.waitForSelector('#page_history .tl-preview[data-preview-state="ready"]');
     await shoot(page, `history-${lang}.png`);
 
     await page.locator('#hist_mode_seg .seg-btn').nth(1).click();

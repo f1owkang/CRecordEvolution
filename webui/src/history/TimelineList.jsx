@@ -30,6 +30,7 @@ function TimelineList({
   busy,
   error,
   openKey,
+  preview,
   onToggleEvent,
   onOpenDetail,
   onLoadMore,
@@ -55,7 +56,12 @@ function TimelineList({
                 event={item.event}
                 kind={item.event.kind}
                 open={openKey === item.key}
-                onToggle={() => onToggleEvent(openKey === item.key ? null : item.key)}
+                preview={preview?.event === item.event ? preview.result : null}
+                onToggle={() =>
+                  openKey === item.key
+                    ? onToggleEvent(null, null)
+                    : onToggleEvent(item.key, item.event)
+                }
                 onOpenDetail={onOpenDetail}
               />
             ))}

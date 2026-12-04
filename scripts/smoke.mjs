@@ -481,8 +481,8 @@ window.ksu = {
       var parts = cmd.split(' ');
       var ts = Number(parts[parts.length - 2]);
       var kind = parts[parts.length - 1];
-      var event = D.events.find(function (ev) { return ev.ts === ts && ev.kind === kind; });
-      if (!event) { errno = 1; out = 'session missing'; }
+      var event = D.events.concat(D.olderEvents).find(function (ev) { return ev.ts === ts && ev.kind === kind; });
+      if (!event || window.__crSessionCase === 'error') { errno = 1; out = 'session missing'; }
       else out = JSON.stringify({
         charge: event.charge,
         discharge: event.discharge,
@@ -491,12 +491,12 @@ window.ksu = {
           runs: [[4, 15], [2, 45]],
           totals: [{}, {}, { secs: 45, energy_uwh: 112192 }, {}, { secs: 15 }]
         },
-        samples: [
-          { ts: ts - 60, current_ua: 1500000, voltage_uv: null, cap: 70, temp_c: 0 },
-          { ts: ts - 45, current_ua: 1800000, voltage_uv: 4120000, cap: 71, temp_c: 28, screen: 'on' },
+        samples: window.__crSessionCase === 'empty' ? [] : [
+          { ts: ts - 60, current_ua: 1500000, voltage_uv: null, cap: kind === 'charge' ? 70 : 75, temp_c: 0 },
+          { ts: ts - 45, current_ua: 1800000, voltage_uv: 4120000, cap: kind === 'charge' ? 71 : 73, temp_c: 28, screen: 'on' },
           { ts: ts - 30, current_ua: 2050000, voltage_uv: 4160000, cap: 72, temp_c: 29, screen: 'on' },
-          { ts: ts - 15, current_ua: 2250000, voltage_uv: 4190000, cap: 73, temp_c: 30, screen: 'on' },
-          { ts: ts, current_ua: 2500000, voltage_uv: 4210000, cap: 75, temp_c: 31, screen: 'on' }
+          { ts: ts - 15, current_ua: 2250000, voltage_uv: 4190000, cap: kind === 'charge' ? 73 : 71, temp_c: 30, screen: 'on' },
+          { ts: ts, current_ua: 2500000, voltage_uv: 4210000, cap: kind === 'charge' ? 75 : 70, temp_c: 31, screen: 'on' }
         ]
       });
     }
@@ -1139,11 +1139,11 @@ try {
     '历史：摘要含有效会话'
   );
   check(
-    statTexts.some((s) => s.includes('Charged') && s.includes('12345')),
+    statTexts.some((s) => s.includes('Charged') && s.includes('12,345')),
     '历史：摘要含累计充入'
   );
   check(
-    statTexts.some((s) => s.includes('Avg charge') && s.includes('2345')),
+    statTexts.some((s) => s.includes('Avg charge') && s.includes('2,345')),
     '历史：摘要含平均每次充入'
   );
   check((await page.locator('#page_history .tl-item').count()) >= 3, '历史：时间轴记录');
@@ -1240,21 +1240,43 @@ try {
     '历史：chip 与分段触控目标 ≥40px',
     JSON.stringify(targets)
   );
-  await page.locator('#page_history .tl-card').first().click();
+  const historyToggles = page.locator('#page_history .tl-toggle');
+  const sessionPreview = page.locator('#page_history .tl-preview');
+  const countSessionQueries = () =>
+    page.evaluate(
+      () => window.__crCommands.filter((cmd) => cmd.includes('batteryd session ')).length
+    );
+  const sessionQueriesBeforePreview = await countSessionQueries();
+  await historyToggles.first().click();
   await page.waitForSelector('#page_history .tl-det', { timeout: 5000 });
   check(true, '历史：记录展开详情');
-  await page.locator('#page_history .tl-curve').click();
+  await sessionPreview.locator('.tl-preview-graph svg').first().waitFor();
+  const previewFields = await sessionPreview
+    .locator('.tl-preview-row:has(svg path)')
+    .evaluateAll((rows) => rows.map((row) => row.dataset.series));
+  check(
+    previewFields.join('|') === 'power_w|current_ua|voltage_uv|temp_c|cap' &&
+      (await sessionPreview.boundingBox()).height >= 48 &&
+      (await sessionPreview.getAttribute('aria-haspopup')) === 'dialog',
+    '历史：五项采样简图共用可点的弹层入口',
+    previewFields.join(', ')
+  );
+  await sessionPreview.press('Enter');
   const detail = page.getByRole('dialog');
   const sampleTime = detail.getByRole('slider', { name: 'Sample time' });
   await sampleTime.waitFor();
+  check(
+    (await countSessionQueries()) - sessionQueriesBeforePreview === 1,
+    '历史：小图和完整弹层共用一次会话查询'
+  );
   check((await detail.locator('.sd-facts dd').count()) > 0, '会话：曲线弹层展示会话原始摘要');
   check((await detail.locator('.sd-chart').count()) === 5, '会话：功率/电流/电压/温度/SOC 五图');
   check(
-    (await detail.locator('.sd-chart[data-series="power_w"] path').count()) === 1,
+    (await detail.locator('.sd-chart[data-series="power_w"] path[fill="none"]').count()) === 1,
     '会话：功率序列画成曲线'
   );
   check(
-    (await detail.locator('.sd-chart[data-series="temp_c"] path').count()) === 1,
+    (await detail.locator('.sd-chart[data-series="temp_c"] path[fill="none"]').count()) === 1,
     '会话：温度序列画成曲线'
   );
   check(
@@ -1371,7 +1393,8 @@ try {
   await page.evaluate(() => {
     window.__crLegacySession = true;
   });
-  await page.locator('#page_history .tl-curve').click();
+  await historyToggles.nth(1).click();
+  await sessionPreview.click();
   await sampleTime.waitFor();
   check(
     (await detail.locator('.sd-chart').count()) === 5 &&
@@ -1398,11 +1421,36 @@ try {
   await page.mouse.up();
   await detail.waitFor({ state: 'hidden' });
   check(true, '会话：向下拖动手柄关闭面板');
-  await page.locator('#page_history .tl-curve').click();
+  await sessionPreview.click();
   await detail.waitFor();
   await page.mouse.click(8, 4);
   await detail.waitFor({ state: 'hidden' });
   check(true, '会话：点击遮罩关闭面板');
+  await page.evaluate(() => {
+    window.__crSessionCase = 'error';
+  });
+  await historyToggles.nth(2).click();
+  const failedPreview = page.locator('#page_history .tl-preview[data-preview-state="error"]');
+  await failedPreview.waitFor();
+  check((await failedPreview.locator('svg').count()) === 0, '历史：预览读取失败时不绘制曲线');
+  await page.evaluate(() => {
+    window.__crSessionCase = 'empty';
+  });
+  await failedPreview.click();
+  await detail.waitFor();
+  await detail.locator('.sd-facts').waitFor();
+  check((await detail.locator('.sd-chart').count()) === 0, '会话：重试成功但没有采样时仍可看摘要');
+  await detail.getByRole('button', { name: 'Close' }).click();
+  await detail.waitFor({ state: 'hidden' });
+  check(
+    (await page.locator('#page_history .tl-preview[data-preview-state="empty"] svg').count()) ===
+      0 &&
+      (await page.locator('#page_history .tl-preview[data-preview-state="empty"]').count()) === 1,
+    '历史：无有效采样时显示空态，保留详情入口'
+  );
+  await page.evaluate(() => {
+    window.__crSessionCase = '';
+  });
   const beforeCalls = (
     await page.evaluate(() => window.__crCommands.filter((c) => c.indexOf('history') >= 0))
   ).length;

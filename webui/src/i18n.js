@@ -57,6 +57,9 @@ const LANGS = {
     hist_detail_implied: '隐含容量',
     hist_detail_released: '放出电量',
     hist_detail_curves: '查看曲线',
+    hist_preview_power: '电池侧功率',
+    hist_preview_empty: '没有可用采样',
+    hist_preview_error: '预览加载失败',
     hist_open_evidence: '查看对应会话',
     // 历史页：单次会话详情弹层
     sd_title: '会话曲线',
@@ -432,6 +435,9 @@ const LANGS = {
     hist_detail_implied: 'Implied capacity',
     hist_detail_released: 'Released',
     hist_detail_curves: 'View curves',
+    hist_preview_power: 'Battery power',
+    hist_preview_empty: 'No usable samples',
+    hist_preview_error: 'Preview failed to load',
     hist_open_evidence: 'View linked session',
     // History: session detail sheet
     sd_title: 'Session curves',

@@ -1,5 +1,8 @@
+import { useMemo } from 'preact/hooks';
 import { useTr } from '../ui/index.js';
 import { REASON_KEY, fmtClock, fmtInt, fmtRange, fmtTs } from '../core.js';
+import { sessionScreenDomain } from './sessionDetailModel.js';
+import { sessionPreviewCharts } from './sessionPreviewModel.js';
 
 // 记录里的 SOC 用「0~100% 轴上的区间条」表示：充放电都只占其中一段，既看得出
 // 本次移动了多少个百分点，也看得出发生在电池的哪一段（顶部 80~100% 的读数本来
@@ -125,21 +128,70 @@ function toTimelineRow(event, t, lang) {
 function SocBar({ soc, kind }) {
   const width = Math.max(soc.hi - soc.lo, 0) + '%';
   return (
-    <div class="tl-soc" aria-hidden="true">
-      <div class="tl-soc-track">
+    <span class="tl-soc" aria-hidden="true">
+      <span class="tl-soc-track">
         <span class="tl-soc-level" style={{ width: soc.to + '%' }} />
         {kind === 'charge' ? (
           <span class="tl-soc-add" style={{ left: soc.lo + '%', width: width }} />
         ) : (
           <span class="tl-soc-lost" style={{ left: soc.lo + '%', width: width }} />
         )}
-      </div>
-    </div>
+      </span>
+    </span>
+  );
+}
+
+function SessionPreview({ preview, onOpen, t }) {
+  const doc = preview?.doc;
+  const charts = useMemo(
+    () => (doc ? sessionPreviewCharts(doc.samples, sessionScreenDomain(doc.screen_summary)) : []),
+    [doc]
+  );
+  const ready = charts.some((chart) => chart.svg);
+  const state =
+    !preview || preview.busy ? 'loading' : preview.err ? 'error' : ready ? 'ready' : 'empty';
+  const statusKeys = {
+    loading: 'loading',
+    error: 'hist_preview_error',
+    empty: 'hist_preview_empty',
+  };
+  const status = statusKeys[state] ? t(statusKeys[state]) : '';
+  const action = t('hist_detail_curves');
+  return (
+    <button
+      type="button"
+      class="tl-preview"
+      data-preview-state={state}
+      aria-haspopup="dialog"
+      aria-label={status ? `${action} · ${status}` : action}
+      onClick={onOpen}
+    >
+      <span class="tl-preview-head">
+        <strong>{t('sd_title')}</strong>
+        <span class="tl-preview-chevron" aria-hidden="true" />
+      </span>
+      {state === 'ready' ? (
+        <span class="tl-preview-series">
+          {charts.map(({ field, label, svg }) => (
+            <span class="tl-preview-row" key={field} data-series={field}>
+              <span>{t(label)}</span>
+              {svg ? (
+                <span class="tl-preview-graph" dangerouslySetInnerHTML={{ __html: svg }} />
+              ) : (
+                <span>—</span>
+              )}
+            </span>
+          ))}
+        </span>
+      ) : (
+        <span class="tl-preview-status">{status}</span>
+      )}
+    </button>
   );
 }
 
 // 时间轴一行：默认只显示标题/时间/主指标/两个副指标，点按展开详情。
-function TimelineEvent({ event, kind, open, onToggle, onOpenDetail }) {
+function TimelineEvent({ event, kind, open, preview, onToggle, onOpenDetail }) {
   const { t, lang } = useTr();
   const row = toTimelineRow(event, t, lang);
   if (!row) return null;
@@ -166,55 +218,41 @@ function TimelineEvent({ event, kind, open, onToggle, onOpenDetail }) {
       <div class="tl-rail">
         <span class="tl-dot" />
       </div>
-      <div
-        class={'tl-card' + (open ? ' is-open' : '') + (row.invalid ? ' is-invalid' : '')}
-        role="button"
-        tabIndex={0}
-        aria-expanded={open ? 'true' : 'false'}
-        aria-label={
-          row.socText && row.socText !== row.primary
-            ? row.title + ' ' + row.primary + ' ' + row.socText
-            : row.title + ' ' + row.primary
-        }
-        onClick={onToggle}
-        onKeyDown={(e) => {
-          if (e.key === 'Enter' || e.key === ' ') {
-            e.preventDefault();
-            onToggle();
+      <div class={'tl-card' + (open ? ' is-open' : '') + (row.invalid ? ' is-invalid' : '')}>
+        <button
+          type="button"
+          class="tl-toggle"
+          aria-expanded={open}
+          aria-label={
+            row.socText && row.socText !== row.primary
+              ? row.title + ' ' + row.primary + ' ' + row.socText
+              : row.title + ' ' + row.primary
           }
-        }}
-      >
-        <div class="tl-top">
-          <span class="tl-kind">{row.title}</span>
-          <span class="tl-time">{fmtClock(event.ts)}</span>
-          {row.status ? (
-            <span class={'pill ' + (row.statusOk ? 'ok' : 'warn')}>{row.status}</span>
+          onClick={onToggle}
+        >
+          <span class="tl-top">
+            <span class="tl-kind">{row.title}</span>
+            <span class="tl-time">{fmtClock(event.ts)}</span>
+            {row.status ? (
+              <span class={'pill ' + (row.statusOk ? 'ok' : 'warn')}>{row.status}</span>
+            ) : null}
+            <span class="tl-chev" aria-hidden="true" />
+          </span>
+          <span class="tl-value">{row.primary}</span>
+          {row.soc ? <SocBar soc={row.soc} kind={kind} /> : null}
+          {row.sub.length ? (
+            <span class="tl-sub">
+              {row.sub.map((text, index) => (
+                <span key={index}>{text}</span>
+              ))}
+            </span>
           ) : null}
-          <span class="tl-chev" aria-hidden="true" />
-        </div>
-        <div class="tl-value">{row.primary}</div>
-        {row.soc ? <SocBar soc={row.soc} kind={kind} /> : null}
-        {row.sub.length ? (
-          <div class="tl-sub">
-            {row.sub.map((text, index) => (
-              <span key={index}>{text}</span>
-            ))}
-          </div>
-        ) : null}
+        </button>
         {open ? (
           <div class="tl-det">
             {detailEls}
             {onOpenDetail ? (
-              <button
-                type="button"
-                class="tl-curve"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  onOpenDetail(event);
-                }}
-              >
-                {t('hist_detail_curves')}
-              </button>
+              <SessionPreview preview={preview} onOpen={() => onOpenDetail(event)} t={t} />
             ) : null}
           </div>
         ) : null}

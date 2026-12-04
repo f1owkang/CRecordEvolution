@@ -4,55 +4,13 @@ import { ChartSurface } from '../ui/ChartSurface.jsx';
 import { ascByTs, pickPairs, svgTsLine } from '../charts.js';
 import { fmtFix, fmtInt, fmtTs } from '../core.js';
 import {
+  SESSION_SERIES,
+  samplePowerW,
   sessionScreenDomain,
   sessionScreenSegments,
   sessionScreenTotals,
 } from './sessionDetailModel.js';
 import { toTimelineRow } from './timeline.jsx';
-
-const SERIES = [
-  {
-    field: 'power_w',
-    label: 'sd_power',
-    color: 'var(--data-power)',
-    divisor: 1,
-    unit: ' W',
-    digits: 1,
-    note: 'sd_power_basis',
-  },
-  {
-    field: 'current_ua',
-    label: 'sd_current',
-    color: 'var(--data-current)',
-    ref: 0,
-    divisor: 1e6,
-    unit: ' A',
-    digits: 2,
-  },
-  {
-    field: 'voltage_uv',
-    label: 'sd_voltage',
-    color: 'var(--data-voltage)',
-    divisor: 1e6,
-    unit: ' V',
-    digits: 2,
-  },
-  {
-    field: 'temp_c',
-    label: 'sd_temp',
-    color: 'var(--data-temp)',
-    divisor: 1,
-    unit: ' °C',
-    digits: 0,
-  },
-  { field: 'cap', label: 'sd_soc', color: 'var(--data-soc)', divisor: 1, unit: '%', digits: 0 },
-];
-
-// 历史采样保存电流幅值；只用同一采样的有效电压与电流换算功率。
-function samplePowerW({ current_ua, voltage_uv }) {
-  if (!Number.isFinite(current_ua) || !Number.isFinite(voltage_uv) || voltage_uv <= 0) return null;
-  return Math.abs(current_ua) * (voltage_uv / 1e12);
-}
 
 // 序列读数统一走这里：SOC 用整数，电流/电压/功率保留各自小数位。
 function seriesValue(point, config) {
@@ -136,7 +94,7 @@ function SessionCharts({ samples, screenSummary, screenDomain, lang, t }) {
   );
   const series = useMemo(
     () =>
-      SERIES.map((config) => ({
+      SESSION_SERIES.map((config) => ({
         ...config,
         points: pickPairs(seriesSamples, 'ts', config.field).filter(
           // temp_c=0 表示该拍没读到温度，不是 0℃；不画假点（负温度合法）。

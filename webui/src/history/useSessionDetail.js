@@ -1,30 +1,47 @@
-import { useState } from 'preact/hooks';
-import { runJsonDoc } from '../core.js';
-import { buildSessionCmd } from './historyCommand.js';
+import { useMemo, useState } from 'preact/hooks';
+import { createSessionReader } from './sessionReader.js';
 
-// 记录、趋势和健康证据都验证返回的是请求的那条记录。
-export function useSessionDetail() {
+const LOADING = { busy: true, err: null, doc: null };
+
+// 展开的记录和完整弹层复用读取；手动刷新后下一次打开会重新读取。
+export function useSessionDetail(reloadKey) {
+  const readSession = useMemo(() => createSessionReader(), [reloadKey]);
   const [detail, setDetail] = useState(null);
+  const [preview, setPreview] = useState(null);
+  const currentPreview = preview?.reader === readSession ? preview : null;
 
-  function openDetail(event) {
-    const cmd = buildSessionCmd(event?.ts, event?.kind);
-    if (!cmd) return;
-    const pending = { busy: true, err: null, doc: null };
-    setDetail(pending);
-    runJsonDoc(cmd, { samples: 'array' }).then(function (res) {
-      const record = res.doc?.[event.kind];
-      const sameRecord =
-        event.kind === 'charge'
-          ? record?.end_ts === event.ts &&
-            (event.charge?.start_ts == null || record.start_ts === event.charge.start_ts)
-          : record?.ts === event.ts;
-      const next =
-        res.error || !sameRecord
-          ? { busy: false, err: res.error || { key: 'sd_error' }, doc: null }
-          : { busy: false, err: null, doc: res.doc };
-      setDetail((current) => (current === pending ? next : current));
+  function showPreview(event, request = event && readSession(event)) {
+    if (!event) {
+      setPreview(null);
+      return;
+    }
+    const pending = { event, request, reader: readSession, result: LOADING };
+    setPreview(pending);
+    request.then((result) => {
+      setPreview((current) => (current === pending ? { ...pending, result } : current));
     });
   }
 
-  return { detail, openDetail, closeDetail: () => setDetail(null) };
+  function openDetail(event) {
+    const source = currentPreview?.event === event ? currentPreview : null;
+    if (source?.result.doc) {
+      setDetail(source.result);
+      return;
+    }
+    const request = source?.result.busy ? source.request : readSession(event);
+    if (source?.result.err) showPreview(event, request);
+    const pending = { ...LOADING };
+    setDetail(pending);
+    request.then((result) => {
+      setDetail((current) => (current === pending ? result : current));
+    });
+  }
+
+  return {
+    detail,
+    preview: currentPreview,
+    showPreview,
+    openDetail,
+    closeDetail: () => setDetail(null),
+  };
 }

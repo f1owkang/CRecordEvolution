@@ -100,6 +100,15 @@ function chartBase(w, h) {
   );
 }
 
+// 沿实际折线封闭面积，CSS 负责渐隐；整块填充不参与点按命中。
+function lineArea(path, pts, w, h, color) {
+  const startX = (pts[0].x * w).toFixed(1);
+  const endX = (pts[pts.length - 1].x * w).toFixed(1);
+  const base = h - 0.5;
+  if (startX === endX) return '';
+  return `<path class="chart-area" d="${path}L${endX},${base}L${startX},${base}Z" style="fill:${color}"/>`;
+}
+
 function dotEl(x, y, colorVar) {
   return (
     '<circle cx="' +
@@ -264,12 +273,14 @@ function svgLine(data, w, h, color, trend, sel) {
       ptsToPath(trendPts.map(toXY), w, h) +
       '" fill="none" style="stroke:var(--blue)" stroke-width="1.5" stroke-dasharray="6,4" stroke-linecap="round"/>';
   }
+  const path = smoothPath(pts, w, h);
   return (
     svgOpen(w, h) +
     chartBase(w, h) +
+    lineArea(path, pts, w, h, color) +
     overlay +
     '<path d="' +
-    smoothPath(pts, w, h) +
+    path +
     '" fill="none" style="stroke:' +
     color +
     '" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>' +
@@ -479,8 +490,8 @@ function svgBars(data, w, h, color, sel, dimColor) {
 // ts→key 通用曲线：自动 min/max 归一化；refY 有效时纳入取值范围并以虚线画出参考线；
 // domain 给出时强制使用同一时间横轴（会话详情的统一时间轴：某条序列缺采样点时，
 // 游标仍与其它图对齐）；仅 1 点渲染单点（含参考线）。
-// sel 有效时额外画一条贯穿全高的垂直游标，和选中的数据点同步。
-function svgTsLine(data, w, h, color, key, refY, sel, domain) {
+// sel 有效时绘制垂直游标；compact 只保留轮廓线或单点。
+function svgTsLine(data, w, h, color, key, refY, sel, domain, compact) {
   const raw = pickPairs(Array.isArray(data) ? data : [], 'ts', key);
   if (!raw.length) return '';
   raw.sort(function (a, b) {
@@ -503,6 +514,15 @@ function svgTsLine(data, w, h, color, key, refY, sel, domain) {
   function toXY(p) {
     return { x: spanPad(normPt(p.x, tx.min, tx.max)), y: spanPad(normPt(p.y, ty.min, ty.max)) };
   }
+  const pts = raw.map(toXY);
+  const path = smoothPath(pts, w, h);
+  const stroke = path
+    ? `<path d="${path}" fill="none" style="stroke:${color}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>`
+    : '';
+  if (compact) {
+    const first = pts[0];
+    return svgOpen(w, h) + (stroke || dotEl(first.x * w, (1 - first.y) * h, color)) + '</svg>';
+  }
   let refLine = '';
   if (hasRef) {
     const ry = ((1 - toXY({ x: 0, y: refY }).y) * h).toFixed(1);
@@ -517,7 +537,6 @@ function svgTsLine(data, w, h, color, key, refY, sel, domain) {
       ry +
       '" style="stroke:var(--chart-ref)" stroke-width="1.5" stroke-dasharray="5,4"/>';
   }
-  let body;
   // 数据点标记 + 透明命中圈（点按看详情），与折线同色
   const si = selIndex(sel, raw.length);
   let marks = '',
@@ -555,20 +574,10 @@ function svgTsLine(data, w, h, color, key, refY, sel, domain) {
       color +
       '" pointer-events="none"/>';
   }
-  if (raw.length >= 2) {
-    body =
-      '<path d="' +
-      smoothPath(raw.map(toXY), w, h) +
-      '" fill="none" style="stroke:' +
-      color +
-      '" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>' +
-      cursor +
-      marks +
-      ring;
-  } else {
-    body = cursor + marks + ring;
-  }
-  return svgOpen(w, h) + chartBase(w, h) + refLine + body + '</svg>';
+  const area = path ? lineArea(path, pts, w, h, color) : '';
+  return (
+    svgOpen(w, h) + chartBase(w, h) + area + refLine + stroke + cursor + marks + ring + '</svg>'
+  );
 }
 
 export { pickPairs, ascByTs, svgLine, svgScatter, svgEvidence, svgBars, svgTsLine };

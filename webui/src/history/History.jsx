@@ -90,6 +90,7 @@ function HistoryBody(props) {
         busy={historyListBusy(loading, err)}
         error={flags.pagingError}
         openKey={props.openKey}
+        preview={props.preview}
         onToggleEvent={props.onToggleEvent}
         onOpenDetail={props.onOpenDetail}
         onLoadMore={() => props.load(false)}
@@ -105,20 +106,30 @@ function History({ active, reloadKey }) {
   const { mode, filter, days, changeMode, changeFilter, changeDays } = useHistoryFilters();
   const [openKey, setOpenKey] = useState(null);
   const [openTile, setOpenTile] = useState(null);
-  const { detail, openDetail, closeDetail } = useSessionDetail();
+  const { detail, preview, showPreview, openDetail, closeDetail } = useSessionDetail(reloadKey);
+  function toggleEvent(key, event) {
+    setOpenKey(key);
+    showPreview(event);
+  }
   const { data, loading, loadingMore, err, load } = useHistoryData({
     active: active,
     reloadKey: reloadKey,
     days: days,
     filter: filter,
     mode: mode,
-    onReset: () => setOpenKey(null),
+    onReset: () => toggleEvent(null, null),
   });
   const events = data && Array.isArray(data.events) ? data.events : [];
   const summary = data ? data.summary : null;
   const trends = data && data.trends ? data.trends : {};
   return (
-    <section class={'page' + (active ? ' is-active' : '')} id="page_history" role="tabpanel">
+    <section
+      class={'page' + (active ? ' is-active' : '')}
+      id="page_history"
+      role="tabpanel"
+      aria-labelledby="nav_history"
+      inert={!active}
+    >
       <HistorySummary summary={summary} />
       <HistoryControls
         mode={mode}
@@ -140,9 +151,10 @@ function History({ active, reloadKey }) {
         filter={filter}
         openKey={openKey}
         openTile={openTile}
+        preview={preview}
         load={load}
         onFilter={changeFilter}
-        onToggleEvent={setOpenKey}
+        onToggleEvent={toggleEvent}
         onOpenDetail={openDetail}
         onToggleTile={setOpenTile}
       />

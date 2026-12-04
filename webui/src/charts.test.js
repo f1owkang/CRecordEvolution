@@ -137,6 +137,15 @@ describe('svgLine / svgTsLine / svgScatter 对缺失值降级', () => {
     // 两点 x 归一化后分别落在 5% / 95% 两端：ts=0 的假点不存在。
     expect(svg).toContain('M16.0,');
     expect(svg).toContain('304.0,');
+    expect(svg).toMatch(/class="chart-area" d="M16\.0,[^\"]*L304\.0,109\.5L16\.0,109\.5Z"/);
+  });
+
+  it('只有一个时间坐标时不生成面积图形', () => {
+    const single = [{ ts: 1, mah: 4400 }];
+    expect(svgLine(single, 320, 110, ACCENT)).not.toContain('chart-area');
+    expect(svgTsLine([...single, { ts: 1, mah: 4600 }], 320, 110, ACCENT, 'mah')).not.toContain(
+      'chart-area'
+    );
   });
 
   it('svgTsLine 混有 null 行时只画有效点', () => {
