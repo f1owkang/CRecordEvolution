@@ -268,6 +268,48 @@ func TestCalibrateMidRejectsOutOfWindowImplied(t *testing.T) {
 	}
 }
 
+func TestCalibrateMidUsesOnlyNewBatteryAndUnconsumedSamples(t *testing.T) {
+	r := newPipeRig(t)
+	insertPasses := func(ts int64, passes int) {
+		t.Helper()
+		for _, row := range mkMidPasses(ts, passes, 30, 90, 5000, 4_000_000, 15) {
+			if err := r.st.InsertSample(row.TS, row.UA, row.UV, row.Cap, 0); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	insertPasses(tickBaseTs-86400, 3)
+	gen, err := r.st.NewBatteryProfile(tickBaseTs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.p.onBatteryProfileChanged(gen)
+	if err := r.st.KVSet(kvKeyEmaUAh, "4000000"); err != nil {
+		t.Fatal(err)
+	}
+
+	insertPasses(tickBaseTs+60, 1)
+	calTs := tickBaseTs + 86400
+	r.p.calibrateMid(calTs)
+	if ema := kvInt(r.st, kvKeyEmaUAh); ema != 4_000_000 {
+		t.Fatalf("新档案覆盖不足时估算应仍为 4000 mAh，实际 %d µAh", ema)
+	}
+
+	insertPasses(calTs+60, 2)
+	calTs += 86400
+	r.p.calibrateMid(calTs)
+	ema := kvInt(r.st, kvKeyEmaUAh)
+	if ema <= 4_000_000 || kvInt(r.st, kvMidCalTs) != calTs {
+		t.Fatalf("三次新档案穿越应采信，估算 %d µAh", ema)
+	}
+
+	insertPasses(calTs+60, 1)
+	r.p.calibrateMid(calTs + 2*86400)
+	if got := kvInt(r.st, kvKeyEmaUAh); got != ema || kvInt(r.st, kvMidCalTs) != calTs {
+		t.Fatalf("隔天增加一次穿越不应重用已采信的穿越，估算 %d→%d µAh", ema, got)
+	}
+}
+
 func TestSettleAppliesMidCalibrationOncePerDay(t *testing.T) {
 	r := newPipeRig(t)
 	// 预置 EMA=5300 与 3 次诚实穿越（5000 mAh），埋在会话时间之前

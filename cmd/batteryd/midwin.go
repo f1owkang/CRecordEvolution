@@ -3,6 +3,7 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"strconv"
 
@@ -25,49 +26,55 @@ func MidImplied(rows []SampleRow, lo, hi int) (int64, bool) {
 	return midwin.Implied(rows, lo, hi)
 }
 
-// calibrateMid 结算采信后的中段校准装配：至多每日一次；EMA 未初始化或覆盖
-// 不足时静默跳过。混合沿用部分会话权重（1/10），量级保守且与既有语义一致。
-// 任何失败只落 events，绝不影响结算主链路。
+// calibrateMid 只使用当前档案、上次采信之后的样本。采信水位与 EMA 一起提交，
+// 写入失败时仍可用同一批样本重试。校准错误不影响已提交的充电会话。
 func (p *Pipeline) calibrateMid(now int64) {
-	if now-kvInt(p.st, kvMidCalTs) < midCalGapSecs {
-		return
-	}
-	ema := kvInt(p.st, kvKeyEmaUAh)
-	if ema <= 0 {
-		return
-	}
-	rows, err := p.st.SamplesRange(0, now)
+	var detail string
+	err := p.st.withBatteryProfile(p.batteryGen, func(tx batteryProfileTx) error {
+		last, _, err := txKVInt(tx.Tx, kvMidCalTs)
+		if err != nil || now-last < midCalGapSecs {
+			return err
+		}
+		ema, _, err := txKVInt(tx.Tx, kvKeyEmaUAh)
+		if err != nil || ema <= 0 {
+			return err
+		}
+		start, _, err := txKVInt(tx.Tx, kvBatteryGenTs)
+		if err != nil {
+			return err
+		}
+		rows, err := queryAll(tx, `SELECT `+sampleColumns+` FROM samples
+			WHERE ts > ? AND ts <= ? ORDER BY ts`, scanSample, max(start, last), now)
+		if err != nil {
+			return err
+		}
+		mid, ok := MidImplied(rows, midWinLo, midWinHi)
+		if !ok || mid <= 0 {
+			return nil
+		}
+		if !capacityInWindow(mid, p.designUAh) {
+			return tx.InsertEvent("mid_cal_skip", fmt.Sprintf("mid=%d 超出窗口", mid))
+		}
+		blended := emaBlend(ema, mid, 0)
+		for _, pair := range []struct {
+			key   string
+			value int64
+		}{
+			{kvKeyEmaUAh, blended}, {kvMidImpliedUAh, mid},
+			{kvMidImpliedTs, now}, {kvMidCalTs, now},
+		} {
+			if err := tx.KVSet(pair.key, strconv.FormatInt(pair.value, 10)); err != nil {
+				return err
+			}
+		}
+		detail = fmt.Sprintf("mid=%d ema=%d→%d", mid, ema, blended)
+		return tx.InsertEvent("mid_cal", detail)
+	})
 	if err != nil {
-		_ = p.st.InsertEvent("mid_cal_fail", err.Error())
-		return
+		if !errors.Is(err, errBatteryProfileChanged) {
+			_ = p.st.InsertEvent("mid_cal_fail", err.Error())
+		}
+	} else if detail != "" {
+		p.log("[校准] 中段分窗(%d~%d%%) 按1/10权重并入（%s）", midWinLo, midWinHi, detail)
 	}
-	mid, ok := MidImplied(rows, midWinLo, midWinHi)
-	if !ok || mid <= 0 {
-		return
-	}
-	// 与会话通道同口径的合理性门控：中段隐含值来自电量计差分（无电量计读数才
-	// 回退积分），同样会吃到量纲误判/脏样本（1000 倍误乘可把隐含值推到设计容量
-	// 的 1.5 倍），不设门则这条旁路能把无界垃圾灌进用户可见的实测值。
-	if !capacityInWindow(mid, p.designUAh) {
-		p.log("[校准] 中段分窗(%d~%d%%) 隐含=%dmAh 超出设计容量窗口，不采信",
-			midWinLo, midWinHi, mid/1000)
-		_ = p.st.InsertEvent("mid_cal_skip", fmt.Sprintf("mid=%d 超出窗口", mid))
-		return
-	}
-	blended := emaBlend(ema, mid, 0)
-	if err := p.st.KVSet(kvKeyEmaUAh, strconv.FormatInt(blended, 10)); err != nil {
-		_ = p.st.InsertEvent("mid_cal_fail", err.Error())
-		return
-	}
-	// 留给通道互检（checkQuality）作对照口径：值与最近更新时间成对落盘，
-	// 互检据此判时效（超保留窗口的旧值不参与互检）。先写值再写 ts；ts 写失败
-	// 只留痕，不影响校准主链路。
-	_ = p.st.KVSet(kvMidImpliedUAh, strconv.FormatInt(mid, 10))
-	if err := p.st.KVSet(kvMidImpliedTs, strconv.FormatInt(now, 10)); err != nil {
-		_ = p.st.InsertEvent("mid_cal_fail", "写 mid_implied_ts 失败："+err.Error())
-	}
-	_ = p.st.KVSet(kvMidCalTs, strconv.FormatInt(now, 10))
-	p.log("[校准] 中段分窗(%d~%d%%) 隐含=%dmAh，按1/10权重并入（%d→%d）",
-		midWinLo, midWinHi, mid/1000, ema/1000, blended/1000)
-	_ = p.st.InsertEvent("mid_cal", fmt.Sprintf("mid=%d ema=%d→%d", mid, ema, blended))
 }
