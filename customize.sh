@@ -193,33 +193,48 @@ if [ "$inplace" = 1 ]; then
 	say "$(L "恢复模式安装：无法判断降级/跨通道，旧数据不会保留" "In-place install: cannot detect downgrade/channel; previous data will not be kept")"
 fi
 
-# 保留旧学习数据：旧 daemon 仍在跑并写 WAL 库，直接 cp 会拿到
-# 「主库 + 半截 WAL」的撕裂状态。流程改为：
-#   1. 按锁文件 pid 发 SIGTERM，轮询确认进程真正退出（最多 10s），仍存活才 SIGKILL；
-#   2. 非数据库文件直接复制，数据库本身用 `batteryd backup` 做 SQLite 一致性
-#      快照（VACUUM INTO）并校验完整性 + 会话行数；
-#   3. 任一步失败即 abort，旧模块与旧数据原样保留（管理器不会替换模块目录）。
-# 复制先落到临时目录、成功后再整体替换，绝不让半份 data 变成正式库。
+# 先停下旧采集器，把已校验的 SQLite 快照和其它数据放入暂存目录。
+# 暂存失败时恢复原来在运行的采集服务，再交给管理器中止升级。
 kept=0
+restart_old=0
+old_collector_running()
+{
+	[ "$(readlink "/proc/$oldpid/exe" 2>/dev/null)" = "$oldmod/bin/batteryd" ] &&
+		grep -q 'batteryd' "/proc/$oldpid/cmdline" 2>/dev/null
+}
+
+abort_data_upgrade()
+{
+	rm -rf "$tmpdata" 2>/dev/null
+	if [ "$restart_old" = 1 ]; then
+		if [ -r "$oldmod/service.sh" ]; then
+			nohup /system/bin/sh "$oldmod/service.sh" </dev/null >/dev/null 2>&1 &
+		else
+			nohup "$oldmod/bin/batteryd" daemon </dev/null >/dev/null 2>&1 &
+		fi
+	fi
+	die "$1"
+}
 if [ "$inplace" = 0 ] && [ -d "$oldmod/data" ]; then
 	oldpid=`cat "$oldmod/data/batteryd.lock" 2>/dev/null | tr -d '\r\n'`
 	case "$oldpid" in
 	''|*[!0-9]*) ;;
 	*)
-		if [ -r "/proc/$oldpid/cmdline" ] && grep -q 'batteryd' "/proc/$oldpid/cmdline" 2>/dev/null; then
+		if old_collector_running; then
 			kill -TERM "$oldpid" 2>/dev/null
 			_n=0
-			while [ "$_n" -lt 10 ] && [ -d "/proc/$oldpid" ]; do
+			while [ "$_n" -lt 10 ] && old_collector_running; do
 				sleep 1
 				_n=$((_n + 1))
 			done
-			if [ -d "/proc/$oldpid" ]; then
+			if old_collector_running; then
 				kill -KILL "$oldpid" 2>/dev/null
 				sleep 1
 			fi
-			if [ -d "/proc/$oldpid" ]; then
+			if old_collector_running; then
 				die "$(L "旧采集进程仍在运行，已中止安装" "Previous collector is still running; install aborted")"
 			fi
+			restart_old=1
 		fi
 		;;
 	esac
@@ -248,12 +263,10 @@ if [ "$inplace" = 0 ] && [ -d "$oldmod/data" ]; then
 		fi
 	fi
 	if [ "$ok" != 1 ]; then
-		rm -rf "$tmpdata" 2>/dev/null
-		die "$(L "历史数据备份失败，已中止安装（旧数据未改动）" "Backup of existing data failed; install aborted (previous data untouched)")"
+		abort_data_upgrade "$(L "历史数据备份失败，已中止安装（旧数据未改动）" "Backup of existing data failed; install aborted (previous data untouched)")"
 	fi
 	if ! rm -rf "$MODPATH/data" 2>/dev/null || ! mv "$tmpdata" "$MODPATH/data" 2>/dev/null; then
-		rm -rf "$tmpdata" 2>/dev/null
-		die "$(L "写入数据目录失败，已中止安装（旧数据未改动）" "Failed to write data directory; install aborted (previous data untouched)")"
+		abort_data_upgrade "$(L "写入数据目录失败，已中止安装（旧数据未改动）" "Failed to write data directory; install aborted (previous data untouched)")"
 	fi
 	kept=1
 fi
