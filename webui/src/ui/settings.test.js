@@ -12,13 +12,24 @@ describe('exportOutcome 数据导出结果', () => {
     expect(out.text).toContain('export-1.json');
     expect(out.message).toBe(null);
   });
-  it('失败/空输出 → export_fail 错误 key', () => {
-    [null, { errno: 1, stdout: '' }, { errno: 0, stdout: '   ' }].forEach(function (r) {
+  it('已确认失败 → export_fail 错误 key', () => {
+    [null, { errno: 1, stdout: '' }].forEach(function (r) {
       const out = exportOutcome(r);
       expect(out.error).toBe(true);
       expect(out.message).toEqual({ key: 'export_fail' });
       expect(out.text).toBe('');
     });
+  });
+  it('回执丢失或成功回执缺少文件路径 → 结果未确认', () => {
+    for (const result of [
+      { errno: -1, unconfirmed: true },
+      { errno: 0, stdout: '  ' },
+    ]) {
+      expect(exportOutcome(result)).toMatchObject({
+        error: false,
+        message: { key: 'export_unconfirmed' },
+      });
+    }
   });
 });
 

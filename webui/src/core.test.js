@@ -193,16 +193,44 @@ describe('parseJsonResult 协议与结构校验', () => {
     expect(Array.isArray(ok.doc.events)).toBe(true);
   });
 
-  it('副作用命令在观察窗超时后不再降级重发', async () => {
+  it('导出第 5 秒回调成功，只派发一次', async () => {
     vi.useFakeTimers();
-    const exec = vi.fn(function () {
-      return null; // cbName 形式不回调 → 观察窗超时
+    const exec = vi.fn((cmd, options, name) => {
+      setTimeout(() => window[name](0, 'export-1.db', ''), 5000);
     });
     installHost(exec);
-    const pending = run('batteryd once', { sideEffect: true });
-    await vi.advanceTimersByTimeAsync(CB_OBSERVE_MS + 500);
-    const result = await pending;
-    expect(result.errno).toBe(-1);
+    const pending = run('batteryd export --format sqlite', { sideEffect: true });
+    await vi.advanceTimersByTimeAsync(5000);
+    await expect(pending).resolves.toMatchObject({ errno: 0, stdout: 'export-1.db' });
+    expect(exec).toHaveBeenCalledTimes(1);
+    expect(cbNames()).toEqual([]);
+  });
+
+  it.each(['回执丢失', '回执拒绝', '接单后抛错'])('导出%s时结果未确认，无重发', async (mode) => {
+    vi.useFakeTimers();
+    const exec = vi.fn(() => {
+      if (mode === '接单后抛错') throw new Error('bridge disconnected');
+      if (mode === '回执拒绝') return Promise.reject(new Error('disconnected'));
+    });
+    installHost(exec);
+    const pending = run('batteryd export --format sqlite', { sideEffect: true });
+    await vi.advanceTimersByTimeAsync(15000);
+    await expect(pending).resolves.toMatchObject({ errno: -1, unconfirmed: true });
+    expect(exec).toHaveBeenCalledTimes(1);
+    expect(cbNames()).toEqual([]);
+  });
+
+  it('从只读请求识别 directCb 后，直接用该传输导出一次', async () => {
+    vi.useFakeTimers();
+    const exec = vi.fn((cmd, callback) => {
+      if (typeof callback === 'function') callback(0, 'ok', '');
+    });
+    installHost(exec);
+    const probe = run('batteryd json');
+    await vi.advanceTimersByTimeAsync(CB_OBSERVE_MS + 1000);
+    await expect(probe).resolves.toMatchObject({ errno: 0 });
+    exec.mockClear();
+    await expect(run('batteryd export', { sideEffect: true })).resolves.toMatchObject({ errno: 0 });
     expect(exec).toHaveBeenCalledTimes(1);
   });
 });

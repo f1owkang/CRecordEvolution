@@ -180,9 +180,13 @@ function fmtShortDate(lang, ts) {
 }
 
 function normalize(a, b, c) {
-  if (a && typeof a === 'object' && ('errno' in a || 'stdout' in a)) return a;
+  if (a && typeof a === 'object') {
+    return a.errno != null && a.errno !== '' && Number.isFinite(Number(a.errno))
+      ? a
+      : { errno: -1 };
+  }
   return {
-    errno: Number(a) || 0,
+    errno: a == null || a === '' || !Number.isFinite(Number(a)) ? -1 : Number(a),
     stdout: b == null ? '' : String(b),
     stderr: c == null ? '' : String(c),
   };
@@ -236,7 +240,7 @@ function requestEdgeToEdge() {
 //    不再傻等回调；没有返回 thenable 才进观察窗，给回调型宿主留 CB_OBSERVE_MS。
 // 2. window[name] 是全局回调，任何一次 settle（成功/失败/被放弃/总超时）都必须删掉，
 //    否则泄漏在全局；run() 通过 setRelease 注册最终清理，覆盖总超时与后续传输成功。
-function cbNameExec(host, cmd, setRelease) {
+function cbNameExec(host, cmd, setRelease, singleDispatch) {
   return new Promise(function (resolve) {
     const name = '__cr_cb_' + Date.now() + '_' + Math.floor(Math.random() * 1e6);
     let done = false;
@@ -261,66 +265,53 @@ function cbNameExec(host, cmd, setRelease) {
       resolve(result);
     }
 
-    // 最终 settle（总超时或后续传输成功）时由 run() 统一兜底清理。
-    if (setRelease) setRelease(cleanup);
+    setRelease(function () {
+      done = true;
+      clearTimeout(observeTimer);
+      cleanup();
+    });
     window[name] = function (errno, stdout, stderr) {
-      finish(normalize(errno, stdout, stderr));
+      const result = normalize(errno, stdout, stderr);
+      if (!singleDispatch || Number(result.errno) !== -1) finish(result);
     };
 
     let ret;
     try {
       ret = host.exec(cmd, '{}', name);
     } catch (e) {
-      finish({ errno: -1, stdout: '', stderr: String(e), dispatched: false });
+      finish({ errno: -1, stdout: '', stderr: String(e) });
       return;
     }
     if (ret && typeof ret.then === 'function') {
       // promise-only 宿主：采纳返回值；null/非对象按 errno -1 交棒下一种传输。
       ret.then(
         function (r) {
-          finish(r && typeof r === 'object' ? normalize(r) : { errno: -1, stdout: '', stderr: '' });
+          const result = r && typeof r === 'object' ? normalize(r) : { errno: -1 };
+          if (!singleDispatch || Number(result.errno) !== -1) finish(result);
         },
         function () {
-          finish({ errno: -1, stdout: '', stderr: '' });
+          if (!singleDispatch) finish({ errno: -1, stdout: '', stderr: '' });
         }
       );
       return;
     }
     // 回调型宿主可能在 exec 内同步回包，此时已经 finish，不能再留一个空转的观察窗计时器。
-    if (done) return;
-    // 回调型宿主：观察窗内回调优先（回调到达即 finish 并清掉计时器），窗内没回包就交棒。
+    if (done || singleDispatch) return;
+    // 只读请求可在观察窗后尝试其它传输；写入请求一直等到总超时。
     observeTimer = setTimeout(function () {
       observeTimer = 0;
-      // dispatched=true：命令已交给宿主，只是回调没回来。副作用命令据此不再
-      // 降级到 promise/direct 传输，避免同一条命令被重复执行。
-      finish({ errno: -1, stdout: '', stderr: 'observe_timeout', dispatched: true });
+      finish({ errno: -1, stdout: '', stderr: 'observe_timeout' });
     }, CB_OBSERVE_MS);
   });
 }
 
 function promiseExec(host, cmd) {
-  return new Promise(function (resolve) {
-    let p;
-    try {
-      p = host.exec(cmd);
-    } catch (e) {
-      resolve(null);
-      return;
-    }
-    if (p && typeof p.then === 'function') {
-      p.then(
-        function (r) {
-          resolve(r && typeof r === 'object' ? normalize(r) : { errno: -1, dispatched: true });
-        },
-        function () {
-          resolve({ errno: -1, dispatched: true });
-        }
-      );
-    } else {
-      // 调用已发出但没返回 thenable：同样视为已派发，副作用命令不再重试。
-      resolve({ errno: -1, dispatched: true });
-    }
-  });
+  return Promise.resolve()
+    .then(() => host.exec(cmd))
+    .then(
+      (result) => (result && typeof result === 'object' ? normalize(result) : null),
+      () => null
+    );
 }
 
 function directCbExec(host, cmd) {
@@ -330,16 +321,19 @@ function directCbExec(host, cmd) {
         resolve(normalize(a, b, c));
       });
     } catch (e) {
-      resolve({ errno: -1, dispatched: false });
+      resolve(null);
     }
   });
 }
+
+// 只读请求成功后记录宿主传输；写入命令直接选用该传输，最多派发一次。
+const hostTransports = new WeakMap();
+const execTransports = [cbNameExec, promiseExec, directCbExec];
 
 function run(cmd, opts) {
   const host = pickHost();
   if (!host) return Promise.resolve({ errno: -1, nohost: true, stdout: '', stderr: '' });
   const sideEffect = !!(opts && opts.sideEffect);
-  const kinds = [cbNameExec, promiseExec, directCbExec];
   return new Promise(function (resolve) {
     let settled = false;
     let timer = 0;
@@ -369,25 +363,32 @@ function run(cmd, opts) {
       resolve(result);
     }
 
+    const unconfirmed = { errno: -1, stdout: '', stderr: 'timeout', unconfirmed: true };
     timer = setTimeout(function () {
-      settle({ errno: -1, stdout: '', stderr: 'timeout' });
+      settle(sideEffect ? unconfirmed : { errno: -1, stdout: '', stderr: 'timeout' });
     }, TIMEOUT_MS);
+
+    if (sideEffect) {
+      const transport = hostTransports.get(host) || cbNameExec;
+      transport(host, cmd, setRelease, true).then(
+        function (r) {
+          settle(r && Number(r.errno) !== -1 ? r : unconfirmed);
+        },
+        () => settle(unconfirmed)
+      );
+      return;
+    }
 
     function attempt(i) {
       if (settled) return;
-      kinds[i](host, cmd, setRelease).then(function (r) {
+      execTransports[i](host, cmd, setRelease).then(function (r) {
         if (settled) return;
         if (r && Number(r.errno) !== -1) {
+          hostTransports.set(host, execTransports[i]);
           settle(r);
           return;
         }
-        // 副作用命令：只要上一种传输已把命令派发给宿主（可能仍在执行），
-        // 就不再换传输重发；只有「宿主不支持、同步抛错」才允许降级。
-        if (sideEffect && r && r.dispatched) {
-          settle({ errno: -1, stdout: '', stderr: 'timeout' });
-          return;
-        }
-        if (i + 1 < kinds.length) {
+        if (i + 1 < execTransports.length) {
           setTimeout(function () {
             attempt(i + 1);
           }, 350);

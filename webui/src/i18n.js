@@ -185,6 +185,7 @@ const LANGS = {
     export_db: 'SQLite 快照',
     export_busy: '导出中…',
     export_fail: '导出失败，请检查数据目录权限',
+    export_unconfirmed: '导出结果未确认，请查看数据目录',
     export_hint: '文件保存在模块 data/ 目录，路径见下方输出',
     // 设置页：诊断信息复制（已脱敏）
     settings_diag: '诊断信息',
@@ -548,6 +549,7 @@ const LANGS = {
     export_db: 'SQLite snapshot',
     export_busy: 'Exporting…',
     export_fail: 'Export failed; check data directory permissions',
+    export_unconfirmed: 'Export result unconfirmed. Check the data directory.',
     export_hint: 'Files are saved under the module data directory; the path is shown below',
     // Settings: diagnostics copy (redacted)
     settings_diag: 'Diagnostics',

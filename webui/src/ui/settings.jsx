@@ -1,4 +1,4 @@
-import { useState } from 'preact/hooks';
+import { useRef, useState } from 'preact/hooks';
 import { useTr } from './context.js';
 import { Seg, SetGroup, SetStack, SetRow } from './components.jsx';
 import {
@@ -177,7 +177,10 @@ function deviceItems(doc, t) {
 // 切语言后错误提示立即更新；导出文件固定在模块 data/ 目录（后端生成路径）。
 function exportOutcome(result) {
   const out = String((result && result.stdout) || '').trim();
-  if (!result || Number(result.errno) !== 0 || !out) {
+  if (result?.unconfirmed || (Number(result?.errno) === 0 && !out)) {
+    return { busy: false, message: { key: 'export_unconfirmed' }, text: '', error: false };
+  }
+  if (!result || Number(result.errno) !== 0) {
     return { busy: false, message: { key: 'export_fail' }, text: '', error: true };
   }
   return { busy: false, message: null, text: out, error: false };
@@ -186,10 +189,13 @@ function exportOutcome(result) {
 // 导出按钮共用一条互斥状态：同一时刻只允许一个导出在途，避免重复写文件。
 function useExport() {
   const [exp, setExp] = useState({ busy: false, message: null, text: '', error: false });
+  const inFlight = useRef(false);
   function triggerExport(cmd) {
-    if (exp.busy) return;
+    if (inFlight.current) return;
+    inFlight.current = true;
     setExp({ busy: true, message: null, text: '', error: false });
     run(cmd, { sideEffect: true }).then(function (r) {
+      inFlight.current = false;
       setExp(exportOutcome(r));
     });
   }
@@ -226,7 +232,10 @@ function exportItem(t, exp, onExport) {
       ) : exp.text ? (
         <div class="export-msg">{exp.text}</div>
       ) : exp.message ? (
-        <div class="export-msg is-err" role="alert">
+        <div
+          class={'export-msg' + (exp.error ? ' is-err' : '')}
+          role={exp.error ? 'alert' : 'status'}
+        >
           {t(exp.message.key, exp.message.vars)}
         </div>
       ) : null}

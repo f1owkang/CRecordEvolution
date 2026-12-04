@@ -467,6 +467,10 @@ window.ksu = {
     var errno = 0;
     if (cmd.indexOf('batteryd json') >= 0) out = JSON.stringify(D.json);
     else if (cmd.indexOf('batteryd diag') >= 0) out = D.diag;
+    else if (cmd.indexOf('batteryd export') >= 0) {
+      if (window.__crExportLost) return Promise.reject(new Error('result channel closed'));
+      out = 'Export saved: export-smoke.db';
+    }
     else if (cmd.indexOf('batteryd history') >= 0) {
       // 冒烟可打开 __crHistoryFail 模拟「加载更早」失败，用于错误行与重试断言。
       if (window.__crHistoryFail) { errno = 1; out = 'history failed'; }
@@ -499,7 +503,7 @@ window.ksu = {
     setTimeout(function () {
       var fn = typeof cb === 'string' ? window[cb] : (typeof opts === 'function' ? opts : cb);
       if (typeof fn === 'function') fn(errno, out, errno ? (out || 'no file') : '');
-    }, 15);
+    }, cmd.indexOf('batteryd export') >= 0 ? 5000 : 15);
   }
 };
 `;
@@ -2032,6 +2036,25 @@ try {
   );
   await page.locator('#export-csv').scrollIntoViewIfNeeded();
   await shotNoScroll(page, 'settings-export.png');
+  await page.locator('#export-db').click();
+  await page.getByText('Export saved: export-smoke.db', { exact: true }).waitFor({ timeout: 7000 });
+  check(
+    (await page.evaluate(
+      () => window.__crCommands.filter((cmd) => cmd.includes('batteryd export')).length
+    )) === 1,
+    '设置：第 5 秒回调成功，导出只派发一次'
+  );
+  await page.evaluate(() => {
+    window.__crExportLost = true;
+  });
+  await page.locator('#export-db').click();
+  await page.getByText('Export result unconfirmed.', { exact: false }).waitFor({ timeout: 17000 });
+  check(
+    (await page.evaluate(
+      () => window.__crCommands.filter((cmd) => cmd.includes('batteryd export')).length
+    )) === 2,
+    '设置：回执丢失显示结果未确认，导出没有重发'
+  );
   check((await page.locator('#page_settings #diag').count()) === 1, '设置：诊断复制按钮');
   await page.locator('#diag').evaluate((el) => el.scrollIntoView({ block: 'center' }));
   await page.click('#page_settings #diag');
