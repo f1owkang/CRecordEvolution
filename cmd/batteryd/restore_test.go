@@ -82,6 +82,13 @@ func TestRestoreReplaceFailureKeepsPreviousRollback(t *testing.T) {
 					t.Fatalf("换入目标 = %s，期待 %s", target, current)
 				}
 				assertSnapshotSessions(t, stage, 4000)
+				for _, path := range []string{target, rollback} {
+					for _, suffix := range snapshotSidecarSuffixes {
+						if _, err := os.Lstat(path + suffix); !errors.Is(err, os.ErrNotExist) {
+							t.Fatalf("换入前应由 SQLite 清理辅助文件 %s：%v", path+suffix, err)
+						}
+					}
+				}
 				return failure
 			}); !errors.Is(err, failure) {
 				t.Fatalf("应返回注入的替换错误，err=%v", err)

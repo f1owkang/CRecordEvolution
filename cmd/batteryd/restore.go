@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"runtime"
 	"strings"
 )
 
@@ -94,41 +93,39 @@ func restoreDatabaseWithReplace(src, dst string, replace func(string, string) er
 			if _, err := writeDatabaseSnapshot(previous, previousRollback, true, copySQLiteSnapshot); err != nil {
 				return 0, fmt.Errorf("保留旧回滚备份失败：%w", err)
 			}
-			if err := closeBeforeWindowsRename(previous); err != nil {
+			if err := previous.Close(); err != nil {
 				return 0, fmt.Errorf("关闭回滚备份失败：%w", err)
 			}
 		} else if !errors.Is(err, os.ErrNotExist) {
 			return 0, fmt.Errorf("读取回滚备份失败：%w", err)
 		}
-		if err := closeBeforeWindowsRename(target); err != nil {
-			return 0, fmt.Errorf("关闭当前数据库失败：%w", err)
-		}
 		if err := replaceSnapshotFile(rollback, rollbackPath, os.Rename); err != nil {
 			return 0, fmt.Errorf("发布恢复前备份失败：%w", err)
+		}
+		// SQLite 可在 EXCLUSIVE 模式下保留回滚日志，关闭连接后才清理。
+		// restore 仍持有 daemon 锁，换入前还会检查目标辅助文件。
+		if err := target.Close(); err != nil {
+			return 0, preservePreviousRollback(previousRollback, rollbackPath, &keepStage,
+				fmt.Errorf("关闭当前数据库失败：%w", err))
 		}
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return 0, fmt.Errorf("读取当前数据库失败：%w", err)
 	}
 	if err := replaceSnapshotFile(stage, dst, replace); err != nil {
-		failure := fmt.Errorf("替换数据库失败：%w", err)
-		if previousRollback != "" {
-			if err := replaceSnapshotFile(previousRollback, rollbackPath, os.Rename); err != nil {
-				keepStage = true
-				return 0, errors.Join(failure, fmt.Errorf("还原回滚备份失败，旧回滚备份保留在 %s：%w", previousRollback, err))
-			}
-		}
-		return 0, failure
+		return 0, preservePreviousRollback(previousRollback, rollbackPath, &keepStage,
+			fmt.Errorf("替换数据库失败：%w", err))
 	}
 	return n, nil
 }
 
-func closeBeforeWindowsRename(db *sql.DB) error {
-	// Windows 的 SQLite 连接会阻止重命名。关闭本连接后，其他占用仍会由
-	// 系统的文件共享检查拒绝。Unix 可以在持有 SQLite 锁时完成替换。
-	if runtime.GOOS == "windows" {
-		return db.Close()
+func preservePreviousRollback(previousRollback, rollbackPath string, keepStage *bool, failure error) error {
+	if previousRollback != "" {
+		if err := replaceSnapshotFile(previousRollback, rollbackPath, os.Rename); err != nil {
+			*keepStage = true
+			return errors.Join(failure, fmt.Errorf("还原回滚备份失败，旧回滚备份保留在 %s：%w", previousRollback, err))
+		}
 	}
-	return nil
+	return failure
 }
 
 func stageRestoreSource(src, dst string) (int64, error) {
