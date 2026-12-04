@@ -3,6 +3,8 @@ package main
 import (
 	"encoding/csv"
 	"encoding/json"
+	"errors"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -24,6 +26,22 @@ func TestParseExportArgs(t *testing.T) {
 		if _, err := parseExportArgs(args); err == nil {
 			t.Fatalf("非法参数 %v 应报错", args)
 		}
+	}
+}
+
+func TestTextExportRejectsDatabasePathsBeforeBootstrap(t *testing.T) {
+	dir := t.TempDir()
+	src := filepath.Join(dir, "data", "battery.db")
+	for _, suffix := range []string{"", "-wal", "-shm", "-journal"} {
+		if err := checkTextExportTarget(src, src+suffix); err == nil {
+			t.Fatalf("应拒绝文本导出到 %s", src+suffix)
+		}
+		if _, err := os.Lstat(src + suffix); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("拒绝前创建了数据库或辅助文件，err=%v", err)
+		}
+	}
+	if err := checkTextExportTarget(src, filepath.Join(dir, "export.csv")); err != nil {
+		t.Fatalf("正常导出目标应允许首次建库：%v", err)
 	}
 }
 
@@ -92,38 +110,5 @@ func TestBuildExportCSVAndJSON(t *testing.T) {
 	b, err := json.Marshal(doc)
 	if err != nil || !strings.Contains(string(b), `"sessions":[`) {
 		t.Fatalf("JSON 序列化失败: %v %s", err, b)
-	}
-}
-
-// 恢复：源库校验后替换目标库，并保留 .before-restore；坏源直接拒绝。
-func TestRestoreDatabase(t *testing.T) {
-	dir := t.TempDir()
-	src := filepath.Join(dir, "src.db")
-	dst := filepath.Join(dir, "dst.db")
-	srcStore := openTestStore(t, src)
-	if _, err := srcStore.InsertSession(Session{StartTs: 1000, EndTs: 2000, Valid: true}); err != nil {
-		t.Fatal(err)
-	}
-	_ = srcStore.Close()
-	dstStore := openTestStore(t, dst)
-	if _, err := dstStore.InsertSession(Session{StartTs: 3000, EndTs: 4000, Valid: true}); err != nil {
-		t.Fatal(err)
-	}
-	_ = dstStore.Close()
-
-	n, err := restoreDatabase(src, dst)
-	if err != nil || n != 1 {
-		t.Fatalf("restoreDatabase = (%d,%v), want (1,nil)", n, err)
-	}
-	if got, err := countSessionsIn(dst); err != nil || got != 1 {
-		t.Fatalf("恢复后会话数 = %d, err=%v", got, err)
-	}
-	if st := openTestStore(t, dst); st == nil {
-		t.Fatal("恢复后的库不可打开")
-	} else {
-		_ = st.Close()
-	}
-	if _, err := restoreDatabase(filepath.Join(dir, "missing.db"), dst); err == nil {
-		t.Fatal("不存在的源库应报错")
 	}
 }

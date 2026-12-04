@@ -1,10 +1,30 @@
 package main
 
 import (
+	"bytes"
+	"database/sql"
+	"errors"
+	"io"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
+
+// copyFile 为回放测试复制已导出的 SQLite 主文件。
+func copyFile(src, dst string) error {
+	in, err := os.Open(src)
+	if err != nil {
+		return err
+	}
+	defer in.Close()
+	out, err := os.OpenFile(dst, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o644)
+	if err != nil {
+		return err
+	}
+	_, copyErr := io.Copy(out, in)
+	return errors.Join(copyErr, out.Close())
+}
 
 // 一致性备份：应生成自包含快照，会话/估算/kv 行数与源库一致且通过完整性检查。
 func TestBackupConsistentSnapshot(t *testing.T) {
@@ -129,4 +149,139 @@ func TestBackupIncludesUncheckpointedWAL(t *testing.T) {
 	defer b.Close()
 	wantKV(t, b, "wal_only", "yes")
 	_ = st.Close()
+}
+
+func TestBackupFailurePreservesPreviousBackup(t *testing.T) {
+	dir := t.TempDir()
+	src := filepath.Join(dir, "battery.db")
+	dst := filepath.Join(dir, "snapshot.db")
+	seedSnapshotSessions(t, src, 1000)
+	if _, err := backupDatabase(src, dst); err != nil {
+		t.Fatal(err)
+	}
+	before := readSnapshotBytes(t, dst)
+
+	st := openTestStore(t, src)
+	insertSnapshotSession(t, st, 2000)
+	if err := st.Close(); err != nil {
+		t.Fatal(err)
+	}
+	failure := errors.New("模拟生成快照时写入失败")
+	if _, err := backupDatabaseWithCopy(src, dst, func(conn *sql.Conn, stage string) error {
+		if err := copySQLiteSnapshot(conn, stage); err != nil {
+			return err
+		}
+		return failure
+	}); !errors.Is(err, failure) {
+		t.Fatalf("错误 = %v，期待 %v", err, failure)
+	}
+	if !bytes.Equal(readSnapshotBytes(t, dst), before) {
+		t.Fatal("备份失败后上次备份发生变化")
+	}
+	assertSnapshotSessions(t, dst, 1000)
+	assertNoSnapshotStage(t, dir)
+}
+
+func TestBackupOnlineSnapshotExcludesConcurrentCommit(t *testing.T) {
+	dir := t.TempDir()
+	src := filepath.Join(dir, "battery.db")
+	st := openTestStore(t, src)
+	defer st.Close()
+	insertSnapshotSession(t, st, 1000)
+	dst := filepath.Join(dir, "export.db")
+	// 在快照固定之后、复制之前通过另一个 WAL 连接提交；不依赖调度或延时。
+	n, err := backupDatabaseWithCopy(src, dst, func(conn *sql.Conn, stage string) error {
+		if _, err := st.InsertSession(Session{StartTs: 2000, EndTs: 2100, Valid: true}); err != nil {
+			return err
+		}
+		return copySQLiteSnapshot(conn, stage)
+	})
+	if err != nil || n != 1 {
+		t.Fatalf("在线 SQLite 导出 = (%d, %v)，期待 1 条", n, err)
+	}
+	assertSnapshotSessions(t, src, 1000, 2000)
+	assertSnapshotSessions(t, dst, 1000)
+}
+
+func TestBackupRejectsSameFileBeforeCreatingSnapshot(t *testing.T) {
+	dir := t.TempDir()
+	src := filepath.Join(dir, "battery.db")
+	seedSnapshotSessions(t, src, 1000)
+	before := readSnapshotBytes(t, src)
+	for _, setup := range []struct {
+		name string
+		path func(*testing.T) string
+	}{
+		{"same path", func(*testing.T) string { return src }},
+		{"path alias", func(*testing.T) string {
+			return dir + string(os.PathSeparator) + "." + string(os.PathSeparator) + "battery.db"
+		}},
+		{"hard link", func(t *testing.T) string {
+			alias := filepath.Join(dir, "hardlink.db")
+			if err := os.Link(src, alias); err != nil {
+				t.Skipf("文件系统无法创建硬链接：%v", err)
+			}
+			return alias
+		}},
+		{"symlink", func(t *testing.T) string {
+			alias := filepath.Join(dir, "symlink.db")
+			if err := os.Symlink(src, alias); err != nil {
+				t.Skipf("平台无法创建符号链接：%v", err)
+			}
+			return alias
+		}},
+	} {
+		t.Run(setup.name, func(t *testing.T) {
+			alias := setup.path(t)
+			if _, err := backupDatabaseWithCopy(src, alias, func(*sql.Conn, string) error {
+				t.Fatal("拒绝同文件之前已开始复制")
+				return nil
+			}); err == nil || !strings.Contains(err.Error(), "同一个数据库文件") {
+				t.Fatalf("应在写入前拒绝同文件，err=%v", err)
+			}
+			if !bytes.Equal(readSnapshotBytes(t, src), before) {
+				t.Fatal("源库发生变化")
+			}
+			assertSnapshotSessions(t, alias, 1000)
+			assertNoSnapshotStage(t, dir)
+		})
+	}
+}
+
+func TestBackupRejectsReservedSourceSidecarPath(t *testing.T) {
+	dir := t.TempDir()
+	src := filepath.Join(dir, "battery.db")
+	seedSnapshotSessions(t, src, 1000)
+	for _, suffix := range []string{"-wal", "-shm", "-journal"} {
+		dst := src + suffix
+		if _, err := backupDatabase(src, dst); err == nil || !strings.Contains(err.Error(), "辅助文件") {
+			t.Fatalf("应拒绝把备份写到源数据库的辅助文件路径，err=%v", err)
+		}
+		if _, err := os.Lstat(dst); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("拒绝后不应留下辅助文件，err=%v", err)
+		}
+	}
+	assertSnapshotSessions(t, src, 1000)
+}
+
+func TestBackupPathWithURICharacters(t *testing.T) {
+	dir := t.TempDir()
+	src := filepath.Join(dir, "电池 #100%.db")
+	dst := filepath.Join(dir, "备份 #100%.db")
+	// 用路径转义后的 URI 建夹具，避免存储层路径拼接干扰备份路径测试。
+	db, err := openSnapshotDatabase(src, "rwc")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(schemaDDL); err != nil {
+		t.Fatal(err)
+	}
+	insertSnapshotSession(t, &Store{db: db}, 1000)
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if n, err := backupDatabase(src, dst); err != nil || n != 1 {
+		t.Fatalf("带 URI 字符的备份 = (%d, %v)，期待 1 条", n, err)
+	}
+	assertSnapshotSessions(t, dst, 1000)
 }

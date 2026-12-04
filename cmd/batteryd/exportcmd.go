@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -18,7 +17,7 @@ import (
 const exportDefaultDays = 90
 
 // exportDoc 是 `batteryd export --format json` 的输出：只含会话/放电/估算/日档
-// 等汇总数据；完整原始采样用 `--format sqlite`（VACUUM INTO 一致性快照）。
+// 等汇总数据；完整原始采样用 `--format sqlite` 生成一致性快照。
 type exportDoc struct {
 	Version    string           `json:"version,omitempty"`
 	ExportedAt int64            `json:"exported_at"`
@@ -201,26 +200,35 @@ func runExport(args []string) error {
 	if err != nil {
 		return err
 	}
+	exe, err := os.Executable()
+	if err != nil {
+		return fmt.Errorf("定位可执行文件失败：%w", err)
+	}
+	dataDir := filepath.Join(deriveModdir(exe), "data")
+	src := filepath.Join(dataDir, "battery.db")
+	out := opt.Out
+	if out == "" {
+		ext := opt.Format
+		if ext == "sqlite" {
+			ext = "db"
+		}
+		out = filepath.Join(dataDir, fmt.Sprintf("export-%d.%s", time.Now().Unix(), ext))
+	}
+	if opt.Format == "sqlite" {
+		return runSQLiteExport(src, out)
+	}
+	if err := checkTextExportTarget(src, out); err != nil {
+		return err
+	}
 	a, err := newAppReadOnly()
 	if err != nil {
 		return err
 	}
 	defer a.st.Close()
-	ext := map[string]string{"csv": "csv", "json": "json", "sqlite": "db"}[opt.Format]
-	out := opt.Out
-	if out == "" {
-		out = filepath.Join(a.moddir, "data", fmt.Sprintf("export-%d.%s", time.Now().Unix(), ext))
-	}
 	if err := os.MkdirAll(filepath.Dir(out), 0o755); err != nil {
 		return fmt.Errorf("创建导出目录失败：%w", err)
 	}
 	switch opt.Format {
-	case "sqlite":
-		n, err := backupDatabase(filepath.Join(a.moddir, "data", "battery.db"), out)
-		if err != nil {
-			return err
-		}
-		fmt.Printf("导出完成：%s（SQLite 快照，%d 条会话）\n", out, n)
 	case "json":
 		since := time.Now().AddDate(0, 0, -opt.Days).Unix()
 		doc, err := buildExportDoc(a.st, a.version, a.designUAh, since, opt.Days)
@@ -249,114 +257,20 @@ func runExport(args []string) error {
 	return nil
 }
 
-// parseRestoreArgs 解析 `restore <src> --yes`：恢复会覆盖当前库，必须显式确认。
-func parseRestoreArgs(args []string) (src string, yes bool, err error) {
-	for _, arg := range args {
-		switch {
-		case arg == "--yes":
-			yes = true
-		case strings.HasPrefix(arg, "-"):
-			return "", false, fmt.Errorf("restore: 未知参数 %s", arg)
-		case src == "":
-			src = arg
-		default:
-			return "", false, fmt.Errorf("restore: 只接受一个数据库路径")
-		}
+// 文本导出也不能占用当前库或辅助文件的路径。先检查，再允许只读应用按需建库。
+func checkTextExportTarget(src, out string) error {
+	info, err := databaseSourceInfo(src)
+	if err != nil && !errors.Is(err, errBackupSourceMissing) {
+		return err
 	}
-	if src == "" {
-		return "", false, fmt.Errorf("用法: batteryd restore <数据库路径> --yes")
-	}
-	return src, yes, nil
+	return checkSnapshotTarget(src, info, out)
 }
 
-// copyFile 以流式复制文件并落盘；用于恢复前把快照原子换入。
-func copyFile(src, dst string) error {
-	in, err := os.Open(src)
+func runSQLiteExport(src, out string) error {
+	n, err := backupDatabase(src, out)
 	if err != nil {
 		return err
 	}
-	defer in.Close()
-	out, err := os.OpenFile(dst, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o644)
-	if err != nil {
-		return err
-	}
-	if _, err := io.Copy(out, in); err != nil {
-		_ = out.Close()
-		return err
-	}
-	if err := out.Sync(); err != nil {
-		_ = out.Close()
-		return err
-	}
-	return out.Close()
-}
-
-// restoreDatabase 用已校验的快照替换目标库：先备份当前库到 .before-restore，
-// 再原子换入并校验；校验失败时回滚到 before-restore。调用方必须确保 daemon
-// 已停止并持有锁。
-func restoreDatabase(src, dst string) (int64, error) {
-	if err := verifyDatabase(src, false); err != nil {
-		return 0, fmt.Errorf("源库校验失败：%w", err)
-	}
-	if _, err := os.Stat(dst); err == nil {
-		if _, err := backupDatabase(dst, dst+".before-restore"); err != nil {
-			return 0, fmt.Errorf("恢复前备份当前库失败：%w", err)
-		}
-	}
-	tmp := dst + ".restore.tmp"
-	if err := copyFile(src, tmp); err != nil {
-		return 0, fmt.Errorf("复制快照失败：%w", err)
-	}
-	for _, p := range []string{dst + "-wal", dst + "-shm"} {
-		_ = os.Remove(p)
-	}
-	if err := os.Rename(tmp, dst); err != nil {
-		_ = os.Remove(tmp)
-		return 0, fmt.Errorf("替换数据库失败：%w", err)
-	}
-	if err := verifyDatabase(dst, false); err != nil {
-		if _, serr := os.Stat(dst + ".before-restore"); serr == nil {
-			_ = copyFile(dst+".before-restore", dst)
-		}
-		return 0, fmt.Errorf("恢复后校验失败（已尝试回滚）：%w", err)
-	}
-	return countSessionsIn(dst)
-}
-
-// runRestore 实现 `batteryd restore <db> --yes`。恢复期间持有 daemon 锁，
-// 守护进程在运行则直接拒绝，避免两个进程同时改库。
-func runRestore(args []string) error {
-	src, yes, err := parseRestoreArgs(args)
-	if err != nil {
-		return err
-	}
-	if !yes {
-		return fmt.Errorf("恢复会替换当前数据库，确认后加 --yes")
-	}
-	if _, err := os.Stat(src); err != nil {
-		return fmt.Errorf("源数据库不存在：%w", err)
-	}
-	exe, err := os.Executable()
-	if err != nil {
-		return fmt.Errorf("定位可执行文件失败：%w", err)
-	}
-	dataDir := filepath.Join(deriveModdir(exe), "data")
-	if err := os.MkdirAll(dataDir, 0o755); err != nil {
-		return err
-	}
-	lock, err := acquireDaemonLock(filepath.Join(dataDir, "batteryd.lock"))
-	if err != nil {
-		if errors.Is(err, errDaemonLocked) {
-			return fmt.Errorf("守护进程仍在运行，请先停止模块后再恢复")
-		}
-		return err
-	}
-	defer lock.Close()
-	dst := filepath.Join(dataDir, "battery.db")
-	n, err := restoreDatabase(src, dst)
-	if err != nil {
-		return err
-	}
-	fmt.Printf("恢复完成：%s（%d 条会话；旧库备份在 %s.before-restore）\n", dst, n, dst)
+	fmt.Printf("导出完成：%s（SQLite 快照，%d 条会话）\n", out, n)
 	return nil
 }
