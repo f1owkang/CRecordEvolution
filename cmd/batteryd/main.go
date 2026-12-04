@@ -671,8 +671,8 @@ func (a *app) stats() (Design, Snapshot, error) {
 		snap.TempC = &tempC
 	}
 	// 趋势三态：insufficient（数据不足）/stable（无显著变化）/significant（显著变化），判定见 trend.go。
-	// 优先用长期日级档案（daily，每天一点、永久保留）做分析，
-	// 降低 EMA 平滑带来的自相关；点数/跨度不足时退回最近估算点。
+	// 优先使用每天一笔的长期档案；点数或跨度不足时退回最近估算点。
+	// 两条路径都由 FitTrend 限制日内密度并修正自相关。
 	var recent []TsVal
 	if rows, err := a.st.RecentEstimatesSince(batteryGenStart(a.st), 200); err == nil {
 		recent = rows
@@ -701,23 +701,13 @@ func (a *app) stats() (Design, Snapshot, error) {
 				to := int64(tr.ValueAt(recent[len(recent)-1].TS)) / 1000
 				snap.TrendFromMah, snap.TrendToMah = &from, &to
 			}
-			// 终点预测只在趋势显著、且当前已有采信估算时给出；前端只展示
-			// 后端算好的周数/区间，不自行外推。设计容量用原始 µAh。
-			if a.designUAh > 0 && snap.EstUAh != nil {
-				if weeks, lo, hi, ok := WeeksTo80Bounds(*snap.EstUAh, a.designUAh, tr); ok {
-					snap.WeeksTo80 = &weeks
-					if hi > lo {
-						snap.WeeksTo80Lo, snap.WeeksTo80Hi = &lo, &hi
-					}
-				}
-			}
 		}
 	}
 	return d, snap, nil
 }
 
 // dailyTrendPoints 把永久保留的日级容量档案转成趋势拟合点（µAh，旧→新）。
-// daily 每天最多一行，比逐会话估算点更平滑、自相关更低。
+// daily 每个本地日最多一行，日间依赖仍由趋势检验修正。
 // 只取当前电池档案起点之后的行：换电池后的趋势不能带旧电池的衰减。
 func (a *app) dailyTrendPoints() []TsVal {
 	rows, err := a.st.DailyEstimates(archiveQueryLimit)

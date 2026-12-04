@@ -131,31 +131,15 @@ describe('buildOverviewModel 健康度主卡', () => {
   });
 });
 
-describe('buildOverviewModel 趋势与终点预测', () => {
-  it('显著衰减展示每周斜率与周级终点预测', () => {
+describe('buildOverviewModel 趋势', () => {
+  it('显著衰减展示每周斜率，忽略旧后端的终点预测', () => {
     const m = buildOverviewModel(
       doc({ trend_state: 'significant', trend_mah_per_week: -3.5, weeks_to_80: 4 }),
       'zh',
       zh
     );
     expect(m.trendText).toBe('每周衰减 3.5 mAh');
-    expect(m.lifeText).toBe('约 4 周后降至 80%');
-  });
-
-  it('终点预测按月换算，英文单周用单数', () => {
-    const months = buildOverviewModel(
-      doc({ trend_state: 'significant', trend_mah_per_week: -3.5, weeks_to_80: 100 }),
-      'en',
-      en
-    );
-    expect(months.lifeText).toBe('About 23 months to 80% at this rate');
-    const week = buildOverviewModel(doc({ weeks_to_80: 1 }), 'en', en);
-    expect(week.lifeText).toBe('About 1 week to 80% at this rate');
-  });
-
-  it('缺 weeks_to_80 或非正数时不显示预测', () => {
-    expect(buildOverviewModel(doc(), 'zh', zh).lifeText).toBeNull();
-    expect(buildOverviewModel(doc({ weeks_to_80: 0 }), 'zh', zh).lifeText).toBeNull();
+    expect(m).not.toHaveProperty('lifeText');
   });
 
   it('稳定与积累中趋势的文案与天数', () => {

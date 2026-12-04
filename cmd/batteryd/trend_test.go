@@ -7,42 +7,6 @@ import (
 	"testing"
 )
 
-func TestWeeksTo80(t *testing.T) {
-	cases := []struct {
-		name    string
-		est     int64
-		design  int64
-		perWeek float64
-		want    int64
-		wantOK  bool
-	}{
-		{"正常衰减", 4_500_000, 5_000_000, -5_000, 100, true},
-		{"四舍五入", 4_500_000, 5_000_000, -4_900, 102, true},
-		{"已跌破 80%", 4_000_000, 5_000_000, -5_000, 0, false},
-		{"回升趋势", 4_500_000, 5_000_000, 5_000, 0, false},
-		{"斜率过小超上限", 4_500_000, 5_000_000, -500, 0, false},
-		{"周数不足 1", 4_000_001, 5_000_000, -100_000, 0, false},
-		{"无设计容量", 4_500_000, 0, -5_000, 0, false},
-		{"无估算", 0, 5_000_000, -5_000, 0, false},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			got, ok := WeeksTo80(tc.est, tc.design, tc.perWeek)
-			if ok != tc.wantOK || got != tc.want {
-				t.Fatalf("WeeksTo80(%d,%d,%.0f)=(%d,%v) want (%d,%v)",
-					tc.est, tc.design, tc.perWeek, got, ok, tc.want, tc.wantOK)
-			}
-		})
-	}
-	// 端点：恰好 520 周可给出（gap=520×1000µAh/周），521 周超出上限。
-	if w, ok := WeeksTo80(4_520_000, 5_000_000, -1_000); !ok || w != 520 {
-		t.Fatalf("上限结果=(%d,%v) want (520,true)", w, ok)
-	}
-	if _, ok := WeeksTo80(4_521_000, 5_000_000, -1_000); ok {
-		t.Fatal("521 周应超出预测上限")
-	}
-}
-
 func TestFitTrend(t *testing.T) {
 	base := int64(1735689600) // 2025-01-01
 	var rising []TsVal
@@ -150,49 +114,6 @@ func TestFitTrendRobustToOutlier(t *testing.T) {
 	// 真值 -140000/周，±5% 窗口：OLS 会被离群点拉偏，Theil-Sen 保持 -140000。
 	if tr.MahPerWeek > -133_000 || tr.MahPerWeek < -147_000 {
 		t.Fatalf("离群点不应拉偏稳健斜率, got %.0f", tr.MahPerWeek)
-	}
-}
-
-// 去趋势残差的正自相关应折算有效样本数，负相关不放大样本。
-func TestResidualAutocorrCorrection(t *testing.T) {
-	// 残差 [1,2,3,4,5]：lag-1 自相关 0.4，n_eff = 5×0.6/1.4 ≈ 2.14。
-	xs := []float64{0, 1, 2, 3, 4}
-	ys := []float64{1, 2, 3, 4, 5}
-	rho, nEff := residualAutocorr(ys, xs, 0, 0)
-	if math.Abs(rho-0.4) > 1e-9 {
-		t.Fatalf("rho = %v, want 0.4", rho)
-	}
-	if math.Abs(nEff-5*0.6/1.4) > 1e-9 {
-		t.Fatalf("nEff = %v, want %.3f", nEff, 5*0.6/1.4)
-	}
-	// 交替残差：负相关不放大有效样本。
-	yticks := []float64{10, 12, 10, 12, 10}
-	rho2, nEff2 := residualAutocorr(yticks, xs, 0, 0)
-	if rho2 != 0 || nEff2 != 5 {
-		t.Fatalf("负自相关应 clamp 到 0 且 nEff=n, got (%v,%v)", rho2, nEff2)
-	}
-}
-
-// 剩余寿命区间：斜率分位两端都给得出时返回 [lo,hi]；含回升时只给点估计。
-func TestWeeksTo80Bounds(t *testing.T) {
-	tr := TrendResult{
-		State:            TrendSignificant,
-		MahPerWeek:       -5_000,
-		SlopeLowPerWeek:  -6_000,
-		SlopeHighPerWeek: -4_000,
-	}
-	w, lo, hi, ok := WeeksTo80Bounds(4_500_000, 5_000_000, tr)
-	if !ok || w != 100 || lo != 83 || hi != 125 {
-		t.Fatalf("区间 = (%d,%d,%d,%v), want (100,83,125,true)", w, lo, hi, ok)
-	}
-	// 斜率区间跨 0：上限无法界定，lo=hi=点估计。
-	tr.SlopeHighPerWeek = 1_000
-	if w, lo, hi, ok := WeeksTo80Bounds(4_500_000, 5_000_000, tr); !ok || w != 100 || lo != 100 || hi != 100 {
-		t.Fatalf("含回升时应只给点估计, got (%d,%d,%d,%v)", w, lo, hi, ok)
-	}
-	// 不显著/无设计容量时不返回。
-	if _, _, _, ok := WeeksTo80Bounds(4_500_000, 5_000_000, TrendResult{State: TrendStable, MahPerWeek: -5_000}); ok {
-		t.Fatal("非显著趋势不应给区间")
 	}
 }
 

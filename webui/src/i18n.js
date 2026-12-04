@@ -319,9 +319,6 @@ const LANGS = {
     trend_days: ' · {n}/28 天',
     trend_down: '每周衰减 {n} mAh',
     trend_up: '每周回升 {n} mAh',
-    life_months: '约 {n} 个月后降至 80%',
-    life_weeks_one: '约 {n} 周后降至 80%',
-    life_weeks: '约 {n} 周后降至 80%',
 
     // 质量哨兵（ema / 中段 / 放电 / 内核四路互检）
     qual_ok: '可信',
@@ -687,9 +684,6 @@ const LANGS = {
     trend_days: ' · {n} of 28 days',
     trend_down: 'Down {n} mAh per week',
     trend_up: 'Up {n} mAh per week',
-    life_months: 'About {n} months to 80% at this rate',
-    life_weeks_one: 'About {n} week to 80% at this rate',
-    life_weeks: 'About {n} weeks to 80% at this rate',
 
     // 质量哨兵（ema / 中段 / 放电 / 内核四路互检）
     qual_ok: 'Reliable',

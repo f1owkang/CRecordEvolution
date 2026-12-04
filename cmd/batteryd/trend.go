@@ -13,10 +13,7 @@ const (
 	TrendStable       = trend.Stable
 	TrendSignificant  = trend.Significant
 
-	trendMinPts       = trend.MinPts
-	trendMinSpanDay   = trend.MinSpanDay
-	trendLifeTarget   = trend.LifeTarget
-	trendLifeMaxWeeks = trend.LifeMaxWeeks
+	trendMinPts = trend.MinPts
 )
 
 // FitTrend 把仓储层的 TsVal 转成 analysis/trend.Point 后做稳健拟合。
@@ -26,19 +23,4 @@ func FitTrend(pts []TsVal) (TrendResult, bool) {
 		in[i] = trend.Point{TS: p.TS, V: p.V}
 	}
 	return trend.FitTrend(in)
-}
-
-// WeeksTo80 按显著衰减斜率推算降到设计容量 80% 的周数。
-func WeeksTo80(estUAh, designUAh int64, perWeekUAh float64) (int64, bool) {
-	return trend.WeeksTo80(estUAh, designUAh, perWeekUAh)
-}
-
-// WeeksTo80Bounds 在点估计之外给出斜率分位对应的预测区间。
-func WeeksTo80Bounds(estUAh, designUAh int64, tr TrendResult) (weeks, lo, hi int64, ok bool) {
-	return trend.WeeksTo80Bounds(estUAh, designUAh, tr)
-}
-
-// residualAutocorr 保留给既有趋势测试；实现见 internal/analysis/trend。
-func residualAutocorr(ys, xs []float64, intercept, slope float64) (rho, nEff float64) {
-	return trend.ResidualAutocorr(ys, xs, intercept, slope)
 }

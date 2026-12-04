@@ -900,14 +900,14 @@ try {
   check((await page.locator('#page_overview .hero-temp').count()) === 1, '概览：温度行在主卡内');
   const heroTemp = await page.locator('#page_overview .hero-temp').innerText();
   check(heroTemp.includes('31.5') && heroTemp.includes('℃'), '概览：温度数值与单位', heroTemp);
-  // 健康度终点预测：只在趋势单元格里追加一行，不改变原有趋势文案。
+  // 旧宿主即使仍返回终点预测，概览只显示容量趋势。
   const lifeText = await page.evaluate(() => {
     const cells = [...document.querySelectorAll('#page_overview .cell')];
     const cell = cells.find((c) => c.textContent.includes('Capacity trend'));
     const det = cell && cell.querySelector('.det');
     return det ? det.textContent : '';
   });
-  check(lifeText === 'About 4 months to 80% at this rate', '概览：健康度终点预测', lifeText);
+  check(lifeText === '', '概览：隐藏旧宿主的健康度终点预测', lifeText);
   // 充电中实时卡：状态 / 电流 / 功率 / 电压 / 会话进度 / 预计充满
   check(
     (await page.locator('#page_overview .charge-card').count()) === 1,

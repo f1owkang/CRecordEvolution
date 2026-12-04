@@ -71,13 +71,6 @@ type Snapshot struct {
 	// stats() 用日级趋势投影到图表时间轴，缺失时 JSON 层退回按 recent 现算。
 	TrendFromMah *int64
 	TrendToMah   *int64
-	// WeeksTo80 按显著衰减斜率推算降到设计容量 80% 的周数；趋势不显著、
-	// 未采信估算或方向不为衰减时为 nil（JSON 省略，前端不显示）。
-	WeeksTo80 *int64
-	// WeeksTo80Lo/Hi 剩余寿命预测区间（斜率 10%/90% 分位）；无法给出有界
-	// 区间时为 nil（前端可选展示）。
-	WeeksTo80Lo *int64
-	WeeksTo80Hi *int64
 
 	// Quality 通道互检结果（各路容量口径互相印证），无从互检时为 nil
 	Quality *Quality
