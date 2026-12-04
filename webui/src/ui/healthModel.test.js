@@ -63,6 +63,44 @@ describe('buildHealthModel 健康页证据摘录', () => {
     expect(m.chain.map((row) => row.value)).toEqual(['42', '37', '1,420', '2']);
   });
 
+  it('档案学习中隐藏旧来源、旧更新时间与旧会话，只链接新档案会话', () => {
+    const battery_since = 2000;
+    const evidence = {
+      battery_since,
+      status: 'learning',
+      source: 'counter',
+      updated_at: 1500,
+      session_ids: ['1000-1500', '2000-2100'],
+    };
+    const learning = buildHealthModel(
+      doc({ est_mah: null, samples: null, evidence }),
+      null,
+      'zh',
+      t
+    );
+    expect(learning.evidence).toMatchObject({ source: '', summary: '', session: null });
+    const ready = buildHealthModel(
+      doc({
+        evidence: {
+          ...evidence,
+          status: 'ready',
+          source: 'integral',
+          updated_at: 2700,
+          session_ids: [...evidence.session_ids, '2200-2700'],
+        },
+      }),
+      null,
+      'zh',
+      t
+    );
+    expect(ready.evidence.session).toEqual({
+      kind: 'charge',
+      ts: 2700,
+      charge: { start_ts: 2200 },
+    });
+    expect(ready.evidence.summary).toContain('更新于');
+  });
+
   it('四路互检保留原始 mAh，并以相对柱长辅助阅读', () => {
     const m = buildHealthModel(doc(), trends, 'zh', t);
     expect(m.quality.rows.map((row) => row.text)).toEqual([

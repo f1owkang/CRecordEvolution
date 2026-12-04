@@ -1,6 +1,9 @@
 package main
 
-import "fmt"
+import (
+	"database/sql"
+	"fmt"
+)
 
 // MetricStatus 是后端对健康度可用性的唯一判断。前端只负责把这个枚举翻译成
 // 文案和样式，不再根据 est_mah 是否为 0、设计容量是否缺失去猜设备状态。
@@ -40,6 +43,7 @@ type CapacityEvidence struct {
 	AlgorithmVersion   string   `json:"algorithm_version,omitempty"`
 	CalibrationVersion string   `json:"calibration_version,omitempty"`
 	BatteryEpoch       string   `json:"battery_epoch,omitempty"`
+	BatterySince       int64    `json:"battery_since"`
 }
 
 // metricStatusFor 是健康度状态的纯函数版本：顺序固定为
@@ -78,18 +82,17 @@ func batteryEpochLabel(gen int64) string {
 
 // buildCapacityEvidence 把 stats() 已装配好的字段整理成证据链。没有任何设计
 // 容量、估算、采样和会话时返回 nil，旧库/空库的 JSON 不额外增加噪声。
-func buildCapacityEvidence(d Design, snap Snapshot, gen int64, sessionIDs []string, now int64) *CapacityEvidence {
-	if !d.HasDesign && snap.EstUAh == nil && snap.Samples == 0 && len(sessionIDs) == 0 {
+func buildCapacityEvidence(d Design, snap Snapshot, gen, since int64, sessionIDs []string, now int64) *CapacityEvidence {
+	if !d.HasDesign && snap.EstUAh == nil && snap.Samples == 0 && since == 0 {
 		return nil
 	}
 	ev := &CapacityEvidence{
-		Source:             snap.EstSource,
 		Status:             metricStatusFor(d, snap, now),
 		SampleCount:        snap.Samples,
-		SessionIDs:         sessionIDs,
 		AlgorithmVersion:   channel + "-" + capacityAlgorithmVersion,
 		CalibrationVersion: calibrationVersion(snap.Calib),
 		BatteryEpoch:       batteryEpochLabel(gen),
+		BatterySince:       since,
 	}
 	if d.HasDesign {
 		design := d.DesignMah
@@ -98,27 +101,63 @@ func buildCapacityEvidence(d Design, snap Snapshot, gen int64, sessionIDs []stri
 	if snap.EstUAh != nil {
 		mah := *snap.EstUAh / 1000
 		ev.ValueMah = &mah
-	}
-	if snap.EstUpdated > 0 {
-		updated := snap.EstUpdated
-		ev.UpdatedAt = &updated
+		ev.Source = snap.EstSource
+		ev.SessionIDs = sessionIDs
+		if snap.EstUpdated > 0 {
+			updated := snap.EstUpdated
+			ev.UpdatedAt = &updated
+		}
 	}
 	return ev
 }
 
-// recentValidSessionIDs 读取最近的有效充电会话，格式 start_ts-end_ts。
-// 查询失败只返回空列表：证据链是展示辅助，不能反过来让 /json 失败。
-func (a *app) recentValidSessionIDs(limit int) []string {
-	rows, err := a.st.RecentSessions(limit)
-	if err != nil {
+// loadCapacityEvidence 在同一份读快照中读取档案和估算依据。时间只精确到秒，
+// 以档案起点之后开账的会话作为新电池证据。
+func (s *Store) loadCapacityEvidence(d Design, snap *Snapshot, now int64) error {
+	return s.withTx(func(tx *sql.Tx) error {
+		gen, _, err := txKVInt(tx, kvBatteryGen)
+		if err != nil {
+			return err
+		}
+		since, _, err := txKVInt(tx, kvBatteryGenTs)
+		if err != nil {
+			return err
+		}
+		ids, err := readEstimateEvidence(tx, snap, since)
+		if err != nil {
+			return err
+		}
+		snap.Evidence = buildCapacityEvidence(d, *snap, gen, since, ids, now)
 		return nil
+	})
+}
+
+func readEstimateEvidence(tx *sql.Tx, snap *Snapshot, since int64) ([]string, error) {
+	ema, _, err := txKVInt(tx, kvKeyEmaUAh)
+	if err != nil || ema <= 0 {
+		return nil, err
+	}
+	samples, _, err := txKVInt(tx, kvKeySamples)
+	if err != nil || samples <= 0 {
+		return nil, err
+	}
+	snap.EstUAh, snap.Samples = &ema, samples
+	if err := tx.QueryRow(`SELECT COALESCE(MAX(ts), 0) FROM estimates WHERE ts > ?`, since).Scan(&snap.EstUpdated); err != nil {
+		return nil, err
+	}
+	rows, err := queryAll(tx, `SELECT `+sessionColumns+` FROM sessions
+		WHERE valid = 1 AND start_ts > ? AND end_ts <= ? ORDER BY end_ts DESC, id DESC LIMIT ?`,
+		scanSession, since, snap.EstUpdated, recentEvidenceSessions)
+	if err != nil || len(rows) == 0 {
+		return nil, err
+	}
+	snap.EstSource = "integral"
+	if rows[0].CounterUAh > 0 {
+		snap.EstSource = "counter"
 	}
 	ids := make([]string, 0, len(rows))
-	for _, s := range rows {
-		if !s.Valid {
-			continue
-		}
-		ids = append(ids, fmt.Sprintf("%d-%d", s.StartTs, s.EndTs))
+	for _, row := range rows {
+		ids = append(ids, fmt.Sprintf("%d-%d", row.StartTs, row.EndTs))
 	}
-	return ids
+	return ids, nil
 }

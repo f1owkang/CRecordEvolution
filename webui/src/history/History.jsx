@@ -1,7 +1,6 @@
 import { useState } from 'preact/hooks';
 import { useTr } from '../ui/index.js';
-import { runJsonDoc } from '../core.js';
-import { buildSessionCmd } from './historyCommand.js';
+import { useSessionDetail } from './useSessionDetail.js';
 import { useHistoryData } from './useHistoryData.js';
 import { useHistoryFilters } from './useHistoryFilters.js';
 import { HistoryControls } from './HistoryControls.jsx';
@@ -106,28 +105,7 @@ function History({ active, reloadKey }) {
   const { mode, filter, days, changeMode, changeFilter, changeDays } = useHistoryFilters();
   const [openKey, setOpenKey] = useState(null);
   const [openTile, setOpenTile] = useState(null);
-  const [detail, setDetail] = useState(null);
-
-  // 记录、趋势均复用同一个只读详情入口与请求状态。
-  function openDetail(event) {
-    const cmd = buildSessionCmd(event?.ts, event?.kind);
-    if (!cmd) return;
-    const pending = { busy: true, err: null, doc: null };
-    setDetail(pending);
-    runJsonDoc(cmd, { samples: 'array' }).then(function (res) {
-      const record = res.doc?.[event.kind];
-      const sameRecord =
-        event.kind === 'charge'
-          ? record?.end_ts === event.ts &&
-            (event.charge?.start_ts == null || record.start_ts === event.charge.start_ts)
-          : record?.ts === event.ts;
-      const next =
-        res.error || !sameRecord
-          ? { busy: false, err: res.error || { key: 'sd_error' }, doc: null }
-          : { busy: false, err: null, doc: res.doc };
-      setDetail((current) => (current === pending ? next : current));
-    });
-  }
+  const { detail, openDetail, closeDetail } = useSessionDetail();
   const { data, loading, loadingMore, err, load } = useHistoryData({
     active: active,
     reloadKey: reloadKey,
@@ -168,7 +146,7 @@ function History({ active, reloadKey }) {
         onOpenDetail={openDetail}
         onToggleTile={setOpenTile}
       />
-      <SessionDetail detail={detail} onClose={() => setDetail(null)} />
+      <SessionDetail detail={detail} onClose={closeDetail} />
     </section>
   );
 }

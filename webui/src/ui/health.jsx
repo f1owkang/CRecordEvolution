@@ -1,58 +1,77 @@
 import { useCallback, useEffect, useRef, useState } from 'preact/hooks';
 import { runJsonDoc } from '../core.js';
 import { buildHistoryCmd } from '../history/historyCommand.js';
+import { SessionDetail } from '../history/SessionDetail.jsx';
+import { useSessionDetail } from '../history/useSessionDetail.js';
 import { useTr } from './context.js';
 import { ChartSurface } from './ChartSurface.jsx';
 import { buildHealthModel } from './healthModel.js';
 
 // 健康页只额外拉一次 history 趋势：长期档案、ICA/CCCT/放电观测不在 json 概览里。
 // 用同样的固定模板命令与 JSON 校验；首次激活或手动刷新时取数，其他时候不重复请求。
-function useHealthTrends(active, reloadKey) {
-  const [state, setState] = useState({ data: null, loading: false, err: null });
+function useHealthTrends(active, reloadKey, batterySince, learning) {
+  const [state, setState] = useState(null);
   const seq = useRef(0);
-  const loaded = useRef(false);
-  const lastReload = useRef(reloadKey);
-  const load = useCallback(function () {
+  const lastRequest = useRef('');
+  const key = `${reloadKey}:${batterySince}:${learning}`;
+  const load = useCallback(() => {
     const id = ++seq.current;
-    setState(function (old) {
-      return { data: old.data, loading: true, err: null };
-    });
-    runJsonDoc(buildHistoryCmd({ days: 90, type: 'charge' }), { trends: 'object' }).then(
-      function (res) {
+    setState((old) => ({
+      batterySince,
+      data: old?.batterySince === batterySince ? old?.data : null,
+      loading: true,
+      err: null,
+    }));
+    const cmd = buildHistoryCmd({ days: 90, type: 'charge' });
+    runJsonDoc(batterySince == null ? cmd : cmd + ' --current-battery', { trends: 'object' }).then(
+      (res) => {
         if (id !== seq.current) return;
-        if (res.error) {
-          setState(function (old) {
-            return { data: old.data, loading: false, err: res.error };
-          });
-          return;
-        }
-        setState({ data: res.doc.trends || {}, loading: false, err: null });
+        const sameBattery = batterySince == null || res.doc?.battery_since === batterySince;
+        setState((old) => ({
+          batterySince,
+          data: res.error ? old?.data : sameBattery ? res.doc.trends : null,
+          loading: false,
+          err: res.error,
+        }));
       }
     );
-  }, []);
-  useEffect(
-    function () {
-      if (!active) return;
-      if (loaded.current && lastReload.current === reloadKey) return;
-      loaded.current = true;
-      lastReload.current = reloadKey;
-      load();
-    },
-    [active, reloadKey, load]
-  );
+  }, [key, batterySince]);
+  useEffect(() => {
+    if (!active || lastRequest.current === key) return;
+    lastRequest.current = key;
+    load();
+  }, [active, key, load]);
   return {
-    data: state.data,
-    loading: state.loading,
-    err: state.err,
+    ...(state?.batterySince === batterySince ? state : null),
     retry: load,
   };
 }
 
 function ignoreSelect() {}
 
+function HealthSessionLink({ session }) {
+  const { t } = useTr();
+  const { detail, openDetail, closeDetail } = useSessionDetail();
+  return (
+    <div>
+      <button type="button" class="health-retry" onClick={() => openDetail(session)}>
+        {t('hist_open_evidence')}
+      </button>
+      <SessionDetail detail={detail} onClose={closeDetail} />
+    </div>
+  );
+}
+
 function Health(props) {
   const { t, lang } = useTr();
-  const { data, loading, err, retry } = useHealthTrends(props.active, props.reloadKey);
+  const batterySince = props.doc?.evidence?.battery_since;
+  const learning = props.doc?.evidence?.status === 'learning';
+  const { data, loading, err, retry } = useHealthTrends(
+    props.active,
+    props.reloadKey,
+    batterySince,
+    learning
+  );
   const m = buildHealthModel(props.doc, data, lang, t);
   const sourceLine = [m.evidence.source, m.evidence.grade].filter(Boolean).join(' · ');
   const ringLabel =
@@ -113,6 +132,12 @@ function Health(props) {
           ))}
         </dl>
         <div class="health-chain-flow">{m.flow}</div>
+        {m.evidence.session ? (
+          <HealthSessionLink
+            key={`${batterySince}:${m.evidence.session.ts}`}
+            session={m.evidence.session}
+          />
+        ) : null}
         {m.evidence.tech.length ? (
           <ul class="health-chain-tech">
             {m.evidence.tech.map((label) => (

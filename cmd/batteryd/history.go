@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/json"
 	"fmt"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -21,10 +22,11 @@ const (
 
 // historyOptions 为 history 子命令的解析后参数（范围/分页/类型筛选）。
 type historyOptions struct {
-	Days   int
-	Limit  int
-	Before int64
-	Type   string // all | charge | discharge
+	Days           int
+	Limit          int
+	Before         int64
+	Type           string // all | charge | discharge
+	CurrentBattery bool
 }
 
 // historyEvent 为历史页时间轴的一行：充电或放电会话二选一。
@@ -75,12 +77,13 @@ type archiveEntry struct {
 
 // historyDoc 为 `batteryd history` 的 JSON 输出结构。
 type historyDoc struct {
-	Protocol   int            `json:"protocol"`
-	Events     []historyEvent `json:"events"`
-	HasMore    bool           `json:"has_more"`
-	NextBefore int64          `json:"next_before,omitempty"`
-	Summary    historySummary `json:"summary"`
-	Trends     historyTrends  `json:"trends"`
+	Protocol     int            `json:"protocol"`
+	Events       []historyEvent `json:"events"`
+	HasMore      bool           `json:"has_more"`
+	NextBefore   int64          `json:"next_before,omitempty"`
+	Summary      historySummary `json:"summary"`
+	Trends       historyTrends  `json:"trends"`
+	BatterySince *int64         `json:"battery_since,omitempty"`
 }
 
 // parseHistoryArgs 解析 history 子命令参数并校验取值范围。
@@ -88,6 +91,10 @@ func parseHistoryArgs(args []string) (historyOptions, error) {
 	opt := historyOptions{Days: historyDefaultDays, Limit: historyDefaultLimit, Type: "all"}
 	for i := 0; i < len(args); i++ {
 		arg := args[i]
+		if arg == "--current-battery" {
+			opt.CurrentBattery = true
+			continue
+		}
 		val := ""
 		if strings.Contains(arg, "=") {
 			arg, val, _ = strings.Cut(arg, "=")
@@ -163,6 +170,11 @@ func runHistory(args []string) error {
 func buildHistoryDoc(st *Store, opt historyOptions, now time.Time) (*historyDoc, error) {
 	since := now.AddDate(0, 0, -opt.Days).Unix()
 	until := now.Unix()
+	if opt.CurrentBattery {
+		start := batteryGenStart(st)
+		trends, err := loadHistoryTrends(st, max(since, start+1), start)
+		return &historyDoc{Protocol: jsonProtocolVersion, Events: []historyEvent{}, Trends: trends, BatterySince: &start}, err
+	}
 
 	stats, err := st.HistoryStats(since)
 	if err != nil {
@@ -226,7 +238,7 @@ func buildHistoryDoc(st *Store, opt historyOptions, now time.Time) (*historyDoc,
 		})
 	}
 
-	trends, err := loadHistoryTrends(st, since)
+	trends, err := loadHistoryTrends(st, since, 0)
 	if err != nil {
 		return nil, err
 	}
@@ -242,12 +254,15 @@ func buildHistoryDoc(st *Store, opt historyOptions, now time.Time) (*historyDoc,
 
 // loadHistoryTrends 读取各类趋势点并统一为时间升序；每类最多 historyTrendLimit
 // 点，LIMIT 下推到 SQL（会话/放电不再先拉全量再在 Go 里截断）。
-func loadHistoryTrends(st *Store, since int64) (historyTrends, error) {
+func loadHistoryTrends(st *Store, since, batteryStart int64) (historyTrends, error) {
 	tr := historyTrends{}
 
 	sessRows, err := st.SessionsSinceLimit(since, historyTrendLimit)
 	if err != nil {
 		return tr, err
+	}
+	if batteryStart > 0 {
+		sessRows = slices.DeleteFunc(sessRows, func(r Session) bool { return r.StartTs <= batteryStart })
 	}
 	tr.Sessions = convSessions(sessRows)
 	reverseInPlace(tr.Sessions)
@@ -255,6 +270,9 @@ func loadHistoryTrends(st *Store, since int64) (historyTrends, error) {
 	disRows, err := st.DischargeSinceLimit(since, historyTrendLimit)
 	if err != nil {
 		return tr, err
+	}
+	if batteryStart > 0 {
+		disRows = slices.DeleteFunc(disRows, func(r DischargeRow) bool { return r.TS-r.Secs <= batteryStart })
 	}
 	tr.Discharge = convDischarges(disRows)
 	reverseInPlace(tr.Discharge)
@@ -299,6 +317,9 @@ func loadHistoryTrends(st *Store, since int64) (historyTrends, error) {
 	dailyRows, err := st.DailyEstimates(archiveQueryLimit)
 	if err != nil {
 		return tr, err
+	}
+	if batteryStart > 0 {
+		dailyRows = slices.DeleteFunc(dailyRows, func(r DailyRow) bool { return r.TS <= batteryStart })
 	}
 	tr.Archive = convArchive(downsampleDaily(dailyRows, historyArchiveLimit))
 

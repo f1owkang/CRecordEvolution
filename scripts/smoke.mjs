@@ -184,7 +184,8 @@ const jsonDoc = {
     status: 'ready',
     updated_at: now - 7200,
     sample_count: 42,
-    session_ids: ['1700000000-1700003600'],
+    session_ids: [String(now - 3600) + '-' + String(now)],
+    battery_since: 0,
     algorithm_version: 'stable-1',
     calibration_version: 'v3',
     battery_epoch: '#1',
@@ -437,6 +438,16 @@ function crHistoryDoc(cmd) {
   var type = (/--type\\s+(\\w+)/.exec(cmd) || [])[1] || 'all';
   var before = Number((/--before\\s+(\\d+)/.exec(cmd) || [])[1] || 0);
   // 第一页返回 D.events，带 before 游标的第二页返回更早的 D.olderEvents。
+  if (cmd.indexOf('--current-battery') >= 0) {
+    var start = D.json.evidence && D.json.evidence.battery_since;
+    var currentTrends = {};
+    Object.keys(D.trends).forEach(function (name) {
+      currentTrends[name] = D.trends[name].filter(function (row) {
+        return (row.start_ts || row.ts) > start;
+      });
+    });
+    return { battery_since: start, trends: currentTrends };
+  }
   var list = before ? D.olderEvents : D.events;
   var events = list.filter(function (ev) { return type === 'all' || ev.kind === type; });
   return {
@@ -1065,6 +1076,21 @@ try {
   await shot(page, 'health.png');
   await page.locator('#page_health .health-advanced').scrollIntoViewIfNeeded();
   await shotNoScroll(page, 'health-detail.png');
+  const healthLink = page.locator('#page_health .health-chain').getByRole('button', {
+    name: 'View linked session',
+  });
+  await healthLink.click();
+  const healthSession = page
+    .locator('#page_health')
+    .getByRole('dialog', { name: 'Session curves' });
+  await healthSession.getByRole('slider').waitFor();
+  await page.keyboard.press('Escape');
+  check(
+    (await page.evaluate(
+      () => window.__crCommands.filter((cmd) => cmd.includes(' --current-battery')).length
+    )) >= 1,
+    '健康：只请求当前电池档案，证据链接可打开对应会话'
+  );
 
   await page.click('#nav_history');
   await page.waitForSelector('#page_history.is-active');
@@ -2304,6 +2330,67 @@ try {
     '历史：中文记录数文案',
     zhCounts.join(',')
   );
+
+  const batterySwitch = sessions[2].start_ts - 1;
+  const oldSessionID = `${sessions[1].start_ts}-${sessions[1].end_ts}`;
+  const newSessionID = `${sessions[2].start_ts}-${sessions[2].end_ts}`;
+  await page.evaluate(
+    ({ since, oldId }) => {
+      const evidence = window.__crData.json.evidence;
+      evidence.battery_since = since;
+      evidence.battery_epoch = '#2';
+      evidence.status = 'learning';
+      evidence.session_ids = [oldId];
+    },
+    { since: batterySwitch, oldId: oldSessionID }
+  );
+  await page.click('#nav_settings');
+  await page.waitForSelector('#page_settings.is-active');
+  await page.click('#refresh');
+  await page.waitForSelector('#refresh:enabled');
+  await page.click('#nav_health');
+  await page.waitForSelector('#page_health.is-active');
+  const switchedHealth = page.locator('#page_health');
+  await switchedHealth.getByText('学习中', { exact: true }).waitFor();
+  check(
+    !(await switchedHealth.locator('.health-source, .health-chain button').count()) &&
+      !(await switchedHealth.locator('.health-meta').textContent()).includes('更新'),
+    '换电池：学习中隐藏旧来源、时间和会话链接'
+  );
+  await page.click('#nav_history');
+  await page.waitForSelector('#page_history.is-active');
+  check(
+    (await page.locator('#page_history .tl-item').filter({ hasText: '4510 mAh' }).count()) === 1,
+    '换电池：历史仍保留旧会话'
+  );
+  await page.evaluate(
+    ({ oldId, newId, end }) => {
+      const evidence = window.__crData.json.evidence;
+      evidence.status = 'ready';
+      evidence.updated_at = end;
+      evidence.session_ids = [oldId, newId];
+    },
+    { oldId: oldSessionID, newId: newSessionID, end: sessions[2].end_ts }
+  );
+  await page.click('#nav_settings');
+  await page.waitForSelector('#page_settings.is-active');
+  await page.click('#refresh');
+  await page.waitForSelector('#refresh:enabled');
+  await page.click('#nav_health');
+  await page.waitForSelector('#page_health.is-active');
+  await switchedHealth.locator('.health-chain button').click();
+  await switchedHealth.getByRole('slider').waitFor();
+  check(
+    await page.evaluate(
+      (end) =>
+        window.__crCommands
+          .findLast((cmd) => cmd.includes('batteryd session '))
+          ?.includes(`batteryd session ${end} charge`),
+      sessions[2].end_ts
+    ),
+    '换电池：健康页证据链接指向新档案会话'
+  );
+  await page.keyboard.press('Escape');
 
   // 深色调色板：明暗必须从 --background 亮度推导，不能依赖 prefers-color-scheme
   //（无头浏览器默认 light，但宿主给的是深色板）。

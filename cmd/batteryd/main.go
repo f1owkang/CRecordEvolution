@@ -657,23 +657,11 @@ func (a *app) stats() (Design, Snapshot, error) {
 	snap.Calib = a.calibInfo()
 	// 设备适配自检：节点、电芯拓扑、单位、设计容量来源与功能支持
 	snap.Device = a.deviceInfo(fullUAh, d, snap.Calib)
-	// 估算来源与最近更新时间：来源按最近一条有效会话是否采信电量计判定。
-	if ts, err := a.st.LatestEstimateTs(); err == nil && ts > 0 {
-		snap.EstUpdated = ts
-	}
-	if latest, err := a.st.LatestValidSession(); err == nil && latest != nil {
-		if latest.CounterUAh > 0 {
-			snap.EstSource = "counter"
-		} else {
-			snap.EstSource = "integral"
-		}
+	if err := a.st.loadCapacityEvidence(d, &snap, now); err != nil {
+		return d, snap, fmt.Errorf("读取容量证据失败：%w", err)
 	}
 	// 重复记录清理结果（issue #12）：从未清理过为 nil，设置页不显示。
 	snap.DupRepair = a.st.DupRepairInfo()
-	if ema, samples, ok := a.estimate(); ok {
-		snap.EstUAh = &ema
-		snap.Samples = samples
-	}
 	// σ 仅 ML 通道有效：stable 读到残留 kv 值会污染 once/json 出口（describe 另有硬 gate）
 	if channel == "ml" {
 		snap.SigmaMah = a.sigmaMah()
@@ -725,9 +713,6 @@ func (a *app) stats() (Design, Snapshot, error) {
 			}
 		}
 	}
-	// 证据链最后装配：依赖上面的质量、估算、更新时间与校准字段。
-	snap.Evidence = buildCapacityEvidence(
-		d, snap, kvInt(a.st, kvBatteryGen), a.recentValidSessionIDs(recentEvidenceSessions), now)
 	return d, snap, nil
 }
 

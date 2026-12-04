@@ -6,7 +6,9 @@ const QUAL_CHANNELS = ['ema', 'mid', 'dis', 'full'];
 
 function sourceText(doc, t) {
   if (!doc) return '';
-  const source = doc.evidence?.source ?? doc.est_source;
+  const evidence = doc.evidence;
+  const source =
+    evidence?.battery_since != null ? evidence.source : (evidence?.source ?? doc.est_source);
   if (source === 'counter') return t('health_source_counter');
   if (source === 'integral') return t('health_source_integral');
   return t('health_source_unknown');
@@ -140,6 +142,21 @@ function advancedModel(trends, t) {
   ];
 }
 
+function latestEvidenceSession(evidence) {
+  const since = evidence?.battery_since;
+  if (!Number.isSafeInteger(since) || !Array.isArray(evidence.session_ids)) return null;
+  for (const id of evidence.session_ids) {
+    const match = typeof id === 'string' && /^(\d+)-(\d+)$/.exec(id);
+    if (!match) continue;
+    const start = Number(match[1]);
+    const end = Number(match[2]);
+    if (Number.isSafeInteger(start) && Number.isSafeInteger(end) && start > since && end >= start) {
+      return { kind: 'charge', ts: end, charge: { start_ts: start } };
+    }
+  }
+  return null;
+}
+
 function capacityText(value) {
   return Number(value) > 0 && Number.isFinite(Number(value)) ? fmtGroup(value) + ' mAh' : '—';
 }
@@ -152,9 +169,15 @@ function buildHealthModel(doc, trends, lang, t) {
   const ringPct = pct != null && isFinite(pct) ? Math.max(0, Math.min(100, pct)) : 0;
   const quality = qualityModel(doc, t);
   const archive = archiveModel(trends, lang, t);
-  const age = doc?.est_age_sec != null ? overviewAgeText(Number(doc.est_age_sec), t) : '';
-  const grade = doc?.quality?.grade ? t('health_grade_' + doc.quality.grade) : '';
   const evidence = doc?.evidence;
+  const learning = overview.healthState === 'learning';
+  const age =
+    !learning &&
+    doc?.est_age_sec != null &&
+    (evidence?.battery_since == null || evidence.updated_at > evidence.battery_since)
+      ? overviewAgeText(Number(doc.est_age_sec), t)
+      : '';
+  const grade = !learning && doc?.quality?.grade ? t('health_grade_' + doc.quality.grade) : '';
   const samples = evidence?.sample_count ?? doc?.samples;
   const tech = [];
   if (evidence?.algorithm_version) {
@@ -195,7 +218,8 @@ function buildHealthModel(doc, trends, lang, t) {
       ]
         .filter(Boolean)
         .join(' · '),
-      source: sourceText(doc, t),
+      source: learning ? '' : sourceText(doc, t),
+      session: learning ? null : latestEvidenceSession(evidence),
       grade,
       tech,
     },
