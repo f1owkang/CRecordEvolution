@@ -1,6 +1,7 @@
 import { translate } from './i18n.js';
 import { dimToContrast, ensureContrast, parseCssColor, relativeLuminance } from './contrast.js';
 import { readPref } from './prefs.js';
+import { accentSeed, resolveAccent } from './appearance.js';
 
 const CMD_JSON = '/data/adb/modules/CRecordEvolution/bin/batteryd json';
 const CMD_HISTORY = '/data/adb/modules/CRecordEvolution/bin/batteryd history';
@@ -675,6 +676,25 @@ function applyPaletteContrast(root) {
 const CHART_DIM_MIN_CONTRAST = 3;
 const CHART_DIM_MIN_CONTRAST_LIGHT = 1.8;
 
+function applyAccent(root, scheme, preference) {
+  const seed = accentSeed(preference);
+  if (!seed) {
+    root.removeAttribute('data-accent');
+    root.style.removeProperty('--user-accent');
+    root.style.removeProperty('--user-accent-rgb');
+    root.style.removeProperty('--user-on-accent');
+    return;
+  }
+  const styles = getComputedStyle(root);
+  const surfaces = ['--bg', '--card', '--chip'].map((name) => styles.getPropertyValue(name).trim());
+  const { color, channels, foreground } = resolveAccent(seed, scheme, surfaces);
+  root.style.removeProperty('--accent');
+  root.style.setProperty('--user-accent', color);
+  root.style.setProperty('--user-accent-rgb', channels);
+  root.style.setProperty('--user-on-accent', foreground);
+  root.setAttribute('data-accent', preference.mode);
+}
+
 function applyChartDim(root) {
   const cs = getComputedStyle(root);
   const bg = paletteColorValue(cs, ['--card', '--surfaceContainer', '--background']);
@@ -688,7 +708,7 @@ function applyChartDim(root) {
 
 // theme: auto|light|dark|my。my = 宿主 Material You 取色，方案从 --background 亮度推导；
 // data-theme 保留 'my' 让 CSS 映射宿主变量，data-scheme 供 color-scheme 与状态栏使用。
-function applyThemeDocument(mode, amoled) {
+function applyThemeDocument(mode, amoled, accent = { mode: 'default' }) {
   const scheme = mode === 'my' ? paletteScheme() : resolvedTheme(mode);
   const black = !!amoled && scheme !== 'light';
   const root = document.documentElement;
@@ -696,6 +716,7 @@ function applyThemeDocument(mode, amoled) {
   root.setAttribute('data-scheme', scheme);
   root.setAttribute('data-black', black ? '1' : '0');
   applyPaletteContrast(root);
+  applyAccent(root, scheme, accent);
   applyChartDim(root);
   const meta = document.querySelector('meta[name="theme-color"]');
   if (meta) {

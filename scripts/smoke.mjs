@@ -8,6 +8,7 @@ import { createServer } from 'node:http';
 import { readFileSync, mkdirSync, existsSync } from 'node:fs';
 import { extname, join, normalize } from 'node:path';
 import { chromium } from 'playwright-core';
+import { contrastRatio } from '../webui/src/contrast.js';
 import { ROOT } from './lib/root.mjs';
 
 const WEBROOT = join(ROOT, 'webroot');
@@ -813,9 +814,41 @@ try {
   // 底栏拖动方向跟指示器一致：向右拖到下一页，向左拖回上一页。
   await page.mouse.move(cx - slot * 0.45, cy);
   await page.mouse.down();
-  await page.mouse.move(cx + slot * 0.55, cy, { steps: 8 });
+  await page.mouse.move(cx + slot * 0.2, cy, { steps: 5 });
+  await sleep(130);
+  const swipe = await page.evaluate(() => {
+    const app = document.querySelector('#app');
+    const ind = document.querySelector('#dockInd');
+    const dx = new DOMMatrixReadOnly(getComputedStyle(ind).transform).m41;
+    return {
+      pageProgress: app.scrollLeft / app.clientWidth,
+      dockProgress: dx / ind.offsetWidth,
+      titleProgress: Number(document.querySelectorAll('.topbar-title')[1].style.opacity),
+      nav: document.querySelector('.navitem.is-active').id,
+      selected: document.querySelector('.navitem[aria-selected="true"]').id,
+      page: document.querySelector('.page.is-active').id,
+    };
+  });
+  check(
+    swipe.pageProgress > 0.6 &&
+      swipe.pageProgress < 0.7 &&
+      Math.abs(swipe.pageProgress - swipe.dockProgress) < 0.02 &&
+      Math.abs(swipe.pageProgress - swipe.titleProgress) < 0.02 &&
+      swipe.nav === 'nav_health' &&
+      swipe.selected === 'nav_overview' &&
+      swipe.page === 'page_overview',
+    '底栏：拖动期间视觉同步，停稳后才激活页面',
+    JSON.stringify(swipe)
+  );
+  await page.mouse.move(cx + slot * 0.55, cy, { steps: 3 });
   await page.mouse.up();
   await page.waitForSelector('#page_health.is-active');
+  check(
+    (
+      await page.locator('#nav_health .icon').evaluate((el) => getComputedStyle(el).maskImage)
+    ).includes('health-active'),
+    '底栏：健康选中时使用实心心形'
+  );
   check(true, '底栏：向右拖动切到健康');
   await page.mouse.move(cx + slot * 0.45, cy);
   await page.mouse.down();
@@ -2139,8 +2172,9 @@ try {
   const myClassic = await page.evaluate(() => {
     const dock = document.querySelector('.dock');
     const active = document.querySelector('.navitem.is-active');
-    const before = getComputedStyle(active, '::before');
-    const ar = active.getBoundingClientRect();
+    const indicator = document.querySelector('#dockInd');
+    const before = getComputedStyle(indicator, '::before');
+    const ir = indicator.getBoundingClientRect();
     const icon = active.querySelector('.icon').getBoundingClientRect();
     const label = active.querySelector('span:last-child').getBoundingClientRect();
     return {
@@ -2148,7 +2182,7 @@ try {
       indBg: before.backgroundColor,
       indW: before.width,
       indH: before.height,
-      pillTop: ar.top + parseFloat(before.top),
+      pillTop: ir.top + parseFloat(before.top),
       pillH: parseFloat(before.height),
       iconTop: icon.top,
       labelTop: label.top,
@@ -2189,6 +2223,62 @@ try {
   await page.waitForFunction(() => document.documentElement.getAttribute('data-theme') === 'dark');
   check(true, '设置：取色后切回深色');
 
+  await page.locator('#accent_seg .seg-btn').nth(1).click();
+  await page.waitForFunction(() => document.documentElement.dataset.accent === 'blue');
+  const accentTokens = () =>
+    page.evaluate(() => {
+      const css = getComputedStyle(document.documentElement);
+      const tokens = Object.fromEntries(
+        ['--accent', '--card', '--btn', '--btn-fg', '--chart-dim'].map((key) => [
+          key,
+          css.getPropertyValue(key).trim(),
+        ])
+      );
+      tokens.indicator = getComputedStyle(document.querySelector('#dockInd')).backgroundColor;
+      return tokens;
+    });
+  const blue = await accentTokens();
+  check(blue['--accent'] !== '#4ade80', '设置：蓝色预设应用到界面与图表', blue['--accent']);
+  await page.locator('#accent_seg .seg-btn').nth(3).click();
+  await page.locator('#accent-color').fill('#ffffff');
+  await page.locator('#font_seg .seg-btn').nth(1).click();
+  await page.locator('#theme_seg .seg-btn').nth(1).click();
+  await page.waitForFunction(() => document.documentElement.dataset.scheme === 'light');
+  const custom = await accentTokens();
+  check(
+    custom['--accent'] !== '#ffffff' &&
+      contrastRatio(custom['--accent'], custom['--card']) >= 4.5 &&
+      contrastRatio(custom['--btn-fg'], custom['--btn']) >= 4.5 &&
+      contrastRatio(custom['--chart-dim'], custom['--card']) >= 1.8 &&
+      custom.indicator.endsWith(', 0.12)'),
+    '设置：自定义低对比色在浅色主题自动调整',
+    JSON.stringify(custom)
+  );
+  check(
+    await page.evaluate(
+      () =>
+        localStorage.getItem('cre_accent_mode') === 'custom' &&
+        localStorage.getItem('cre_accent_color') === '#ffffff' &&
+        localStorage.getItem('cre_font') === 'system' &&
+        getComputedStyle(document.body).fontFamily.startsWith('system-ui')
+    ),
+    '设置：系统字体立即应用，字体和自定义颜色均保存'
+  );
+  await page.locator('#theme_seg .seg-btn').nth(3).click();
+  await page.waitForFunction(() => document.documentElement.dataset.theme === 'my');
+  const dynamicAccent = await accentTokens();
+  check(
+    contrastRatio(dynamicAccent['--accent'], dynamicAccent['--card']) >= 4.5 &&
+      dynamicAccent['--accent'] !== '#00696d',
+    '设置：自定义强调色可叠加动态主题',
+    dynamicAccent['--accent']
+  );
+  await page.locator('#accent_seg .seg-btn').nth(0).click();
+  await page.locator('#font_seg .seg-btn').nth(0).click();
+  await page.locator('#theme_seg .seg-btn').nth(2).click();
+  await page.waitForFunction(() => document.documentElement.dataset.theme === 'dark');
+  check((await accentTokens())['--accent'] === '#4ade80', '设置：恢复默认强调色');
+
   // 纯黑开关：仅在深色上把 --bg 压到 #000，关掉立即恢复。
   await page.locator('#amoled_seg .seg-btn').nth(1).click();
   await page.waitForFunction(() => document.documentElement.getAttribute('data-black') === '1');
@@ -2209,23 +2299,40 @@ try {
   // 64×32dp 激活指示器）。内置主题沿用原配色 token。
   await page.locator('#bar_mode_seg .seg-btn').nth(1).click();
   await page.waitForFunction(() => document.documentElement.getAttribute('data-bar') === 'classic');
-  const classicIndicatorMotion = () =>
-    page
-      .locator('.navitem.is-active')
-      .evaluate((el) => getComputedStyle(el, '::before').animationName);
+  const classicDock = await page.locator('.dock-inner').boundingBox();
+  const startX = classicDock.x + classicDock.width * 0.86;
+  const startY = classicDock.y + 26;
+  await page.mouse.move(startX, startY);
+  await page.mouse.down();
+  await page.mouse.move(startX - classicDock.width * 0.16, startY, { steps: 5 });
+  const classicDrag = await page.evaluate(() => {
+    const app = document.querySelector('#app');
+    const indicator = document.querySelector('#dockInd');
+    return {
+      page: app.scrollLeft / app.clientWidth,
+      dock:
+        new DOMMatrixReadOnly(getComputedStyle(indicator).transform).m41 / indicator.offsetWidth,
+      nav: document.querySelector('.navitem.is-active').id,
+    };
+  });
   check(
-    (await classicIndicatorMotion()) === 'navIndicatorIn',
-    '动效：Material 3 激活指示器轻微展开'
+    classicDrag.page < 2.5 &&
+      classicDrag.page > 2.2 &&
+      Math.abs(classicDrag.page - classicDrag.dock) < 0.03 &&
+      classicDrag.nav === 'nav_history',
+    '底栏：传统模式指示器随横滑进度移动',
+    JSON.stringify(classicDrag)
   );
-  await page.emulateMedia({ reducedMotion: 'reduce' });
-  check((await classicIndicatorMotion()) === 'none', '减少动态：Material 3 指示器直接显示');
-  await page.emulateMedia({ reducedMotion: 'no-preference' });
+  await page.mouse.move(startX, startY, { steps: 5 });
+  await page.mouse.up();
+  await page.waitForFunction(() => document.querySelector('#app').style.scrollSnapType === '');
   const classic = await page.evaluate(() => {
     const dock = document.querySelector('.dock');
     const inner = document.querySelector('.dock-inner');
     const active = document.querySelector('.navitem.is-active');
-    const before = getComputedStyle(active, '::before');
-    const ar = active.getBoundingClientRect();
+    const indicator = document.querySelector('#dockInd');
+    const before = getComputedStyle(indicator, '::before');
+    const ir = indicator.getBoundingClientRect();
     const icon = active.querySelector('.icon').getBoundingClientRect();
     const label = active.querySelector('span:last-child').getBoundingClientRect();
     return {
@@ -2237,7 +2344,7 @@ try {
       indH: before.height,
       indRadius: before.borderRadius,
       indBg: before.backgroundColor,
-      pillTop: ar.top + parseFloat(before.top),
+      pillTop: ir.top + parseFloat(before.top),
       iconTop: icon.top,
       labelTop: label.top,
     };
@@ -2444,7 +2551,7 @@ try {
   await page.waitForFunction(() => document.documentElement.getAttribute('data-bar') === 'classic');
   const myDarkClassic = await page.evaluate(() => {
     const dock = document.querySelector('.dock');
-    const before = getComputedStyle(document.querySelector('.navitem.is-active'), '::before');
+    const before = getComputedStyle(document.querySelector('#dockInd'), '::before');
     return {
       dockBg: getComputedStyle(dock).backgroundColor,
       indBg: before.backgroundColor,
@@ -2784,7 +2891,7 @@ try {
     }));
     check(
       sheetStyle.width === sheetStyle.viewport &&
-        sheetStyle.radius === '28px' &&
+        sheetStyle.radius === (lang === 'en' ? '32px' : '28px') &&
         sheetStyle.close === 48 &&
         sheetStyle.grip === '32px' &&
         !sheetStyle.overflow &&

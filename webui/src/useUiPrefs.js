@@ -1,4 +1,13 @@
-import { useEffect, useRef, useState } from 'preact/hooks';
+import { useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks';
+import {
+  ACCENT_COLOR_KEY,
+  ACCENT_MODE_KEY,
+  ACCENT_MODES,
+  FONT_KEY,
+  normalizeAccentColor,
+  storedAccent,
+  storedFontMode,
+} from './appearance.js';
 import {
   AMOLED_KEY,
   BAR_KEY,
@@ -27,6 +36,8 @@ function useUiPrefs() {
   const [themeMode, setThemeMode] = useState(storedThemeMode());
   const [amoled, setAmoledState] = useState(storedAmoled());
   const [barMode, setBarMode] = useState(storedBarMode());
+  const [accent, setAccent] = useState(storedAccent);
+  const [fontMode, setFontMode] = useState(storedFontMode);
   // 用户是否手动切过语言：挂载时 cat data/lang 的迟到响应不能覆盖用户刚选的档位。
   const langTouched = useRef(false);
   // null = 尚未探测完；true/false = 宿主是否注入 Material You 调色板。
@@ -80,14 +91,18 @@ function useUiPrefs() {
     [lang]
   );
 
-  // 主题：写 data-theme + data-black + meta[theme-color]；auto 时跟随系统配色变化。
-  useEffect(
+  useLayoutEffect(() => {
+    document.documentElement.setAttribute('data-font', fontMode);
+  }, [fontMode]);
+
+  // 首次绘制前应用强调色；auto 时跟随系统配色变化。
+  useLayoutEffect(
     function () {
-      applyThemeDocument(themeMode, amoled);
+      applyThemeDocument(themeMode, amoled, accent);
       if (themeMode !== 'auto' || !window.matchMedia) return;
       const mq = window.matchMedia('(prefers-color-scheme: light)');
       function onChange() {
-        applyThemeDocument('auto', amoled);
+        applyThemeDocument('auto', amoled, accent);
       }
       if (mq.addEventListener) mq.addEventListener('change', onChange);
       else if (mq.addListener) mq.addListener(onChange);
@@ -96,7 +111,7 @@ function useUiPrefs() {
         else if (mq.removeListener) mq.removeListener(onChange);
       };
     },
-    [themeMode, amoled, dynamicColor]
+    [themeMode, amoled, dynamicColor, accent]
   );
 
   // 底栏：悬浮胶囊 / 传统贴底。
@@ -153,16 +168,40 @@ function useUiPrefs() {
     writePref(BAR_KEY, next);
   }
 
+  function changeAccentMode(mode) {
+    if (!ACCENT_MODES.includes(mode)) return;
+    writePref(ACCENT_MODE_KEY, mode);
+    setAccent((previous) => ({ ...previous, mode }));
+  }
+
+  function changeAccentColor(value) {
+    const color = normalizeAccentColor(value);
+    if (!color) return;
+    writePref(ACCENT_COLOR_KEY, color);
+    setAccent((previous) => ({ ...previous, color }));
+  }
+
+  function changeFontMode(next) {
+    if (next !== 'default' && next !== 'system') return;
+    writePref(FONT_KEY, next);
+    setFontMode(next);
+  }
+
   return {
     lang,
     themeMode,
     amoled,
     barMode,
+    accent,
+    fontMode,
     dynamicColor: dynamicColor === true,
     setLang: changeLang,
     setThemeMode: changeTheme,
     setAmoled: changeAmoled,
     setBarMode: changeBar,
+    setAccentMode: changeAccentMode,
+    setAccentColor: changeAccentColor,
+    setFontMode: changeFontMode,
   };
 }
 

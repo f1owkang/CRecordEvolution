@@ -2,7 +2,6 @@ import { toChildArray } from 'preact';
 import { useEffect, useRef } from 'preact/hooks';
 import { translate } from '../i18n.js';
 import { useTr } from './context.js';
-import { createSnapRestore } from './snapRestore.js';
 
 function Icon({ name }) {
   return <span class={'icon icon-' + name} aria-hidden="true" />;
@@ -19,7 +18,7 @@ function ErrorBanner(props) {
 }
 
 function TopBar(props) {
-  const { t, lang } = useTr();
+  const { lang } = useTr();
   const titles = [
     'CRecord Evolution',
     translate(lang, 'page_health'),
@@ -36,7 +35,7 @@ function TopBar(props) {
             {titles.map(function (title, i) {
               return (
                 <h1
-                  key={title}
+                  key={i}
                   class="topbar-title"
                   id={props.page === i ? 'pageTitle' : null}
                   aria-hidden={props.page === i ? 'false' : 'true'}
@@ -55,10 +54,7 @@ function TopBar(props) {
 function Dock(props) {
   const { t, lang } = useTr();
   const innerRef = useRef(null);
-  const navRef = useRef(props.onNavigate);
-  const pageRef = useRef(props.page);
-  navRef.current = props.onNavigate;
-  pageRef.current = props.page;
+  const { navigation } = props;
   const dragRef = useRef(null);
   const suppressClick = useRef(false);
 
@@ -66,80 +62,45 @@ function Dock(props) {
   // 触摸走 touch 事件（Android WebView 更可靠），鼠标走 pointer 事件，避免两边重复。
   useEffect(function () {
     const inner = innerRef.current;
-    const app = document.getElementById('app');
-    if (!inner || !app) return undefined;
-    // snap 关闭/恢复的计时器与样式收拢在控制器里：任何路径结束都能恢复，
-    // 不会因为 startDrag 重入或「只点不拖」永久停在 scrollSnapType:none。
-    const snap = createSnapRestore({
-      app: app,
-      setTimer: function (fn, ms) {
-        return setTimeout(fn, ms);
-      },
-      clearTimer: function (id) {
-        clearTimeout(id);
-      },
-    });
-
-    function slotWidth() {
-      return inner.clientWidth / 4 || 1;
-    }
+    if (!inner) return undefined;
+    const slot = inner.querySelector('.navitem');
+    let clearClick = 0;
 
     function startDrag(x, id) {
-      // 上一次「同页平滑吸附」可能还留着恢复 snap 的计时器：先恢复再清，
-      // 否则这一下只点不拖（settleDrag 未移动早退）会让 #app 永久停在 none。
-      snap.restore();
-      dragRef.current = {
-        id: id,
-        x: x,
-        startPage: pageRef.current,
-        progress: pageRef.current,
-        moved: false,
-      };
+      if (dragRef.current) return;
+      clearTimeout(clearClick);
+      suppressClick.current = false;
+      dragRef.current = { id, x, moved: false };
     }
 
     function moveDrag(x) {
       const drag = dragRef.current;
-      if (!drag) return false;
+      const pager = navigation.current;
+      if (!drag || !pager) return false;
       const dx = x - drag.x;
-      if (!drag.moved && Math.abs(dx) < 6) return false;
-      drag.moved = true;
-      suppressClick.current = true;
-      const width = app.clientWidth || 1;
-      const progress = Math.max(0, Math.min(3, drag.startPage + dx / slotWidth()));
-      drag.progress = progress;
-      app.style.scrollSnapType = 'none';
-      app.scrollLeft = progress * width;
+      if (!drag.moved) {
+        if (Math.abs(dx) < 6) return false;
+        drag.startProgress = pager.startDrag();
+        drag.moved = true;
+        suppressClick.current = true;
+      }
+      drag.progress = drag.startProgress + dx / (slot.offsetWidth || 1);
+      pager.dragTo(drag.progress);
       return true;
     }
 
-    // 松手时保持 scrollSnapType:none 完成平滑滚动，结束后再恢复；否则恢复 snap
-    // 会先把 scrollLeft 瞬间吸到最近页，看起来像没有切换动画。
     function settleDrag(cancelled) {
       const drag = dragRef.current;
-      if (!drag) return;
       dragRef.current = null;
-      if (!drag.moved) {
-        // 没拖动也可能带着上一次的待恢复计时器：这里再兜底恢复一次。
-        snap.restore();
-        suppressClick.current = false;
-        return;
-      }
-      const width = app.clientWidth || 1;
-      const target = cancelled
-        ? pageRef.current
-        : Math.max(0, Math.min(3, Math.round(drag.progress)));
-      app.style.scrollSnapType = 'none';
-      if (target === pageRef.current) {
-        app.scrollTo({ left: target * width, behavior: 'smooth' });
-        snap.hold(380);
-      } else {
-        // 切页交给 App 的 Miuix 弹簧动画，snap 由它在动画结束时恢复。
-        snap.release();
-        navRef.current(target);
-      }
-      setTimeout(function () {
+      if (!drag?.moved) return;
+      navigation.current?.endDrag(drag.progress, cancelled);
+      clearClick = setTimeout(function () {
         suppressClick.current = false;
       }, 0);
+    }
+
+    function cancelDrag() {
+      settleDrag(true);
     }
 
     function onPointerDown(event) {
@@ -196,6 +157,7 @@ function Dock(props) {
 
     function onClickCapture(event) {
       if (!suppressClick.current) return;
+      suppressClick.current = false;
       event.preventDefault();
       event.stopPropagation();
     }
@@ -204,6 +166,7 @@ function Dock(props) {
     window.addEventListener('pointermove', onPointerMove, { passive: false });
     window.addEventListener('pointerup', onPointerUp);
     window.addEventListener('pointercancel', onPointerCancel);
+    window.addEventListener('blur', cancelDrag);
     inner.addEventListener('touchstart', onTouchStart, { passive: true });
     inner.addEventListener('touchmove', onTouchMove, { passive: false });
     inner.addEventListener('touchend', onTouchEnd, { passive: false });
@@ -214,12 +177,13 @@ function Dock(props) {
       window.removeEventListener('pointermove', onPointerMove);
       window.removeEventListener('pointerup', onPointerUp);
       window.removeEventListener('pointercancel', onPointerCancel);
+      window.removeEventListener('blur', cancelDrag);
       inner.removeEventListener('touchstart', onTouchStart);
       inner.removeEventListener('touchmove', onTouchMove);
       inner.removeEventListener('touchend', onTouchEnd);
       inner.removeEventListener('touchcancel', onTouchCancel);
       inner.removeEventListener('click', onClickCapture, true);
-      snap.release();
+      clearTimeout(clearClick);
     };
   }, []);
 
@@ -229,6 +193,29 @@ function Dock(props) {
     { id: 'history', label: 'nav_history' },
     { id: 'settings', label: 'nav_settings' },
   ];
+  function onTabKeyDown(event, index) {
+    const last = items.length - 1;
+    let next;
+    switch (event.key) {
+      case 'ArrowLeft':
+        next = index === 0 ? last : index - 1;
+        break;
+      case 'ArrowRight':
+        next = index === last ? 0 : index + 1;
+        break;
+      case 'Home':
+        next = 0;
+        break;
+      case 'End':
+        next = last;
+        break;
+      default:
+        return;
+    }
+    event.preventDefault();
+    innerRef.current.querySelectorAll('.navitem')[next].focus();
+    navigation.current?.goTo(next);
+  }
   return (
     <nav class="dock" aria-label={t('nav_aria')}>
       <div class="dock-inner" role="tablist" ref={innerRef}>
@@ -239,12 +226,15 @@ function Dock(props) {
               key={item.id}
               id={'nav_' + item.id}
               data-page={i}
-              class={'navitem' + (props.page === i ? ' is-active' : '')}
+              class="navitem"
               type="button"
               role="tab"
               aria-selected={props.page === i ? 'true' : 'false'}
+              aria-controls={'page_' + item.id}
+              tabIndex={props.page === i ? 0 : -1}
+              onKeyDown={(event) => onTabKeyDown(event, i)}
               onClick={function () {
-                props.onNavigate(i);
+                navigation.current?.goTo(i);
               }}
             >
               <Icon name={item.id} />

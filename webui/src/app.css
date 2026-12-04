@@ -46,9 +46,10 @@ button {
   -webkit-appearance: none;
   appearance: none;
 }
-button:focus,
-button:focus-visible {
-  outline: none;
+button:focus-visible,
+[role='button']:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
 }
 :root {
   color-scheme: dark;
@@ -62,10 +63,13 @@ button:focus-visible {
   --radius-md: 12px;
   --radius-lg: 16px;
   --radius-xl: 24px;
+  --radius-card: var(--radius-lg);
+  --radius-card-compact: var(--radius-lg);
+  --radius-card-nested: var(--radius-md);
+  --radius-sheet: 32px;
   --text-label: 12px;
   --text-body: 14px;
   --text-value: 24px;
-  --text-hero: 40px;
   --touch-target: 48px;
   --motion-fast: 120ms;
   --motion-normal: 200ms;
@@ -276,19 +280,32 @@ html[data-theme='my'][data-black='1'] {
   --chart-ref: #5f6773;
   --nav-bg: #0b0b0d;
 }
+html[data-accent] {
+  --accent: var(--user-accent);
+  --accent-soft-bg: rgba(var(--user-accent-rgb), 0.12);
+  --accent-soft-bd: rgba(var(--user-accent-rgb), 0.35);
+  --sel-bg: var(--accent-soft-bg);
+  --sel-fg: var(--accent);
+  --chip-sel-bg: var(--accent-soft-bg);
+  --chip-sel-bd: var(--accent-soft-bd);
+  --chip-sel-fg: var(--accent);
+  --nav-ind-bg: var(--accent-soft-bg);
+  --nav-ind-bd: var(--accent-soft-bd);
+  --nav-ind-fg: var(--accent);
+  --btn: var(--accent);
+  --btn-hover: var(--accent);
+  --btn-fg: var(--user-on-accent);
+}
 body {
   background: var(--bg);
   color: var(--fg);
   font-family:
-    system-ui,
-    -apple-system,
-    'Segoe UI',
-    Roboto,
-    'Noto Sans SC',
-    'PingFang SC',
-    'Microsoft YaHei',
+    -apple-system, 'Segoe UI', Roboto, 'Noto Sans SC', 'PingFang SC', 'Microsoft YaHei', system-ui,
     sans-serif;
   height: 100%;
+}
+html[data-font='system'] body {
+  font-family: system-ui, sans-serif;
 }
 /* 外层 #app 是横向 ViewPager 视口；每个 .page 自己纵向滚动。
    顶部留白按展开态顶栏高度预留，折叠时页面不 reflow。 */
@@ -430,7 +447,11 @@ html[data-scrolled='1'] .topbar-bg {
   -webkit-mask-image: url('./assets/icons/settings.svg');
   mask-image: url('./assets/icons/settings.svg');
 }
-/* M3 navigation bar：选中态用 filled Material Symbols（没有 fill 变体的图标沿用 outlined）。 */
+/* M3 底栏使用实心图标区分选中态。 */
+.navitem.is-active .icon-health {
+  -webkit-mask-image: url('./assets/icons/health-active.svg');
+  mask-image: url('./assets/icons/health-active.svg');
+}
 .navitem.is-active .icon-settings {
   -webkit-mask-image: url('./assets/icons/settings-active.svg');
   mask-image: url('./assets/icons/settings-active.svg');
@@ -447,8 +468,9 @@ html[data-scrolled='1'] .topbar-bg {
   display: flex;
   flex-direction: column;
   gap: var(--space-md);
-  padding: calc(var(--inset-top) + 114px) calc(16px + var(--inset-right))
-    calc(112px + var(--inset-bottom)) calc(16px + var(--inset-left));
+  --page-gutter: max(16px, calc((100vw - 448px) / 2));
+  padding: calc(var(--inset-top) + 114px) calc(var(--page-gutter) + var(--inset-right))
+    calc(112px + var(--inset-bottom)) calc(var(--page-gutter) + var(--inset-left));
   scroll-snap-align: start;
   scroll-snap-stop: always;
   scrollbar-width: none;
@@ -519,7 +541,7 @@ html[data-theme='light'] .badge.warn {
   background: var(--err-bg);
   border: 1px solid var(--err-bd);
   color: var(--err-fg);
-  border-radius: var(--radius-md);
+  border-radius: var(--radius-card-compact);
   padding: 11px 14px;
   font-size: 13px;
   line-height: 1.5;
@@ -967,7 +989,7 @@ html[data-theme='light'] .badge.warn {
 .cell {
   background: var(--card);
   border: 1px solid var(--border);
-  border-radius: var(--radius-md);
+  border-radius: var(--radius-card-compact);
   padding: var(--space-md) 14px;
   min-width: 0;
 }
@@ -992,7 +1014,7 @@ html[data-theme='light'] .badge.warn {
 .panel {
   background: var(--card);
   border: 1px solid var(--border);
-  border-radius: var(--radius-lg);
+  border-radius: var(--radius-card);
   padding: var(--space-xs) 14px var(--space-sm);
   content-visibility: auto;
   contain-intrinsic-size: 260px;
@@ -1052,7 +1074,7 @@ html[data-theme='light'] .badge.warn {
 .hist-stat {
   background: var(--card);
   border: 1px solid var(--border);
-  border-radius: var(--radius-md);
+  border-radius: var(--radius-card-compact);
   padding: var(--space-md) var(--space-sm);
   text-align: center;
   min-width: 0;
@@ -1353,7 +1375,7 @@ html[data-theme='light'] .pill.warn {
   margin: 0 auto;
   overflow: hidden;
   border: 0;
-  border-radius: 28px 28px 0 0;
+  border-radius: var(--radius-sheet) var(--radius-sheet) 0 0;
   background: var(--sheet-surface);
   color: var(--fg);
   transform: translateY(var(--sd-drag, 0px));
@@ -1462,7 +1484,7 @@ html[data-bar='classic'] .sd-close {
   padding: var(--space-md);
   background: var(--sheet-panel);
   border: 1px solid var(--border-soft);
-  border-radius: var(--radius-lg);
+  border-radius: var(--radius-card-compact);
 }
 .sd-summary {
   display: flex;
@@ -1720,7 +1742,7 @@ html[data-bar='classic'] .sd-scrubber {
 .hist-empty {
   padding: 30px 16px;
   border: 1px dashed var(--border);
-  border-radius: var(--radius-lg);
+  border-radius: var(--radius-card);
   text-align: center;
   color: var(--mute);
 }
@@ -1778,7 +1800,7 @@ html[data-bar='classic'] .sd-scrubber {
 .trend-hero {
   padding: 11px 13px 9px;
   border: 1px solid var(--border);
-  border-radius: 18px;
+  border-radius: var(--radius-card);
   background: var(--card);
 }
 /* 标题/最新值行与图之间留一点呼吸：散点的最高值贴边时不会像标题的装饰点 */
@@ -1817,7 +1839,7 @@ html[data-bar='classic'] .sd-scrubber {
   padding: 9px 10px;
   transition: transform var(--motion-fast) var(--motion-ease);
   border: 1px solid var(--border);
-  border-radius: var(--radius-lg);
+  border-radius: var(--radius-card-compact);
   background: var(--card);
   text-align: left;
   font-family: inherit;
@@ -1970,7 +1992,7 @@ html[data-bar='classic'] .sd-scrubber {
   background: linear-gradient(90deg, var(--card) 25%, var(--border-soft) 37%, var(--card) 63%);
   background-size: 400% 100%;
   animation: skl 1.3s ease infinite;
-  border-radius: var(--radius-md);
+  border-radius: var(--radius-card-compact);
 }
 .skl-summary {
   height: 64px;
@@ -1980,6 +2002,7 @@ html[data-bar='classic'] .sd-scrubber {
   margin-top: 8px;
 }
 .skl-chart {
+  border-radius: var(--radius-card);
   height: 120px;
 }
 @keyframes skl {
@@ -2009,10 +2032,11 @@ html[data-bar='classic'] .sd-scrubber {
     gap: var(--space-sm);
   }
   .tl-det {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 2fr) minmax(0, 3fr);
   }
-  .tl-det .v {
-    text-align: left;
+  #bar_mode_seg .seg-btn {
+    padding-inline: 0;
+    white-space: nowrap;
   }
 }
 
@@ -2031,7 +2055,7 @@ html[data-bar='classic'] .sd-scrubber {
 .set-group {
   background: var(--card);
   border: 1px solid var(--border);
-  border-radius: var(--radius-lg);
+  border-radius: var(--radius-card);
   overflow: hidden;
 }
 
@@ -2107,24 +2131,18 @@ html[data-bar='classic'] .sd-scrubber {
   gap: var(--space-xs);
 }
 /* 沿用已保存的导航偏好，在首次绘制前应用整套界面风格。 */
-html[data-bar='floating']
-  :is(.hero, .health-hero, .charge-card, .panel, .set-group, .hist-summary) {
-  border-radius: var(--radius-xl);
-}
-html[data-bar='classic'] :is(.hero, .health-hero, .charge-card, .panel, .set-group, .hist-summary) {
-  border-radius: var(--radius-lg);
-}
 html[data-bar='classic'] {
+  --radius-card: var(--radius-md);
+  --radius-card-compact: var(--radius-md);
+  --radius-card-nested: var(--radius-sm);
+  --radius-sheet: 28px;
   --motion-press-scale: 0.99;
   --motion-sheet-offset: 8px;
 }
 html[data-bar='classic'] .hero {
+  display: block;
   background: var(--card);
   border-color: var(--border);
-  text-align: start;
-}
-html[data-bar='classic'] .hero-line {
-  font-size: 48px;
 }
 html[data-bar='classic'] .seg {
   border-radius: 999px;
@@ -2219,6 +2237,33 @@ html[data-bar='classic'] .seg-btn {
 .seg-btn:active {
   transform: scale(0.97);
 }
+.accent-picker {
+  display: grid;
+  gap: var(--space-sm);
+}
+.accent-custom {
+  display: flex;
+  align-items: center;
+  gap: var(--space-sm);
+  width: fit-content;
+  color: var(--dim);
+  font-size: var(--text-body);
+  font-variant-numeric: tabular-nums;
+  cursor: pointer;
+}
+.accent-custom input {
+  width: 48px;
+  height: 40px;
+  padding: 4px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--card);
+  cursor: pointer;
+}
+.accent-custom input:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
 
 /* 底栏：悬浮胶囊（默认）/ 传统贴底两种形态，位置避开系统栏 inset */
 .dock {
@@ -2255,6 +2300,7 @@ html[data-bar='classic'] .seg-btn {
   border-radius: 999px;
   background: var(--nav-ind-bg);
   border: 1px solid var(--nav-ind-bd);
+  pointer-events: none;
 }
 .navitem {
   position: relative;
@@ -2278,7 +2324,6 @@ html[data-bar='classic'] .seg-btn {
 .navitem .icon {
   width: 22px;
   height: 22px;
-  transition: transform 150ms cubic-bezier(0.2, 0, 0, 1);
 }
 .navitem.is-active .icon {
   transform: translateY(-1px);
@@ -2315,7 +2360,13 @@ html[data-bar='classic'] .dock-inner {
   background: transparent;
 }
 html[data-bar='classic'] .dock-ind {
-  display: none;
+  top: var(--space-md);
+  bottom: auto;
+  left: 8px;
+  width: calc((100% - 16px) / 4);
+  height: 32px;
+  background: transparent;
+  border: 0;
 }
 html[data-bar='classic'] .navitem {
   /* M3 NavigationBarItem 的纵向节奏：12 顶部 + 32 指示器 + 4 + 16 label + 16 底部
@@ -2347,10 +2398,10 @@ html[data-bar='classic'] .navitem.is-active {
 html[data-bar='classic'] .navitem.is-active > span:last-child {
   color: var(--nav-active-label);
 }
-html[data-bar='classic'] .navitem.is-active::before {
+html[data-bar='classic'] .dock-ind::before {
   content: '';
   position: absolute;
-  top: 12px;
+  top: 0;
   left: 50%;
   width: 64px;
   height: 32px;
@@ -2371,7 +2422,7 @@ html[data-bar='classic'] .navitem.is-active::before {
   margin: var(--space-xl) auto;
   background: var(--card);
   border: 1px solid var(--border);
-  border-radius: 18px;
+  border-radius: var(--radius-card);
   padding: 40px 24px;
   text-align: center;
 }
@@ -2627,9 +2678,6 @@ button,
   .sd-sheet {
     animation: sheetIn var(--motion-normal) var(--motion-ease);
   }
-  html[data-bar='classic'] .navitem.is-active::before {
-    animation: navIndicatorIn 160ms var(--motion-ease);
-  }
 }
 @keyframes fadeIn {
   from {
@@ -2641,12 +2689,6 @@ button,
     transform: translateY(var(--motion-sheet-offset));
   }
 }
-@keyframes navIndicatorIn {
-  from {
-    opacity: 0.5;
-    transform: translateX(-50%) scaleX(0.75);
-  }
-}
 @media (prefers-reduced-motion: reduce) {
   .skl,
   .tl-det,
@@ -2655,7 +2697,6 @@ button,
   }
   .topbar-bg,
   .navitem,
-  .navitem .icon,
   .seg-btn,
   .chip,
   .tl-chev,

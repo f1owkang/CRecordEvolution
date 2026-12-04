@@ -35,8 +35,8 @@ Material Symbols (Google Material Design Icons)
 Copyright 2024 Google LLC
 
 The bottom-bar icons (monitoring, favorite/heart, history, settings) are from Material Symbols and Material Icons,
-distributed under the Apache License, Version 2.0. The license text is reproduced
-below.
+distributed under the Apache License, Version 2.0. The filled Health icon is
+based on the outlined Favorite icon. The license text is reproduced below.
 
 
                                  Apache License

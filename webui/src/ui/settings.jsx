@@ -22,6 +22,16 @@ const AMOLED_OPTIONS = [
   { value: 'off', key: 'amoled_off' },
   { value: 'on', key: 'amoled_on' },
 ];
+const ACCENT_OPTIONS = [
+  { value: 'default', key: 'accent_default' },
+  { value: 'blue', key: 'accent_blue' },
+  { value: 'purple', key: 'accent_purple' },
+  { value: 'custom', key: 'accent_custom' },
+];
+const FONT_OPTIONS = [
+  { value: 'default', key: 'font_default' },
+  { value: 'system', key: 'font_system' },
+];
 const LANG_OPTIONS = [
   { value: 'zh', key: 'lang_zh' },
   { value: 'en', key: 'lang_en' },
@@ -285,8 +295,33 @@ function diagItem(t, diag, onCopy) {
   };
 }
 
-// 外观分区：主题 / 纯黑 / 语言 / 底栏四档；纯黑是独立开关，只叠加在深色上。
-// 主题第 4 档「动态取色」仅在宿主注入 Material You 调色板时出现，其余宿主保持三档。
+function AccentPicker({ t, accent, onModeChange, onColorChange }) {
+  return (
+    <div class="accent-picker">
+      <Seg
+        id="accent_seg"
+        label={t('settings_accent')}
+        value={accent.mode}
+        options={trOptions(ACCENT_OPTIONS, t)}
+        onChange={onModeChange}
+      />
+      {accent.mode === 'custom' && (
+        <label class="accent-custom">
+          <input
+            type="color"
+            id="accent-color"
+            value={accent.color}
+            aria-label={t('accent_custom_color')}
+            onInput={(event) => onColorChange(event.currentTarget.value)}
+          />
+          <span aria-hidden="true">{accent.color.toUpperCase()}</span>
+        </label>
+      )}
+    </div>
+  );
+}
+
+// 动态取色仅在宿主注入 Material You 调色板时可选。
 function themeOptions(dynamicColor) {
   return dynamicColor ? THEME_OPTIONS.concat([THEME_DYNAMIC_OPTION]) : THEME_OPTIONS;
 }
@@ -311,6 +346,26 @@ function appearanceItems(props, t, lang) {
       },
     },
     {
+      id: 'accent_seg',
+      label: t('settings_accent'),
+      control: (
+        <AccentPicker
+          t={t}
+          accent={props.accent}
+          onModeChange={props.onAccentModeChange}
+          onColorChange={props.onAccentColorChange}
+        />
+      ),
+    },
+    {
+      id: 'font_seg',
+      label: t('settings_font'),
+      desc: t('settings_font_desc'),
+      options: FONT_OPTIONS,
+      value: props.fontMode,
+      onChange: props.onFontChange,
+    },
+    {
       id: 'lang_seg',
       label: t('settings_language'),
       desc: t('settings_language_desc'),
@@ -331,9 +386,9 @@ function appearanceItems(props, t, lang) {
       key: row.id,
       kind: 'stack',
       title: row.label,
-      inline: row.id !== 'theme_seg',
+      inline: row.id !== 'theme_seg' && !row.control,
       desc: row.desc,
-      control: (
+      control: row.control || (
         <Seg
           id={row.id}
           label={row.label}
@@ -575,7 +630,13 @@ function Settings(props) {
     });
   }
   return (
-    <section class={'page' + (props.active ? ' is-active' : '')} id="page_settings" role="tabpanel">
+    <section
+      class={'page' + (props.active ? ' is-active' : '')}
+      id="page_settings"
+      role="tabpanel"
+      aria-labelledby="nav_settings"
+      inert={!props.active}
+    >
       {sections.map(function (section) {
         return <SettingsSection key={section.key} section={section} />;
       })}
