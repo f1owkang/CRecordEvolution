@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"math"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -394,6 +395,82 @@ func TestRenderJSONLiveDaemonOmitted(t *testing.T) {
 	}
 	if !json.Valid(b) {
 		t.Fatalf("输出非法 JSON: %s", b)
+	}
+}
+
+func TestRenderJSONDeviceIdentity(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		prefer string
+		attrs  map[string]string
+		want   map[string]string
+	}{
+		{
+			name:  "自动选择电池并保留型号和技术",
+			attrs: map[string]string{"technology": " Li-poly\n", "model_name": " Pack\tA\x00\r\n", "serial_number": "private"},
+			want:  map[string]string{"supply": "battery", "battery_technology": "Li-poly", "battery_model": "Pack A", "model": "Phone A"},
+		},
+		{
+			name:   "优先指定设备且不借用其它电池的型号",
+			prefer: "bms",
+			attrs:  map[string]string{"technology": "Vendor chemistry\n"},
+			want:   map[string]string{"supply": "bms", "battery_technology": "Vendor chemistry"},
+		},
+		{
+			name:   "未知技术时仍保留电池型号",
+			prefer: "bms",
+			attrs:  map[string]string{"technology": " uNkNoWn\n", "model_name": "Pack B\n"},
+			want:   map[string]string{"supply": "bms", "battery_model": "Pack B"},
+		},
+		{
+			name:   "选中设备没有可用标识",
+			prefer: "bms",
+			attrs:  map[string]string{"model_name": " \t\n"},
+			want:   map[string]string{"supply": "bms"},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fs := newTestSysFS(t)
+			fs.Prefer = tc.prefer
+			for _, supply := range []string{"battery", "bms"} {
+				writeFile(t, filepath.Join(fs.Base, supply, "type"), "Battery\n")
+				writeFile(t, filepath.Join(fs.Base, supply, "voltage_now"), "4000000\n")
+				if supply != tc.want["supply"] {
+					writeFile(t, filepath.Join(fs.Base, supply, "technology"), "Li-ion\n")
+					writeFile(t, filepath.Join(fs.Base, supply, "model_name"), "Other battery\n")
+				}
+			}
+			writeFile(t, filepath.Join(fs.Devices, "usb", "model_name"), "USB model\n")
+			for node, value := range tc.attrs {
+				writeFile(t, filepath.Join(fs.Base, tc.want["supply"], node), value)
+			}
+
+			a := &app{fs: fs}
+			device := a.deviceInfo(0, Design{}, nil)
+			device.Model = tc.want["model"]
+			b, err := RenderJSON("stable", Design{}, Snapshot{Device: device}, nil, nil, nil, nil, nil, nil, nil, nil, 0, time.Unix(0, 0))
+			if err != nil {
+				t.Fatal(err)
+			}
+			var doc struct {
+				Device map[string]json.RawMessage `json:"device"`
+			}
+			if err := json.Unmarshal(b, &doc); err != nil {
+				t.Fatal(err)
+			}
+			for _, key := range []string{"supply", "model", "battery_model", "battery_technology", "serial_number"} {
+				want, present := tc.want[key]
+				got, ok := doc.Device[key]
+				if ok != present {
+					t.Errorf("device.%s 存在 = %t，期望 %t；JSON = %s", key, ok, present, b)
+				} else if present {
+					var value string
+					if err := json.Unmarshal(got, &value); err != nil || value != want {
+						t.Errorf("device.%s = %s，期望 %q", key, got, want)
+					}
+				}
+			}
+		})
 	}
 }
 

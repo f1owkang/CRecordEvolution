@@ -27,23 +27,25 @@ type Design struct {
 	HasPct    bool
 }
 
-// DeviceInfo 是设备适配自检的 JSON 出口（设置页展示）：选中的电池设备、电芯
-// 拓扑、电流/电量计单位、设计容量来源、校准状态与各功能支持情况。字段缺失即
-// 省略，旧前端忽略未知字段。
+// DeviceInfo 提供概览的设备与电池信息，以及设置页的设备适配自检结果。
+// 可选字段缺失即省略，旧前端忽略未知字段。
 type DeviceInfo struct {
-	Supply         string          `json:"supply,omitempty"`
-	CellsPhysical  int             `json:"cells_physical,omitempty"`
-	CellsReport    int             `json:"cells_report,omitempty"`
-	CellEvidence   string          `json:"cell_evidence,omitempty"`
-	CurrentUnit    string          `json:"current_unit,omitempty"`
-	CurrentScale   *float64        `json:"current_scale,omitempty"`
-	CurrentNode    string          `json:"current_node,omitempty"`
-	CounterNode    string          `json:"counter_node,omitempty"`
-	CounterUnit    string          `json:"counter_unit,omitempty"`
-	DesignSource   string          `json:"design_source,omitempty"`
-	DesignMismatch bool            `json:"design_mismatch,omitempty"`
-	Calibrated     bool            `json:"calibrated,omitempty"`
-	Features       []DeviceFeature `json:"features,omitempty"`
+	Model             string          `json:"model,omitempty"`
+	BatteryTechnology string          `json:"battery_technology,omitempty"`
+	BatteryModel      string          `json:"battery_model,omitempty"`
+	Supply            string          `json:"supply,omitempty"`
+	CellsPhysical     int             `json:"cells_physical,omitempty"`
+	CellsReport       int             `json:"cells_report,omitempty"`
+	CellEvidence      string          `json:"cell_evidence,omitempty"`
+	CurrentUnit       string          `json:"current_unit,omitempty"`
+	CurrentScale      *float64        `json:"current_scale,omitempty"`
+	CurrentNode       string          `json:"current_node,omitempty"`
+	CounterNode       string          `json:"counter_node,omitempty"`
+	CounterUnit       string          `json:"counter_unit,omitempty"`
+	DesignSource      string          `json:"design_source,omitempty"`
+	DesignMismatch    bool            `json:"design_mismatch,omitempty"`
+	Calibrated        bool            `json:"calibrated,omitempty"`
+	Features          []DeviceFeature `json:"features,omitempty"`
 }
 
 // DeviceFeature 是一项设备能力自检结果：key 供前端映射文案，detail 为可选说明。
@@ -74,7 +76,7 @@ type Snapshot struct {
 
 	// Quality 通道互检结果（各路容量口径互相印证），无从互检时为 nil
 	Quality *Quality
-	// Device 设备适配自检（节点/电芯/单位/设计容量来源/功能支持），供设置页展示。
+	// Device 设备与电池信息（概览）及设备适配自检（设置）。
 	Device *DeviceInfo
 	// EstSource 最近一次采信会话的电量来源（counter/integral）；无会话时为空。
 	EstSource string

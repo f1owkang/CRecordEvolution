@@ -23,6 +23,19 @@ const defaultPowerSupplyBase = "/sys/class/power_supply"
 // readBatterySupplyPref 读取 data/battery_supply 厂商兼容配置。
 func readBatterySupplyPref(dataDir string) string { return device.ReadBatterySupplyPref(dataDir) }
 
+// readBatteryText 读取已选电池的可选文本属性。内核以 Unknown 表示未知技术。
+func readBatteryText(path string) string {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return ""
+	}
+	value := diagClean(string(data), diagFieldMax)
+	if strings.EqualFold(value, "Unknown") {
+		return ""
+	}
+	return value
+}
+
 const (
 	maxCurrentUA          = calibration.MaxCurrentUA
 	microUnitChargeMinUAh = calibration.MicroUnitChargeMinUAh

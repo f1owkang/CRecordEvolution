@@ -111,7 +111,7 @@ type jsonDoc struct {
 	// Quality 通道互检（各路容量口径互相印证）；可用路数 <2 时整体省略，
 	// 旧前端忽略未知字段，缺失即省略纪律不破坏
 	Quality *Quality `json:"quality,omitempty"`
-	// Device 设备适配自检（节点/电芯/单位/设计容量来源/功能支持）
+	// Device 设备与电池信息（概览）及设备适配自检（设置）
 	Device *DeviceInfo `json:"device,omitempty"`
 	// EstSource/EstUpdated/EstAgeSec 最近一次采信会话的电量来源与估算更新时间
 	EstSource  string `json:"est_source,omitempty"`

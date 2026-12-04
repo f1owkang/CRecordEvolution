@@ -9,7 +9,6 @@ import (
 	"math"
 	"os"
 	"os/exec"
-	"path"
 	"path/filepath"
 	"sort"
 	"strconv"
@@ -481,7 +480,10 @@ func (a *app) deviceInfo(fullUAh int64, d Design, calib *CalibInfo) *DeviceInfo 
 		DesignMismatch: a.designInfo.Mismatch,
 	}
 	if supply := a.fs.BatterySupply(); supply != "" {
-		dev.Supply = path.Base(supply)
+		dev.Supply = filepath.Base(supply)
+		// 两项标识只读选中的电池，缺失时不回退到其它电源设备或全树扫描。
+		dev.BatteryTechnology = readBatteryText(filepath.Join(supply, "technology"))
+		dev.BatteryModel = readBatteryText(filepath.Join(supply, "model_name"))
 	}
 	if calib != nil {
 		dev.CurrentUnit = calib.Unit
@@ -1257,6 +1259,7 @@ func runJson() error {
 		return err
 	}
 	snap.SessionsN = sessN
+	snap.Device.Model = diagGetprop("ro.product.model")
 	now := localNow()
 	// live：实时节点 + 进行中会话；daemon：守护进程心跳。两者读不到时各自省略
 	live := a.buildLiveInfo(now.Unix())
