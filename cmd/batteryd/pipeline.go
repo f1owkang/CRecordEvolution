@@ -299,7 +299,7 @@ func (p *Pipeline) onBatteryProfileChanged(gen int64) {
 	p.lastDisSampleTs = 0
 	p.notChargStreak = 0
 	p.logOn, p.logDeb, p.supLogged = false, false, false
-	// 会话/放电状态以 kv 为准：置不活跃，防止 restore 把旧电池的半场会话带回。
+	// 置充电会话为不活跃。放电状态已在换档事务中清除。
 	_ = p.st.KVSet(kvSessActive, "0")
 	p.clearDis()
 	p.curScale = parseCurrentScale(kvText(p.st, kvCurrentScale))
@@ -535,15 +535,21 @@ func sampleTempC(have bool, tempC float64) int64 {
 }
 
 // writeSample 写一行采样，同时保留原始电流/电量计读数、生效刻度、刻度来源
-// 与校准版本；写失败只记 sample_fail 事件，不影响采样主链路。
+// 与校准版本；写入时核对电池档案，其他写失败只记 sample_fail 事件。
 func (p *Pipeline) writeSample(ts, ua, uv, cap, counterUAh, tempC, screen, rawAbs, counterRaw, flags int64) {
 	scaleMilli, src := p.currentSampleMeta()
-	if err := p.st.InsertSampleFull(SampleRow{
-		TS: ts, UA: ua, UV: uv, Cap: cap, CounterUAh: counterUAh, TempC: tempC, Screen: screen,
-		RawUA: rawAbs, ScaleMilli: scaleMilli, Src: src, Flags: flags,
-		CalVer:     kvInt(p.st, kvCurrentScaleVer),
-		CounterRaw: counterRaw, CounterScale: counterSampleScale(counterRaw, counterUAh),
-	}); err != nil {
+	err := p.st.withBatteryProfile(p.batteryGen, func(tx batteryProfileTx) error {
+		calVer, _, err := txKVInt(tx.Tx, kvCurrentScaleVer)
+		if err != nil {
+			return err
+		}
+		return insertSampleRow(tx, SampleRow{
+			TS: ts, UA: ua, UV: uv, Cap: cap, CounterUAh: counterUAh, TempC: tempC, Screen: screen,
+			RawUA: rawAbs, ScaleMilli: scaleMilli, Src: src, Flags: flags, CalVer: calVer,
+			CounterRaw: counterRaw, CounterScale: counterSampleScale(counterRaw, counterUAh),
+		})
+	})
+	if err != nil && !errors.Is(err, errBatteryProfileChanged) {
 		_ = p.st.InsertEvent("sample_fail", err.Error())
 	}
 }

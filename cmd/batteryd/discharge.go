@@ -4,7 +4,7 @@
 // 的取数路径。
 //
 // 已知取舍：
-//   - status=Full 时充电器仍在，仅当 charge_counter 单拍下降达到
+//   - status=Full 时充电器仍在，只有 charge_counter 连续可信下降且累计达到
 //     disBypassStartUAh 才按「满电旁路放电」累计（不依赖 current_now 符号，
 //     部分内核充电报负、放电报正）；该段起点 cap 通常是 100，隐含容量仍走
 //     原有掉幅门控且被 disCalMaxStart 排除在标定之外；
@@ -15,8 +15,7 @@
 package main
 
 import (
-	"fmt"
-	"strconv"
+	"errors"
 	"time"
 )
 
@@ -27,6 +26,8 @@ const (
 	kvDisAcc            = "dis_acc_uah"
 	kvDisLastCounterUAh = "dis_last_cc"
 	kvDisLastCounterTs  = "dis_last_cc_ts"
+	kvDisBatteryGen     = "dis_battery_gen"
+	kvDisPending        = "dis_pending"
 	// kvDisImpliedUAh 最近一次通过校准门控的放电差分隐含容量（µAh），供通道互检
 	kvDisImpliedUAh = "dis_implied_ua"
 
@@ -69,6 +70,16 @@ type disState struct {
 	accUAh         int64
 	lastCounterUAh int64
 	lastCounterTs  int64
+	pending        *pendingDischarge
+	pendingSaved   bool
+}
+
+// pendingDischarge 冻结首次决定结算时的历史数据与设计容量口径。
+// 重试不读 sysfs，校准基线在提交事务内读取。
+type pendingDischarge struct {
+	Row        DischargeRow
+	DesignUAh  int64
+	BatteryGen int64
 }
 
 // disCounterJumpResync 判本拍电量计差分是否属于「回修跳变」：短间隔内单跳幅值
@@ -82,6 +93,10 @@ func disCounterJumpResync(d, dt int64) bool {
 // Discharging 直接差分累计；Charging 触发结算；Full 交给 trackFullBypass 判
 // 旁路放电；其余状态保持会话等待（拔充后继续同一会话）。
 func (p *Pipeline) trackDischarge(status string) {
+	if p.dis.pending != nil {
+		p.commitPendingDischarge()
+		return
+	}
 	// 探测基线只在 Full 连续拍之间有意义；离开 Full 即作废，下次重新建立。
 	if status != "Full" {
 		p.resetDisProbe()
@@ -158,8 +173,8 @@ func (p *Pipeline) trackDischarge(status string) {
 
 // trackFullBypass 处理 status=Full 时的放电：充电器仍在，但高负载/旁路供电会
 // 让电池净放电。只用电量计差分判方向（不信任 current_now 符号）：未开账时用
-// 相邻两拍建立探测基线，单拍下降达到 disBypassStartUAh 才认定真实放电；开账后
-// 单拍回升达到 disBypassResumeUAh 视为充电方向恢复并结算。
+// 相邻两拍建立探测基线，连续下降达到拍数和电量门槛才开账；开账后明显回升
+// 或连续三拍回升视为充电方向恢复并结算。
 func (p *Pipeline) trackFullBypass(now, capVal, counterUAh int64) {
 	if p.dis.active != 1 {
 		if p.disProbeUAh == 0 || p.disProbeTs == 0 {
@@ -235,134 +250,129 @@ func (p *Pipeline) sampleDischarge(now, capVal, counterUAh int64) {
 		return
 	}
 	dUA := int64(0)
+	flags := int64(0)
 	if iRaw, ierr := p.readNodeSigned("current_now"); ierr == nil {
 		dUA = -absI64(p.currentUA(iRaw))
+	} else {
+		flags = sampleFlagCurrentMissing
 	}
-	if err := p.st.InsertSample(now, dUA, vUV, capVal, counterUAh); err != nil {
+	if err := p.st.insertDischargeSample(p.batteryGen, SampleRow{
+		TS: now, UA: dUA, UV: vUV, Cap: capVal, CounterUAh: counterUAh,
+		Screen: readScreenState(), Flags: flags,
+	}); err != nil && !errors.Is(err, errBatteryProfileChanged) {
 		_ = p.st.InsertEvent("sample_fail", err.Error())
 	}
 }
 
-// settleDischarge 充电插入即结算：掉幅达 disMinRowCap 落一行 discharge 表。
-// 放出电量＝会话期逐拍可信增量之和（含休眠间隙，跳过回修跳变）。
+// settleDischarge 捕获触发结算时的电量与时间，持久化后才能尝试写历史。
 func (p *Pipeline) settleDischarge() {
-	s := p.dis
-	endCap := s.startCap
+	endCap := p.dis.startCap
 	if v, err := p.readNode("capacity"); err == nil {
 		endCap = v
 	}
-	uah := s.accUAh
-	dur := p.now().Unix() - s.startTs
-	drop := s.startCap - endCap
-	p.clearDis()
-	if drop < disMinRowCap || uah <= 0 {
-		return // 太短不落行，静默
+	now := p.now().Unix()
+	row := DischargeRow{
+		TS: now, Secs: now - p.dis.startTs, UAh: p.dis.accUAh,
+		StartCap: p.dis.startCap, EndCap: endCap,
 	}
-	row := DischargeRow{TS: p.now().Unix(), Secs: dur, UAh: uah,
-		StartCap: s.startCap, EndCap: endCap}
-	durTxt := (time.Duration(dur) * time.Second).Truncate(time.Second)
-	if drop >= disMinEstCap {
-		implied := uah * 100 / drop
+	if drop := row.StartCap - row.EndCap; drop >= disMinEstCap {
+		implied := row.UAh * 100 / drop
 		row.Implied = &implied
-		p.log("[放电] 结算 cap=%d→%d dur=%s 放出=%dmAh 隐含≈%dmAh",
-			s.startCap, endCap, durTxt, uah/1000, implied/1000)
 	} else {
 		row.InvalidReason = "drop_lt_10"
-		p.log("[放电] 结算 cap=%d→%d dur=%s 放出=%dmAh（掉幅不足，不给隐含）",
-			s.startCap, endCap, durTxt, uah/1000)
 	}
-	if err := p.st.InsertDischarge(row); err != nil {
-		_ = p.st.InsertEvent("discharge_fail", err.Error())
-		return
-	}
-	p.calibrateDischarge(row)
+	p.dis.pending = &pendingDischarge{Row: row, DesignUAh: p.designUAh, BatteryGen: p.batteryGen}
+	p.commitPendingDischarge()
 }
 
-// calibrateDischarge 放电结算后的容量校准：以 charge_counter 差分隐含容量为低权
-// 校准量并入 EMA。放电差分的积分在电量计芯片内完成，是各路容量口径里唯一不经
-// current_now 的通道——同区间配对下其离散约 ±5%，充电积分通道则 ±48%，且后者
-// 会连带吃到 current_now 的量纲误判与瞬态。门控从严（见 disCalMinCap/
-// disCalMaxStart 注），不满足只落 events 留痕，绝不影响放电结算主链路。
-func (p *Pipeline) calibrateDischarge(row DischargeRow) {
-	if row.Implied == nil {
+func (p *Pipeline) commitPendingDischarge() {
+	if !p.dis.pendingSaved {
+		if err := p.st.savePendingDischarge(p.dis.pending); err != nil {
+			p.recordDischargeFailure("dis_persist_fail", err)
+			return
+		}
+		p.dis.pendingSaved = true
+	}
+	var (
+		written bool
+		logCal  string
+	)
+	now := p.now().Unix()
+	err := p.st.commitDischarge(p.batteryGen, func(tx batteryProfileTx, pending pendingDischarge) error {
+		row := pending.Row
+		if row.StartCap-row.EndCap < disMinRowCap || row.UAh <= 0 {
+			return nil
+		}
+		if err := insertDischargeRow(tx, row); err != nil {
+			return err
+		}
+		cal, err := calibrateDischarge(tx, row, pending.DesignUAh)
+		if err != nil {
+			return err
+		}
+		written, logCal = true, cal
+		return nil
+	})
+	if err != nil {
+		p.recordDischargeFailure("discharge_fail", err)
 		return
 	}
-	implied := *row.Implied
-	if row.StartCap > disCalMaxStart || row.StartCap-row.EndCap < disCalMinCap {
-		return
+	if written {
+		row := p.dis.pending.Row
+		dur := time.Duration(row.Secs) * time.Second
+		if row.Implied != nil {
+			p.log("[放电] 结算 cap=%d→%d dur=%s 放出=%dmAh 隐含≈%dmAh",
+				row.StartCap, row.EndCap, dur, row.UAh/1000, *row.Implied/1000)
+		} else {
+			p.log("[放电] 结算 cap=%d→%d dur=%s 放出=%dmAh（掉幅不足，不给隐含）",
+				row.StartCap, row.EndCap, dur, row.UAh/1000)
+		}
+		if logCal != "" {
+			p.log("%s", logCal)
+		}
 	}
-	if !capacityInWindow(implied, p.designUAh) {
-		_ = p.st.InsertEvent("dis_cal_skip", fmt.Sprintf("implied=%d 超出设计容量窗口", implied))
-		return
+	p.clearDis()
+	if logCal != "" {
+		p.checkDischargeQuality(now)
 	}
-	ema := kvInt(p.st, kvKeyEmaUAh)
-	if ema <= 0 {
-		return // EMA 未初始化：等首个会话建立基线后再校准
-	}
-	blended := emaBlend(ema, implied, 0)
-	if err := p.st.KVSet(kvKeyEmaUAh, strconv.FormatInt(blended, 10)); err != nil {
-		_ = p.st.InsertEvent("dis_cal_fail", err.Error())
-		return
-	}
-	// 留给通道互检（checkQuality）作对照口径：值与最近更新时间成对落盘，
-	// 互检据此判时效（超保留窗口的旧值不参与互检）。先写值再写 ts；ts 写失败
-	// 只留痕，不影响放电校准主链路。
-	_ = p.st.KVSet(kvDisImpliedUAh, strconv.FormatInt(implied, 10))
-	if err := p.st.KVSet(kvDisImpliedTs, strconv.FormatInt(row.TS, 10)); err != nil {
-		_ = p.st.InsertEvent("dis_cal_fail", "写 dis_implied_ts 失败："+err.Error())
-	}
-	p.log("[校准] 放电差分(%d→%d%%) 隐含=%dmAh，按1/10权重并入（%d→%d）",
-		row.StartCap, row.EndCap, implied/1000, ema/1000, blended/1000)
-	_ = p.st.InsertEvent("dis_cal", fmt.Sprintf("implied=%d ema=%d→%d", implied, ema, blended))
-	// 放电差分是四路里最稳的口径，此处顺带做一次通道互检
-	p.checkQuality()
 }
 
-// restoreDischarge 从 kv 恢复放电会话（daemon 重启续记）。增量、基线与读数时刻
-// 一起带回：重启间隙的电量按 Δ/Δt 反推电流判可信后照常计入（不漏休眠长间隙）。
+// checkDischargeQuality 保留结算后的互检，同时防止换档后的旧口径回填。
+func (p *Pipeline) checkDischargeQuality(now int64) {
+	var detail string
+	if err := p.st.withBatteryProfile(p.batteryGen, func(tx batteryProfileTx) error {
+		detail = p.checkQualityWithStore(tx, now)
+		return nil
+	}); err == nil && detail != "" {
+		p.log("%s", detail)
+	}
+}
+
+func (p *Pipeline) recordDischargeFailure(kind string, err error) {
+	if !errors.Is(err, errBatteryProfileChanged) {
+		_ = p.st.InsertEvent(kind, err.Error())
+	}
+}
+
+// restoreDischarge 恢复同档案的放电累计，或下拍优先补写待结算记录。
 func (p *Pipeline) restoreDischarge() {
-	if v, ok := p.st.KVGet(kvDisActive); !ok || v != "1" {
+	dis, err := p.st.loadDischargeState(p.batteryGen)
+	if err != nil {
+		p.recordDischargeFailure("dis_restore_fail", err)
 		return
 	}
-	p.dis = disState{
-		active:         1,
-		startTs:        kvInt(p.st, kvDisStartTs),
-		startCap:       kvInt(p.st, kvDisStartCap),
-		accUAh:         kvInt(p.st, kvDisAcc),
-		lastCounterUAh: kvInt(p.st, kvDisLastCounterUAh),
-		lastCounterTs:  kvInt(p.st, kvDisLastCounterTs),
-	}
+	p.dis = dis
 }
 
-// persistDis 原子写放电会话状态：逐键写在中途被杀会留下 acc 与基线时间不一致的
-// 混合态，恢复后下一拍会把同一区间重复计一次。放电记录属旁路观测，失败只落事件
-// 不影响充电主链路。
+// persistDis 原子写放电累计和读数基线。持久化失败只留痕，后续放电继续累计。
 func (p *Pipeline) persistDis() {
-	pairs := [][2]string{
-		{kvDisActive, "1"},
-		{kvDisStartTs, strconv.FormatInt(p.dis.startTs, 10)},
-		{kvDisStartCap, strconv.FormatInt(p.dis.startCap, 10)},
-		{kvDisAcc, strconv.FormatInt(p.dis.accUAh, 10)},
-		{kvDisLastCounterUAh, strconv.FormatInt(p.dis.lastCounterUAh, 10)},
-		{kvDisLastCounterTs, strconv.FormatInt(p.dis.lastCounterTs, 10)},
-	}
-	if err := p.st.KVSetMany(pairs); err != nil {
-		_ = p.st.InsertEvent("dis_persist_fail", err.Error())
+	if err := p.st.saveDischargeState(p.batteryGen, p.dis); err != nil {
+		p.recordDischargeFailure("dis_persist_fail", err)
 	}
 }
 
+// clearDis 只清理内存。结算事务与档案切换事务分别负责清除持久化状态。
 func (p *Pipeline) clearDis() {
 	p.dis = disState{}
 	p.resetDisProbe()
-	pairs := [][2]string{
-		{kvDisActive, "0"},
-		{kvDisStartTs, "0"},
-		{kvDisStartCap, "0"},
-		{kvDisAcc, "0"},
-		{kvDisLastCounterUAh, "0"},
-		{kvDisLastCounterTs, "0"},
-	}
-	if err := p.st.KVSetMany(pairs); err != nil {
-		_ = p.st.InsertEvent("dis_persist_fail", err.Error())
-	}
 }

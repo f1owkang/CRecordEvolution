@@ -50,7 +50,43 @@ var batteryResetKeys = []string{
 	kvChargedTotal,
 	// 进行中的放电累计基线（旧电池的 charge_counter 差分），不带到新档案。
 	kvDisActive, kvDisStartTs, kvDisStartCap, kvDisAcc,
-	kvDisLastCounterUAh, kvDisLastCounterTs,
+	kvDisLastCounterUAh, kvDisLastCounterTs, kvDisBatteryGen, kvDisPending,
+}
+
+var errBatteryProfileChanged = errors.New("写入所属电池档案已变更")
+
+// batteryProfileTx 提供档案专属事务内的 KV 和事件读写。
+type batteryProfileTx struct{ *sql.Tx }
+
+func (tx batteryProfileTx) KVGet(key string) (string, bool) {
+	var val string
+	err := tx.QueryRow(`SELECT v FROM kv WHERE k = ?`, key).Scan(&val)
+	return val, err == nil
+}
+
+func (tx batteryProfileTx) KVSet(key, val string) error {
+	_, err := tx.Exec(`INSERT INTO kv(k, v) VALUES(?, ?)
+		ON CONFLICT(k) DO UPDATE SET v = excluded.v`, key, val)
+	return err
+}
+
+func (tx batteryProfileTx) InsertEvent(kind, detail string) error {
+	return insertEventTx(tx.Tx, kind, detail)
+}
+
+// withBatteryProfile 在同一 SQLite 事务里读档案号并落盘。若另一个连接在
+// 读取档案号后抢先切换档案，SQLite 会拒绝旧快照升级为写事务。
+func (s *Store) withBatteryProfile(gen int64, fn func(batteryProfileTx) error) error {
+	return s.withTx(func(tx *sql.Tx) error {
+		current, _, err := txKVInt(tx, kvBatteryGen)
+		if err != nil {
+			return err
+		}
+		if current != gen {
+			return errBatteryProfileChanged
+		}
+		return fn(batteryProfileTx{tx})
+	})
 }
 
 // batteryGenStart 返回当前电池档案的起始时刻；0 表示从未重置（使用全部历史）。

@@ -67,11 +67,15 @@ type DischargeRow struct {
 
 // InsertDischarge 写入一条放电会话（end_ts 为主键，重复时覆盖）。
 func (s *Store) InsertDischarge(r DischargeRow) error {
+	return insertDischargeRow(s.db, r)
+}
+
+func insertDischargeRow(db execer, r DischargeRow) error {
 	var implied any
 	if r.Implied != nil {
 		implied = *r.Implied
 	}
-	_, err := s.db.Exec(`INSERT OR REPLACE INTO discharge
+	_, err := db.Exec(`INSERT OR REPLACE INTO discharge
 		(end_ts, secs, uah, start_cap, end_cap, implied, invalid_reason)
 		VALUES(?, ?, ?, ?, ?, ?, ?)`,
 		r.TS, r.Secs, r.UAh, r.StartCap, r.EndCap, implied, reasonOrNull(r.InvalidReason))
@@ -1181,6 +1185,8 @@ const (
 	// sampleFlagSuppressed 该拍是满电旁路/高负载假充电电流（不计入会话积分，
 	// 但保留为原始观测供回放复算）。
 	sampleFlagSuppressed = 1 << 2
+	// sampleFlagCurrentMissing 区分无法读到电流与测得 0 µA。
+	sampleFlagCurrentMissing = 1 << 3
 )
 
 // InsertSample 是只写归一化值的兼容入口（旧测试/调用方）：不携带原始读数与
@@ -1194,7 +1200,11 @@ func (s *Store) InsertSample(ts, ua, uv, cap, counterUAh int64) error {
 // InsertSampleFull 写入一行采样，同时保留原始电流、生效刻度、来源、校准版本
 // 与原始电量计读数。ts 是主键，重复写同秒会整行覆盖。
 func (s *Store) InsertSampleFull(r SampleRow) error {
-	_, err := s.db.Exec(`INSERT OR REPLACE INTO samples(
+	return insertSampleRow(s.db, r)
+}
+
+func insertSampleRow(db execer, r SampleRow) error {
+	_, err := db.Exec(`INSERT OR REPLACE INTO samples(
 		ts, ua, uv, cap, cc, raw_ua, scale_milli, src, flags, cal_ver, cc_raw, cc_scale, temp_c, screen)
 		VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		r.TS, r.UA, r.UV, r.Cap, r.CounterUAh,
