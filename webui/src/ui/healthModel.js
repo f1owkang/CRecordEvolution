@@ -1,86 +1,94 @@
-import { CHART_H, CHART_W, fmtFix, fmtGroup, fmtInt, fmtShortDate } from '../core.js';
+import { CHART_W, fmtFix, fmtGroup, fmtInt, fmtShortDate, fmtTs } from '../core.js';
 import { ascByTs, svgLine } from '../charts.js';
+import { plural } from '../i18n.js';
 import { buildOverviewModel, overviewAgeText } from './overviewModel.js';
 
 const QUAL_CHANNELS = ['ema', 'mid', 'dis', 'full'];
+const ARCHIVE_CHART_H = 144;
 
-function sourceText(doc, t) {
-  if (!doc) return '';
-  const evidence = doc.evidence;
-  const source =
-    evidence?.battery_since != null ? evidence.source : (evidence?.source ?? doc.est_source);
-  if (source === 'counter') return t('health_source_counter');
-  if (source === 'integral') return t('health_source_integral');
-  return t('health_source_unknown');
+function isPositive(value) {
+  return Number.isFinite(Number(value)) && Number(value) > 0;
 }
 
-// 四路容量转成可比较的行：保留原始 mAh，柱长按本组最大值归一，仅辅助阅读。
-function qualityModel(doc, t) {
-  const quality = doc?.quality;
+function capacityText(value) {
+  return isPositive(value) ? fmtGroup(value) + ' mAh' : '—';
+}
+
+// 保留原始 mAh，柱长以同组最大容量为基准，仅辅助比较。
+function qualityModel(quality, t) {
   if (!quality) return null;
-  const rows = QUAL_CHANNELS.map(function (key) {
-    return { key: key, value: quality[key + '_mah'], label: t('ch_' + key) };
-  }).filter(function (row) {
-    return row.value != null && isFinite(Number(row.value));
-  });
-  if (!rows.length) return null;
-  const max = Math.max.apply(
-    null,
-    rows.map(function (row) {
-      return Number(row.value);
-    })
-  );
-  rows.forEach(function (row) {
-    row.text = fmtInt(row.value) + ' mAh';
-    row.pct = max > 0 ? Math.max(6, Math.round((Number(row.value) / max) * 100)) : 0;
-  });
-  const gradeKey = quality.grade ? 'health_grade_' + quality.grade : '';
-  const grade = gradeKey
-    ? t(gradeKey)
-    : quality.ok
-      ? t('health_grade_good')
-      : t('health_grade_poor');
+  const measures = QUAL_CHANNELS.map((key) => ({
+    key,
+    value: quality[key + '_mah'],
+    label: t('ch_' + key),
+  })).filter((row) => isPositive(row.value));
+  if (!measures.length) return null;
+  const max = Math.max(...measures.map((row) => Number(row.value)));
+  const rows = measures.map((row) => ({
+    ...row,
+    text: capacityText(row.value),
+    pct: (Number(row.value) / max) * 100,
+  }));
+  const good = quality.grade ? quality.grade === 'good' : quality.ok === true;
+  const grade = quality.grade || (quality.ok == null ? '' : good ? 'good' : 'poor');
   return {
-    rows: rows,
-    grade: grade,
-    good: quality.grade ? quality.grade === 'good' : quality.ok === true,
-    spread: t('health_quality_spread', {
-      n: fmtInt(quality.spread_pct),
-      channels: fmtInt(quality.channels != null ? quality.channels : rows.length),
-    }),
-    calibration: quality.calibrated
-      ? t('health_quality_calibrated')
-      : t('health_quality_uncalibrated'),
-    empty: false,
+    rows,
+    grade: grade ? t('health_grade_' + grade) : '',
+    good,
+    spread:
+      quality.spread_pct != null
+        ? t('health_quality_spread', { n: fmtInt(quality.spread_pct) })
+        : '',
+    calibration:
+      quality.calibrated == null
+        ? ''
+        : t(quality.calibrated ? 'health_quality_calibrated' : 'health_quality_uncalibrated'),
   };
 }
 
-function archiveModel(trends, lang, t) {
-  const rows = ascByTs(Array.isArray(trends?.archive) ? trends.archive : []).filter(function (row) {
-    return (
-      row &&
-      Number.isSafeInteger(Number(row.ts)) &&
-      Number(row.ts) > 0 &&
-      isFinite(Number(row.mah)) &&
-      Number(row.mah) > 0
-    );
-  });
-  if (!rows.length) {
-    return { rows: [], count: 0, svg: '', value: '—', caption: '' };
-  }
-  const latest = rows[rows.length - 1];
-  const range =
-    rows.length > 1 ? fmtShortDate(lang, rows[0].ts) + ' – ' + fmtShortDate(lang, latest.ts) : '';
-  const caption =
-    rows.length > 1
-      ? t('health_archive_caption', { n: fmtGroup(rows.length), range: range })
-      : t('health_archive_caption_one', { n: fmtGroup(rows.length) });
+function archiveDate(lang, ts, showYear) {
+  const date = fmtShortDate(lang, ts);
+  if (!showYear) return date;
+  const year = new Date(Number(ts) * 1000).getFullYear();
+  return lang === 'zh' ? `${year}/${date}` : `${date}, ${year}`;
+}
+
+function archiveModel(trends, lang) {
+  const archived = Array.isArray(trends?.archive) ? trends.archive : [];
+  const rows = ascByTs(
+    archived.filter(
+      (row) => Number.isSafeInteger(Number(row?.ts)) && Number(row.ts) > 0 && isPositive(row.mah)
+    )
+  );
+  if (!rows.length) return null;
+  const firstTs = rows[0].ts;
+  const lastTs = rows[rows.length - 1].ts;
+  const showYear =
+    new Date(Number(firstTs) * 1000).getFullYear() !==
+    new Date(Number(lastTs) * 1000).getFullYear();
+  const capacities = rows.map((row) => Number(row.mah));
+  const high = Math.max(...capacities);
+  const low = Math.min(...capacities);
+  const firstDate = archiveDate(lang, firstTs, showYear);
+  const lastDate = archiveDate(lang, lastTs, showYear);
+  const recent = rows.filter((row) => row.ts >= lastTs - 180 * 86400);
+  const preview = recent[0].ts < lastTs && {
+    start: archiveDate(lang, recent[0].ts, showYear),
+    end: lastDate,
+    value: capacityText(rows.at(-1).mah),
+    svg: () => svgLine(recent, CHART_W, 72, 'var(--accent)'),
+  };
   return {
-    rows: rows,
-    count: rows.length,
-    svg: svgLine(rows, CHART_W, CHART_H, 'var(--accent)', null, null),
-    value: fmtInt(latest.mah) + ' mAh',
-    caption: caption,
+    preview,
+    points: rows.map((row) => ({
+      ts: row.ts,
+      date: archiveDate(lang, row.ts, showYear),
+      value: capacityText(row.mah),
+    })),
+    range: firstDate === lastDate ? lastDate : `${firstDate} – ${lastDate}`,
+    scale: high === low ? [] : [fmtGroup(high), fmtGroup(low)],
+    caption: plural(lang, rows.length, 'health_archive_caption_one', 'health_archive_caption'),
+    svg: (selected) => svgLine(rows, CHART_W, ARCHIVE_CHART_H, 'var(--accent)', null, selected),
   };
 }
 
@@ -88,7 +96,7 @@ function lastWith(rows, key) {
   if (!Array.isArray(rows)) return null;
   for (let i = rows.length - 1; i >= 0; i--) {
     const row = rows[i];
-    if (row && row[key] != null && isFinite(Number(row[key]))) return row;
+    if (row && row[key] != null && row[key] !== '' && Number.isFinite(Number(row[key]))) return row;
   }
   return null;
 }
@@ -105,7 +113,7 @@ function advancedModel(trends, t) {
       pending: !ica,
       value: ica ? fmtFix(Number(ica.peak_h_rel), 2) + '×' : t('health_pending'),
       note:
-        ica && isFinite(Number(ica.peak_uv)) && Number(ica.peak_uv) > 0
+        ica && isPositive(ica.peak_uv)
           ? t('health_ica_voltage', { n: fmtFix(Number(ica.peak_uv) / 1e6, 3) })
           : '',
     },
@@ -142,112 +150,83 @@ function advancedModel(trends, t) {
   ];
 }
 
-function latestEvidenceSession(evidence) {
-  const since = evidence?.battery_since;
-  if (!Number.isSafeInteger(since) || !Array.isArray(evidence.session_ids)) return null;
-  for (const id of evidence.session_ids) {
-    const match = typeof id === 'string' && /^(\d+)-(\d+)$/.exec(id);
-    if (!match) continue;
-    const start = Number(match[1]);
-    const end = Number(match[2]);
-    if (Number.isSafeInteger(start) && Number.isSafeInteger(end) && start > since && end >= start) {
-      return { kind: 'charge', ts: end, charge: { start_ts: start } };
-    }
-  }
-  return null;
-}
-
-function capacityText(value) {
-  return Number(value) > 0 && Number.isFinite(Number(value)) ? fmtGroup(value) + ' mAh' : '—';
-}
-
-// 健康页的派生模型：复用概览的健康/质量字段，再叠加历史命令带来的档案与高级观测。
-// 所有字段缺失时都返回可渲染的空值，不把缺失伪装成 0。
-function buildHealthModel(doc, trends, lang, t) {
-  const overview = buildOverviewModel(doc, lang, t);
-  const pct = overview.pctText != null ? Number(overview.pctText) : null;
-  const ringPct = pct != null && isFinite(pct) ? Math.max(0, Math.min(100, pct)) : 0;
-  const quality = qualityModel(doc, t);
-  const archive = archiveModel(trends, lang, t);
+function evidenceModel(doc, estimate, healthState, lang, t) {
   const evidence = doc?.evidence;
-  const learning = overview.healthState === 'learning';
-  const age =
-    !learning &&
-    doc?.est_age_sec != null &&
-    (evidence?.battery_since == null || evidence.updated_at > evidence.battery_since)
-      ? overviewAgeText(Number(doc.est_age_sec), t)
-      : '';
-  const grade = !learning && doc?.quality?.grade ? t('health_grade_' + doc.quality.grade) : '';
-  const samples = evidence?.sample_count ?? doc?.samples;
-  const tech = [];
+  const profiled = evidence?.battery_since != null;
+  const samples = evidence?.sample_count ?? (profiled ? null : doc?.samples);
+  const updated = evidence?.updated_at ?? (profiled ? null : doc?.est_updated);
+  const ageSec = doc?.est_age_sec;
+  const currentUpdate = isPositive(updated) && updated > (evidence?.battery_since ?? 0);
+  // 相对时长必须对应同一笔估算。新版缺失更新时间时不沿用旧读数。
+  const useAge =
+    ageSec != null &&
+    Number(ageSec) >= 0 &&
+    (updated != null ? currentUpdate && doc.est_updated === updated : !profiled);
+  const hasEstimate = isPositive(estimate);
+  const age = hasEstimate
+    ? (useAge && overviewAgeText(Number(ageSec), t)) || (currentUpdate && fmtTs(lang, updated))
+    : '';
+  const source = evidence?.source ?? (profiled ? null : doc?.est_source);
+  const sourceKey = source === 'counter' || source === 'integral' ? source : 'unknown';
+  const versions = [];
   if (evidence?.algorithm_version) {
-    tech.push(t('health_algorithm', { v: evidence.algorithm_version }));
+    versions.push(t('health_algorithm', { v: evidence.algorithm_version }));
   }
   if (evidence?.calibration_version) {
-    tech.push(
+    versions.push(
       evidence.calibration_version === 'uncalibrated'
         ? t('health_quality_uncalibrated')
         : t('health_calibration', { v: evidence.calibration_version })
     );
   }
   if (evidence?.battery_epoch) {
-    tech.push(t('health_battery_epoch', { v: evidence.battery_epoch }));
+    versions.push(t('health_battery_epoch', { v: evidence.battery_epoch }));
   }
   return {
-    overview: overview,
-    pct: pct,
-    ringPct: ringPct,
-    pctText: overview.pctText,
-    unavailableText: overview.unavailableText,
+    samples: isPositive(samples) ? fmtGroup(samples) : '',
+    updated: age || '',
+    source: hasEstimate ? t('health_source_' + sourceKey) : '',
+    note:
+      healthState === 'learning'
+        ? t('health_evidence_learning')
+        : hasEstimate && sourceKey !== 'unknown'
+          ? t('health_evidence_' + sourceKey)
+          : '',
+    versions,
+  };
+}
+
+// 百分比、容量和证据使用同一电池档案的快照。没有档案字段的旧数据保留原有回退。
+function buildHealthModel(doc, trends, lang, t) {
+  const evidence = doc?.evidence;
+  const profiled = evidence?.battery_since != null;
+  const learning = evidence?.status === 'learning';
+  const estimate = learning ? null : (evidence?.value_mah ?? (profiled ? null : doc?.est_mah));
+  const design = evidence?.design_mah ?? (profiled ? null : doc?.design_mah);
+  const { healthState, badgeClass, badgeText, pctText, unavailableText } = buildOverviewModel(
+    doc ? { ...doc, est_mah: estimate, design_mah: design } : null,
+    lang,
+    t
+  );
+  return {
+    badgeClass,
+    badgeText,
+    pctText,
+    outcomeNote:
+      pctText != null
+        ? isPositive(estimate) && isPositive(design)
+          ? ''
+          : t('health_kernel_reading')
+        : healthState === 'learning'
+          ? ''
+          : unavailableText || t('health_unavailable'),
     capacities: [
-      {
-        key: 'estimate',
-        label: t('health_capacity_estimate'),
-        value: capacityText(evidence?.value_mah ?? doc?.est_mah),
-      },
-      {
-        key: 'design',
-        label: t('health_capacity_design'),
-        value: capacityText(evidence?.design_mah ?? doc?.design_mah),
-      },
+      { key: 'estimate', label: t('health_capacity_estimate'), value: capacityText(estimate) },
+      { key: 'design', label: t('health_capacity_design'), value: capacityText(design) },
     ],
-    evidence: {
-      summary: [
-        samples != null ? t('health_meta_samples', { n: fmtGroup(samples) }) : '',
-        age ? t('overview_meta_updated', { age }) : '',
-      ]
-        .filter(Boolean)
-        .join(' · '),
-      source: learning ? '' : sourceText(doc, t),
-      session: learning ? null : latestEvidenceSession(evidence),
-      grade,
-      tech,
-    },
-    chain: [
-      {
-        key: 'samples',
-        label: t('health_chain_samples'),
-        value: samples != null ? fmtGroup(samples) : '—',
-      },
-      {
-        key: 'sessions',
-        label: t('health_chain_sessions'),
-        value: doc?.sessions_n != null ? fmtGroup(doc.sessions_n) : '—',
-      },
-      {
-        key: 'raw',
-        label: t('health_chain_raw'),
-        value: doc?.samples_n != null ? fmtGroup(doc.samples_n) : '—',
-      },
-      {
-        key: 'archive',
-        label: t('health_chain_archive'),
-        value: archive.count ? fmtGroup(archive.count) : '—',
-      },
-    ],
-    flow: t('health_chain_flow'),
-    quality: quality,
-    archive: archive,
+    evidence: evidenceModel(doc, estimate, healthState, lang, t),
+    quality: qualityModel(learning ? null : doc?.quality, t),
+    archive: archiveModel(trends, lang),
     advanced: advancedModel(trends, t),
   };
 }

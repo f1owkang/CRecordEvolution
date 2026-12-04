@@ -1,14 +1,12 @@
 import { useCallback, useEffect, useRef, useState } from 'preact/hooks';
 import { runJsonDoc } from '../core.js';
 import { buildHistoryCmd } from '../history/historyCommand.js';
-import { SessionDetail } from '../history/SessionDetail.jsx';
-import { useSessionDetail } from '../history/useSessionDetail.js';
 import { useTr } from './context.js';
 import { ChartSurface } from './ChartSurface.jsx';
 import { buildHealthModel } from './healthModel.js';
 
 // 健康页只额外拉一次 history 趋势：长期档案、ICA/CCCT/放电观测不在 json 概览里。
-// 用同样的固定模板命令与 JSON 校验；首次激活或手动刷新时取数，其他时候不重复请求。
+// 首次激活、手动刷新、切换档案或学习状态变化时取数。
 function useHealthTrends(active, reloadKey, batterySince, learning) {
   const [state, setState] = useState(null);
   const seq = useRef(0);
@@ -47,196 +45,279 @@ function useHealthTrends(active, reloadKey, batterySince, learning) {
   };
 }
 
-function ignoreSelect() {}
-
-function HealthSessionLink({ session }) {
-  const { t } = useTr();
-  const { detail, openDetail, closeDetail } = useSessionDetail();
+function HealthHero({ model, t }) {
+  const preview = model.pctText != null && model.archive?.preview;
   return (
-    <div>
-      <button type="button" class="health-retry" onClick={() => openDetail(session)}>
-        {t('hist_open_evidence')}
-      </button>
-      <SessionDetail detail={detail} onClose={closeDetail} />
-    </div>
+    <section class="health-hero" aria-labelledby="health-title">
+      <div class="health-card-head">
+        <h2 id="health-title">{t('health_title')}</h2>
+        {model.badgeText ? <span class={model.badgeClass}>{model.badgeText}</span> : null}
+      </div>
+      <div class="health-outcome">
+        <p class={'health-pct' + (model.pctText == null ? ' is-na' : '')}>
+          {model.pctText != null ? (
+            <>
+              {model.pctText}
+              <span>%</span>
+            </>
+          ) : (
+            '—'
+          )}
+        </p>
+        {model.outcomeNote ? <p class="health-outcome-note">{model.outcomeNote}</p> : null}
+        {preview && (
+          <figure class="health-sparkline">
+            <div class="health-archive-caption">
+              <span>{t('hist_trend_capacity')}</span>
+              <strong>{preview.value}</strong>
+            </div>
+            <div class="chart" dangerouslySetInnerHTML={{ __html: preview.svg() }} />
+            <figcaption class="health-archive-caption">
+              <span>{preview.start}</span>
+              <span>{preview.end}</span>
+            </figcaption>
+          </figure>
+        )}
+      </div>
+      <dl class="health-capacities">
+        {model.capacities.map(({ key, label, value }) => (
+          <div key={key}>
+            <dt>{label}</dt>
+            <dd>{value}</dd>
+          </div>
+        ))}
+      </dl>
+    </section>
   );
 }
 
-function Health(props) {
-  const { t, lang } = useTr();
-  const batterySince = props.doc?.evidence?.battery_since;
-  const learning = props.doc?.evidence?.status === 'learning';
-  const { data, loading, err, retry } = useHealthTrends(
-    props.active,
-    props.reloadKey,
-    batterySince,
-    learning
-  );
-  const m = buildHealthModel(props.doc, data, lang, t);
-  const sourceLine = [m.evidence.source, m.evidence.grade].filter(Boolean).join(' · ');
-  const ringLabel =
-    m.pctText != null
-      ? t('health_title') + ' ' + m.pctText + '%'
-      : m.unavailableText || t('health_unavailable');
+function ArchiveChart({ archive, t }) {
+  const [selectedTs, setSelectedTs] = useState(null);
+  const selected = archive.points.findIndex((point) => point.ts === selectedTs);
+  const point = archive.points[selected] ?? archive.points[archive.points.length - 1];
+  function scrubPoint(index) {
+    setSelectedTs(archive.points[index].ts);
+  }
+  function selectPoint(index) {
+    const ts = archive.points[index]?.ts;
+    setSelectedTs(ts === selectedTs || ts == null ? null : ts);
+  }
+  function onKeyDown(event) {
+    const last = archive.points.length - 1;
+    const current = selected < 0 ? last : selected;
+    const target = {
+      ArrowLeft: Math.max(0, current - 1),
+      ArrowRight: Math.min(last, current + 1),
+      Home: 0,
+      End: last,
+    }[event.key];
+    if (event.key === 'Escape' && selected >= 0) {
+      event.stopPropagation();
+      setSelectedTs(null);
+    }
+    if (target == null) return;
+    event.preventDefault();
+    scrubPoint(target);
+  }
   return (
-    <section class={'page' + (props.active ? ' is-active' : '')} id="page_health" role="tabpanel">
-      <section class="health-hero">
-        <div
-          class="health-ring"
-          style={{ '--pct': m.ringPct + '%' }}
-          role="img"
-          aria-label={ringLabel}
-        >
-          <div class="health-ring-core">
-            {m.pctText != null ? (
-              <span class="health-pct">
-                {m.pctText}
-                <i>%</i>
-              </span>
-            ) : (
-              <span class="health-pct is-na">—</span>
-            )}
+    <figure class="health-archive-figure">
+      <div class="health-archive-reading" aria-live="polite">
+        <span class="health-archive-value">{point.value}</span>
+        <span>{selected < 0 ? t('health_archive_latest') : point.date}</span>
+      </div>
+      <div
+        class="health-archive-plot"
+        role="group"
+        aria-label={t('health_archive_controls')}
+        tabIndex={0}
+        onKeyDown={onKeyDown}
+      >
+        <ChartSurface
+          className="chart"
+          html={archive.svg(selected)}
+          count={archive.points.length}
+          onSelect={selectPoint}
+          scrubbable={selected >= 0}
+          onScrub={scrubPoint}
+        />
+        {archive.scale.length ? (
+          <div class="health-archive-scale">
+            {archive.scale.map((tick) => (
+              <span key={tick}>{tick}</span>
+            ))}
           </div>
+        ) : null}
+      </div>
+      <figcaption class="health-archive-caption">
+        <span>{archive.range}</span>
+        <span>{archive.caption}</span>
+      </figcaption>
+    </figure>
+  );
+}
+
+function HealthArchive({ archive, batterySince, loading, err, retry, t }) {
+  return (
+    <section class="panel health-card health-archive" aria-labelledby="health-archive-title">
+      <h2 class="ptitle" id="health-archive-title">
+        {t('health_archive_title')}
+      </h2>
+      {archive ? (
+        <ArchiveChart key={batterySince} archive={archive} t={t} />
+      ) : loading ? (
+        <div class="health-empty" role="status">
+          {t('health_loading')}
         </div>
-        <div class="health-summary">
-          <div class="health-head">
-            <span>{t('health_title')}</span>
-            {m.overview.badgeText ? (
-              <span class={m.overview.badgeClass}>{m.overview.badgeText}</span>
-            ) : null}
-          </div>
-          <dl class="health-capacities">
-            {m.capacities.map(({ key, label, value }) => (
-              <div key={key}>
-                <dt>{label}</dt>
-                <dd>{value}</dd>
+      ) : err ? (
+        <div class="health-empty is-err" role="alert">
+          <div>{t('health_archive_error')}</div>
+          <button type="button" class="health-retry" onClick={retry}>
+            {t('health_retry')}
+          </button>
+        </div>
+      ) : (
+        <div class="health-empty">{t('health_archive_empty')}</div>
+      )}
+    </section>
+  );
+}
+
+function HealthQuality({ quality, t }) {
+  const meta = [quality?.spread, quality?.calibration].filter(Boolean).join(' · ');
+  return (
+    <section class="panel health-card health-quality" aria-labelledby="health-quality-title">
+      <div class="health-card-head">
+        <h2 class="ptitle" id="health-quality-title">
+          {t('health_quality_title')}
+        </h2>
+        {quality?.grade ? (
+          <span class={'badge ' + (quality.good ? 'meas' : 'warn')}>{quality.grade}</span>
+        ) : null}
+      </div>
+      {quality ? (
+        <>
+          <dl class="health-channels">
+            {quality.rows.map((row) => (
+              <div class="health-channel" data-channel={row.key} key={row.key}>
+                <dt>{row.label}</dt>
+                <dd>
+                  <span class="health-channel-track" aria-hidden="true">
+                    <span class="health-channel-fill" style={{ width: row.pct + '%' }} />
+                  </span>
+                  <span class="health-channel-value">{row.text}</span>
+                </dd>
               </div>
             ))}
           </dl>
-        </div>
-        {m.pctText == null && m.unavailableText ? (
-          <div class="health-status-note">{m.unavailableText}</div>
-        ) : null}
-        {m.evidence.summary ? <div class="health-meta">{m.evidence.summary}</div> : null}
-        {sourceLine ? <div class="health-source">{sourceLine}</div> : null}
-      </section>
+          {meta ? <p class="health-quality-meta">{meta}</p> : null}
+        </>
+      ) : (
+        <div class="health-empty">{t('health_quality_empty')}</div>
+      )}
+    </section>
+  );
+}
 
-      <section class="panel health-card health-chain">
-        <div class="ptitle">{t('health_chain_title')}</div>
-        <dl class="health-chain-row">
-          {m.chain.map((step) => (
-            <div class="health-chain-step" key={step.key}>
-              <dt>{step.label}</dt>
-              <dd>{step.value}</dd>
-            </div>
-          ))}
+function HealthEvidence({ evidence, t }) {
+  const { source, note, samples, updated, versions } = evidence;
+  if (!source && !note && !samples && !updated && !versions.length) return null;
+  return (
+    <section class="panel health-card health-evidence" aria-labelledby="health-evidence-title">
+      <h2 class="ptitle" id="health-evidence-title">
+        {t('health_evidence_title')}
+      </h2>
+      {source && (
+        <dl class="health-evidence-source">
+          <dt>{t('health_evidence_source')}</dt>
+          <dd>{source}</dd>
         </dl>
-        <div class="health-chain-flow">{m.flow}</div>
-        {m.evidence.session ? (
-          <HealthSessionLink
-            key={`${batterySince}:${m.evidence.session.ts}`}
-            session={m.evidence.session}
-          />
-        ) : null}
-        {m.evidence.tech.length ? (
-          <ul class="health-chain-tech">
-            {m.evidence.tech.map((label) => (
-              <li key={label}>{label}</li>
+      )}
+      {note && <p class="health-evidence-note">{note}</p>}
+      {(samples || updated) && (
+        <dl class="health-evidence-meta">
+          {samples && (
+            <div>
+              <dt>{t('health_meta_samples')}</dt>
+              <dd>{samples}</dd>
+            </div>
+          )}
+          {updated && (
+            <div>
+              <dt>{t('health_evidence_updated')}</dt>
+              <dd>{updated}</dd>
+            </div>
+          )}
+        </dl>
+      )}
+      {versions.length ? (
+        <details class="health-versions">
+          <summary class="health-disclosure">{t('health_versions_title')}</summary>
+          <ul class="health-version-list">
+            {versions.map((version) => (
+              <li key={version}>{version}</li>
             ))}
           </ul>
-        ) : null}
-      </section>
+        </details>
+      ) : null}
+    </section>
+  );
+}
 
-      <section class="panel health-card health-quality">
-        <div class="health-card-head">
-          <span class="ptitle">{t('health_quality_title')}</span>
-          {m.quality ? (
-            <span class={'badge ' + (m.quality.good ? 'meas' : 'warn')}>{m.quality.grade}</span>
-          ) : null}
-        </div>
-        {m.quality ? (
-          <div>
-            <div class="health-channels">
-              {m.quality.rows.map(function (row) {
-                return (
-                  <div class="health-channel" key={row.key}>
-                    <span class="health-channel-label">{row.label}</span>
-                    <span class="health-channel-track" aria-hidden="true">
-                      <span class="health-channel-fill" style={{ width: row.pct + '%' }} />
-                    </span>
-                    <span class="health-channel-value">{row.text}</span>
-                  </div>
-                );
-              })}
+function HealthAdvanced({ rows, t }) {
+  return (
+    <section class="panel health-card health-advanced" aria-labelledby="health-advanced-title">
+      <h2 class="ptitle" id="health-advanced-title">
+        {t('health_advanced_title')}
+      </h2>
+      <div class="health-adv-list">
+        {rows.map((row) => (
+          <details class="health-adv-row" key={row.key}>
+            <summary class="health-adv-summary health-disclosure">
+              <span class="health-adv-label">{row.label}</span>
+              <span class="health-adv-result">
+                <span class={'health-adv-value' + (row.pending ? ' is-pending' : '')}>
+                  {row.value}
+                </span>
+                {row.note ? <span class="health-adv-note">{row.note}</span> : null}
+              </span>
+            </summary>
+            <div class="health-adv-explainer">
+              <p>{t('health_explain_' + row.key)}</p>
+              <p class="health-adv-reference">{t('health_reference_' + row.key)}</p>
             </div>
-            <div class="health-quality-meta">
-              {m.quality.spread} · {m.quality.calibration}
-            </div>
-          </div>
-        ) : (
-          <div class="health-empty">{t('health_quality_empty')}</div>
-        )}
-      </section>
+          </details>
+        ))}
+      </div>
+    </section>
+  );
+}
 
-      <section class="panel health-card health-archive">
-        <div class="health-card-head">
-          <span class="ptitle">{t('health_archive_title')}</span>
-          {m.archive.count ? <span class="health-archive-value">{m.archive.value}</span> : null}
-        </div>
-        {loading && data == null ? (
-          <div class="health-empty">{t('health_loading')}</div>
-        ) : err && data == null ? (
-          <div class="health-empty is-err" role="alert">
-            <div>{t('health_archive_error')}</div>
-            <button type="button" class="health-retry" onClick={retry}>
-              {t('health_retry')}
-            </button>
-          </div>
-        ) : m.archive.count ? (
-          <div>
-            <ChartSurface
-              className="chart"
-              html={m.archive.svg}
-              count={m.archive.count}
-              onSelect={ignoreSelect}
-            />
-            <div class="health-archive-caption">{m.archive.caption}</div>
-          </div>
-        ) : (
-          <div class="health-empty">{t('health_archive_empty')}</div>
-        )}
-      </section>
-
-      <section class="panel health-card health-advanced">
-        <div class="ptitle">{t('health_advanced_title')}</div>
-        <div class="health-adv-list">
-          {m.advanced.map(function (row) {
-            return (
-              <details class="health-adv-row" key={row.key}>
-                <summary class="health-adv-summary">
-                  <span class="health-adv-label">
-                    <span class="health-adv-info" aria-hidden="true">
-                      i
-                    </span>
-                    {row.label}
-                  </span>
-                  <span class="health-adv-result">
-                    <span class={'health-adv-value' + (row.pending ? ' is-pending' : '')}>
-                      {row.value}
-                    </span>
-                    {row.note ? <span class="health-adv-note">{row.note}</span> : null}
-                  </span>
-                </summary>
-                <div class="health-adv-explainer">
-                  <p>{t('health_explain_' + row.key)}</p>
-                  <p class="health-adv-reference">{t('health_reference_' + row.key)}</p>
-                </div>
-              </details>
-            );
-          })}
-        </div>
-        <div class="health-advanced-note">{t('health_advanced_note')}</div>
-      </section>
+function Health({ active, doc, reloadKey }) {
+  const { t, lang } = useTr();
+  const batterySince = doc?.evidence?.battery_since;
+  const learning = doc?.evidence?.status === 'learning';
+  const { data, loading, err, retry } = useHealthTrends(active, reloadKey, batterySince, learning);
+  const model = buildHealthModel(doc, data, lang, t);
+  return (
+    <section
+      class={'page' + (active ? ' is-active' : '')}
+      id="page_health"
+      role="tabpanel"
+      aria-labelledby="nav_health"
+      inert={!active}
+    >
+      <HealthHero model={model} t={t} />
+      <HealthArchive
+        archive={model.archive}
+        batterySince={batterySince}
+        loading={loading}
+        err={data == null && err}
+        retry={retry}
+        t={t}
+      />
+      <HealthQuality quality={model.quality} t={t} />
+      <HealthEvidence evidence={model.evidence} t={t} />
+      <HealthAdvanced rows={model.advanced} t={t} />
     </section>
   );
 }

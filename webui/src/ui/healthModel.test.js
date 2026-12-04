@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { fmtTs } from '../core.js';
 import { translate } from '../i18n.js';
 import { buildHealthModel } from './healthModel.js';
 
@@ -9,11 +10,7 @@ function doc(extra) {
     design_mah: 5000,
     est_mah: 4500,
     full_mah: 4800,
-    cycles: 210,
-    cycle_equiv: 1.42,
     samples: 42,
-    sessions_n: 37,
-    samples_n: 1420,
     est_source: 'counter',
     est_age_sec: 7200,
     evidence: {
@@ -50,126 +47,176 @@ const trends = {
   discharge: [{ ts: 1701000000, uah_mah: 2350, implied_mah: 4480 }],
 };
 
-describe('buildHealthModel 健康页证据摘录', () => {
-  it('健康度、容量与证据链来自电池快照', () => {
-    const m = buildHealthModel(doc(), trends, 'zh', t);
-    expect(m.pctText).toBe('90');
-    expect(m.ringPct).toBe(90);
-    expect(m.capacities.map((row) => row.value)).toEqual(['4,500 mAh', '5,000 mAh']);
-    expect(m.evidence.summary).toBe('有效样本 42 · 更新于 2 小时前');
-    expect(m.evidence.source).toBe('电量计');
-    expect(m.evidence.grade).toBe('质量良好');
-    expect(m.evidence.tech).toEqual(['算法 stable-1', '校准 v3', '档案 #1']);
-    expect(m.chain.map((row) => row.value)).toEqual(['42', '37', '1,420', '2']);
+describe('buildHealthModel 健康页', () => {
+  it('沿用旧快照的容量、来源和相对更新时间', () => {
+    const model = buildHealthModel(doc(), trends, 'zh', t);
+    expect(model.pctText).toBe('90');
+    expect(model.capacities.map((row) => row.value)).toEqual(['4,500 mAh', '5,000 mAh']);
+    expect(model.evidence).toEqual({
+      samples: '42',
+      updated: '2 小时前',
+      source: '电量计',
+      note: '充入电量取自电量计起止读数之差。',
+      versions: ['算法 stable-1', '校准 v3', '电池档案 #1'],
+    });
   });
 
-  it('档案学习中隐藏旧来源、旧更新时间与旧会话，只链接新档案会话', () => {
-    const battery_since = 2000;
+  it('当前电池的容量、健康度和估算依据使用同一证据快照', () => {
+    const battery_since = 1690000000;
+    const updated_at = 1701000000;
     const evidence = {
       battery_since,
-      status: 'learning',
-      source: 'counter',
-      updated_at: 1500,
-      session_ids: ['1000-1500', '2000-2100'],
+      status: 'ready',
+      value_mah: 5200,
+      design_mah: 5600,
+      sample_count: 8,
+      source: 'integral',
+      updated_at,
     };
-    const learning = buildHealthModel(
-      doc({ est_mah: null, samples: null, evidence }),
-      null,
-      'zh',
-      t
-    );
-    expect(learning.evidence).toMatchObject({ source: '', summary: '', session: null });
-    const ready = buildHealthModel(
-      doc({
-        evidence: {
-          ...evidence,
-          status: 'ready',
-          source: 'integral',
-          updated_at: 2700,
-          session_ids: [...evidence.session_ids, '2200-2700'],
-        },
-      }),
-      null,
-      'zh',
-      t
-    );
-    expect(ready.evidence.session).toEqual({
-      kind: 'charge',
-      ts: 2700,
-      charge: { start_ts: 2200 },
+    const input = doc({ evidence, est_updated: updated_at });
+    const current = buildHealthModel(input, null, 'zh', t);
+    expect(current.pctText).toBe('93');
+    expect(current.capacities.map((row) => row.value)).toEqual(['5,200 mAh', '5,600 mAh']);
+    expect(current.evidence).toMatchObject({
+      samples: '8',
+      updated: '2 小时前',
+      source: '电流积分',
+      note: '充入电量由会话中的电流按时间累计得出。',
     });
-    expect(ready.evidence.summary).toContain('更新于');
+    const mismatched = buildHealthModel({ ...input, est_updated: battery_since }, null, 'zh', t);
+    expect(mismatched.evidence.updated).toBe(fmtTs('zh', updated_at));
   });
 
-  it('四路互检保留原始 mAh，并以相对柱长辅助阅读', () => {
-    const m = buildHealthModel(doc(), trends, 'zh', t);
-    expect(m.quality.rows.map((row) => row.text)).toEqual([
-      '4500 mAh',
-      '4600 mAh',
-      '4480 mAh',
-      '4800 mAh',
-    ]);
-    expect(m.quality.rows[3].pct).toBe(100);
-    expect(m.quality.grade).toBe('质量良好');
-    expect(m.quality.spread).toContain('4%');
-    expect(m.quality.calibration).toBe('已校准');
-  });
-
-  it('长期档案取最新值、范围与点数，空档案不编造', () => {
-    const m = buildHealthModel(doc(), trends, 'zh', t);
-    expect(m.archive.value).toBe('4500 mAh');
-    expect(m.archive.count).toBe(2);
-    expect(m.archive.caption).toContain('2 个点');
-    expect(m.archive.caption).toContain('每日汇总');
-    expect(m.archive.svg).toContain('<svg');
-    const empty = buildHealthModel(doc(), { archive: [] }, 'zh', t);
-    expect(empty.archive.value).toBe('—');
-    expect(empty.archive.caption).toBe('');
-    expect(empty.archive.svg).toBe('');
-  });
-
-  it('高级观测取最新特征并标注计算口径', () => {
-    const m = buildHealthModel(doc(), trends, 'zh', t);
-    expect(m.advanced[0].value).toBe('1.12×');
-    expect(m.advanced[0].note).toBe('峰位 4.210 V');
-    expect(m.advanced[1].value).toBe('13.0 min');
-    expect(m.advanced[1].note).toBe('4.201 → 4.303 V');
-    expect(m.advanced[2].value).toBe('2350 mAh');
-    expect(m.advanced[2].note).toContain('4480 mAh');
-    expect(m.advanced[3]).toMatchObject({ value: '3.951 V', note: '当时电量 62%' });
-  });
-
-  it('没有快照或趋势时全部降级为不可用/积累中，不把缺失当 0', () => {
-    const m = buildHealthModel(null, null, 'zh', t);
-    expect(m.pctText).toBeNull();
-    expect(m.ringPct).toBe(0);
-    expect(m.capacities.map((row) => row.value)).toEqual(['—', '—']);
-    expect(m.evidence.summary).toBe('');
-    expect(m.chain.map((row) => row.value)).toEqual(['—', '—', '—', '—']);
-    expect(m.quality).toBeNull();
-    expect(m.archive.count).toBe(0);
-    expect(m.advanced.map((row) => row.value)).toEqual(Array(4).fill('数据积累中'));
-  });
-
-  it('未校准证据不拼成「校准 未校准」', () => {
-    const m = buildHealthModel(
+  it('换电池学习时不显示旧估算、来源或采信时间，内核值保留口径标签', () => {
+    const learning = buildHealthModel(
       doc({
+        pct: 97,
         evidence: {
-          algorithm_version: 'ml-1',
-          calibration_version: 'uncalibrated',
+          battery_since: 2000,
+          status: 'learning',
+          design_mah: 5000,
+          source: 'counter',
+          updated_at: 1500,
+          sample_count: 3,
           battery_epoch: '#2',
         },
       }),
+      null,
+      'zh',
+      t
+    );
+    expect(learning.pctText).toBe('97');
+    expect(learning.outcomeNote).toBe('内核报告');
+    expect(learning.capacities.map((row) => row.value)).toEqual(['—', '5,000 mAh']);
+    expect(learning.evidence).toEqual({
+      source: '',
+      samples: '3',
+      updated: '',
+      note: '正在积累可用于估算的充电记录。',
+      versions: ['电池档案 #2'],
+    });
+  });
+
+  it('四路互检保留原始 mAh，所有柱使用同一比例', () => {
+    const model = buildHealthModel(doc(), trends, 'zh', t);
+    expect(model.quality.rows.map((row) => row.text)).toEqual([
+      '4,500 mAh',
+      '4,600 mAh',
+      '4,480 mAh',
+      '4,800 mAh',
+    ]);
+    expect(model.quality.rows[0].pct).toBe(93.75);
+    expect(model.quality.rows[3].pct).toBe(100);
+    expect(model.quality.grade).toBe('质量良好');
+    expect(model.quality.spread).toBe('差异 4%');
+    expect(model.quality.calibration).toBe('已校准');
+  });
+
+  it('长期档案按日期排序，使用实际容量范围并跳过缺失值', () => {
+    const archive = [
+      { ts: 1701000000, mah: 4500 },
+      { ts: 1720000000, mah: null },
+      { ts: 1700000000, mah: 4620 },
+      { ts: null, mah: 5000 },
+    ];
+    const model = buildHealthModel(doc(), { archive }, 'zh', t);
+    expect(model.archive.points.map((point) => point.value)).toEqual(['4,620 mAh', '4,500 mAh']);
+    expect(model.archive.scale).toEqual(['4,620', '4,500']);
+    expect(model.archive.caption).toBe('每日汇总 · 2 个点');
+    expect(model.archive.svg(1)).toContain('pt-sel');
+    const empty = buildHealthModel(doc(), { archive: [] }, 'zh', t);
+    expect(empty.archive).toBeNull();
+  });
+
+  it('长期档案的跨年日期可辨，单点英语文案使用单数', () => {
+    const archive = [
+      { ts: Date.UTC(2024, 5, 1) / 1000, mah: 4620 },
+      { ts: Date.UTC(2025, 5, 1) / 1000, mah: 4500 },
+    ];
+    const en = (key, vars) => translate('en', key, vars);
+    const model = buildHealthModel(doc(), { archive }, 'en', en);
+    expect(model.archive.range).toMatch(/2024.*2025/);
+    const one = buildHealthModel(doc(), { archive: archive.slice(0, 1) }, 'en', en);
+    expect(one.archive.caption).toBe('Daily summary · 1 point');
+    expect(one.archive.scale).toEqual([]);
+  });
+
+  it('高级观测保留最新特征及计算口径', () => {
+    const model = buildHealthModel(doc(), trends, 'zh', t);
+    expect(model.advanced[0]).toMatchObject({ value: '1.12×', note: '峰位 4.210 V' });
+    expect(model.advanced[1]).toMatchObject({ value: '13.0 min', note: '4.201 → 4.303 V' });
+    expect(model.advanced[2]).toMatchObject({ value: '2350 mAh', note: '隐含容量 4480 mAh' });
+    expect(model.advanced[3]).toMatchObject({ value: '3.951 V', note: '当时电量 62%' });
+  });
+
+  it('没有快照或趋势时全部降级，缺失字段不会显示为 0', () => {
+    const model = buildHealthModel(null, null, 'zh', t);
+    expect(model.pctText).toBeNull();
+    expect(model.capacities.map((row) => row.value)).toEqual(['—', '—']);
+    expect(model.evidence).toEqual({
+      source: '',
+      samples: '',
+      updated: '',
+      note: '',
+      versions: [],
+    });
+    expect(model.quality).toBeNull();
+    expect(model.archive).toBeNull();
+    expect(model.advanced.map((row) => row.value)).toEqual(Array(4).fill('数据积累中'));
+  });
+
+  it('明确的未校准标记可读，缺失版本保持省略', () => {
+    const model = buildHealthModel(
+      doc({ evidence: { algorithm_version: 'ml-1', calibration_version: 'uncalibrated' } }),
       trends,
       'zh',
       t
     );
-    expect(m.evidence.tech).toEqual(['算法 ml-1', '未校准', '档案 #2']);
+    expect(model.evidence.versions).toEqual(['算法 ml-1', '未校准']);
+    const omitted = buildHealthModel(
+      doc({ evidence: { algorithm_version: 'stable-1' } }),
+      null,
+      'zh',
+      t
+    );
+    expect(omitted.evidence.versions).toEqual(['算法 stable-1']);
   });
 
-  it('健康度超过 100% 时环形进度夹到 100，不改数字文本', () => {
-    const m = buildHealthModel(doc({ est_mah: 5200 }), trends, 'zh', t);
-    expect(m.pctText).toBe('104');
-    expect(m.ringPct).toBe(100);
+  it('主卡只缩略绘制最近的档案记录，保留完整档案和超 100% 读数', () => {
+    const now = 1750000000;
+    const archive = [
+      { ts: now, mah: 5100 },
+      { ts: now - 220 * 86400, mah: 5300 },
+      { ts: now - 8 * 86400, mah: 5200 },
+    ];
+    const model = buildHealthModel(doc({ est_mah: 5200 }), { archive }, 'zh', t);
+    expect(model.pctText).toBe('104');
+    expect(model.archive.points).toHaveLength(3);
+    expect(model.archive.preview.value).toBe('5,100 mAh');
+    expect(model.archive.preview.start).toBe(model.archive.points[1].date);
+    expect(model.archive.preview.end).toBe(model.archive.points[2].date);
+    expect(model.archive.preview.svg().match(/class="pt"/g)).toHaveLength(2);
+    const one = buildHealthModel(doc(), { archive: archive.slice(0, 2) }, 'zh', t);
+    expect(one.archive.preview).toBeFalsy();
   });
 });

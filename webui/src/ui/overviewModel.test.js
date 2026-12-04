@@ -131,6 +131,43 @@ describe('buildOverviewModel 健康度主卡', () => {
   });
 });
 
+describe('buildOverviewModel 设备信息', () => {
+  it('本地化标签，保留系统与内核提供的文本', () => {
+    const data = doc({
+      device: { model: ' Phone A ', battery_technology: 'Li-poly', battery_model: 'Pack A' },
+    });
+    expect(buildOverviewModel(data, 'zh', zh).device).toEqual({
+      title: '设备信息',
+      rows: [
+        { key: 'model', label: '设备型号', value: 'Phone A' },
+        { key: 'battery_technology', label: '电池技术', value: 'Li-poly' },
+        { key: 'battery_model', label: '电池型号', value: 'Pack A' },
+      ],
+    });
+    expect(buildOverviewModel(data, 'en', en).device).toMatchObject({
+      title: 'Device information',
+      rows: [
+        { label: 'Device model' },
+        { label: 'Battery technology' },
+        { label: 'Battery model' },
+      ],
+    });
+  });
+
+  it('只保留存在的有效字段', () => {
+    const data = doc({ device: { model: ' ', battery_technology: 7, battery_model: 'Pack B' } });
+    expect(buildOverviewModel(data, 'en', en).device.rows).toEqual([
+      { key: 'battery_model', label: 'Battery model', value: 'Pack B' },
+    ]);
+  });
+
+  it('旧文档和全空字段不生成设备卡片', () => {
+    expect(buildOverviewModel(doc(), 'en', en).device).toBeNull();
+    const data = doc({ device: { supply: 'battery', model: '', battery_model: null } });
+    expect(buildOverviewModel(data, 'en', en).device).toBeNull();
+  });
+});
+
 describe('buildOverviewModel 趋势', () => {
   it('显著衰减展示每周斜率，忽略旧后端的终点预测', () => {
     const m = buildOverviewModel(

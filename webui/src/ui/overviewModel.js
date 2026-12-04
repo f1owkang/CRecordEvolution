@@ -110,6 +110,22 @@ function buildChargeModel(doc, lang, t) {
   };
 }
 
+const DEVICE_FIELDS = [
+  ['model', 'overview_device_model'],
+  ['battery_technology', 'overview_battery_technology'],
+  ['battery_model', 'overview_battery_model'],
+];
+
+function buildDeviceModel(device, t) {
+  const rows = [];
+  for (const [key, labelKey] of DEVICE_FIELDS) {
+    const raw = device?.[key];
+    const value = typeof raw === 'string' ? raw.trim() : '';
+    if (value) rows.push({ key, label: t(labelKey), value });
+  }
+  return rows.length ? { title: t('overview_device_title'), rows } : null;
+}
+
 // 主卡副标题：优先「估算 / 设计」，其次内核满充容量，最后用一个不换行空格占位
 function overviewSubText(doc, hasEst, est, design, t) {
   if (!doc) return t('loading');
@@ -194,6 +210,7 @@ function healthStatus(doc, hasEst, quality) {
 function buildOverviewModel(doc, lang, t) {
   const design = finiteNumber(doc?.design_mah);
   const est = finiteNumber(doc?.est_mah);
+  const full = finiteNumber(doc?.full_mah);
   const hasEst = est > 0 && design > 0;
   const kernelPct = finiteNumber(doc?.pct);
   const pctText = hasEst
@@ -265,7 +282,8 @@ function buildOverviewModel(doc, lang, t) {
     badgeText,
     pctText,
     subText,
-    fullText: fmtInt(doc ? doc.full_mah : null),
+    capacities: hasEst ? { estimate: fmtGroup(est), design: fmtGroup(design) } : null,
+    fullText: full > 0 ? fmtGroup(full) + ' mAh' : '—',
     cyclesText: fmtInt(doc ? doc.cycles : null),
     cyceqText: fmtFix(doc ? doc.cycle_equiv : null, 2),
     rmohText: doc && doc.r_moh != null ? fmtFix(doc.r_moh, 1) + ' mΩ' : t('rmoh_collecting'),
@@ -281,6 +299,7 @@ function buildOverviewModel(doc, lang, t) {
     estPoints,
     estCap,
     charge: buildChargeModel(doc, lang, t),
+    device: buildDeviceModel(doc?.device, t),
   };
 }
 

@@ -76,7 +76,8 @@ function ChargeCard(props) {
   return (
     <section class="charge-card" data-field="live">
       <div class="charge-head">
-        <span class="charge-title">{model.title}</span>
+        <h2>{model.title}</h2>
+        {model.cap != null && <strong>{model.cap}%</strong>}
         {model.statusText ? (
           <span class={'badge ' + model.statusClass}>{model.statusText}</span>
         ) : null}
@@ -103,30 +104,69 @@ function ChargeCard(props) {
     </section>
   );
 }
+function DeviceCard({ model }) {
+  if (!model) return null;
+  return (
+    <section class="panel overview-device" data-field="device">
+      <div class="ptitle">{model.title}</div>
+      <dl class="overview-device-list">
+        {model.rows.map(({ key, label, value }) => (
+          <div key={key} class="overview-device-row" data-field={key}>
+            <dt class="label">{label}</dt>
+            <dd class="val">{value}</dd>
+          </div>
+        ))}
+      </dl>
+    </section>
+  );
+}
+
 function Overview(props) {
   const { t, lang } = useTr();
   const [qualOpen, setQualOpen] = useState(false);
   const m = buildOverviewModel(props.doc, lang, t);
   return (
-    <section class={'page' + (props.active ? ' is-active' : '')} id="page_overview" role="tabpanel">
-      <section class="hero">
-        <div class="hero-head">
-          <span>{t('health_title')}</span>
-          {m.badgeText ? <span class={m.badgeClass}>{m.badgeText}</span> : null}
-        </div>
-        {m.pctText != null ? (
-          <div class="hero-line">
-            <span>{m.pctText}</span>
-            <span class="unit">%</span>
+    <section
+      class={'page' + (props.active ? ' is-active' : '')}
+      id="page_overview"
+      role="tabpanel"
+      aria-labelledby="nav_overview"
+      inert={!props.active}
+    >
+      <div class="overview-cards">
+        <section class="hero">
+          <div class="hero-head">
+            <h2>{t('health_title')}</h2>
+            {m.badgeText ? <span class={m.badgeClass}>{m.badgeText}</span> : null}
           </div>
-        ) : m.unavailableText ? (
-          <div class="hero-unavailable">{m.unavailableText}</div>
-        ) : null}
-        <div class="sub">{m.subText}</div>
-        {m.estMetaText ? <div class="hero-meta">{m.estMetaText}</div> : null}
-        {m.tempText ? <div class="hero-temp">{m.tempText}</div> : null}
-      </section>
-      <ChargeCard model={m.charge} />
+          {m.pctText != null ? (
+            <div class="hero-line">
+              {m.pctText}
+              <span class="unit">%</span>
+            </div>
+          ) : m.unavailableText ? (
+            <div class="hero-unavailable">{m.unavailableText}</div>
+          ) : null}
+          {m.capacities && (
+            <dl class="health-capacities">
+              {Object.entries(m.capacities).map(([key, value]) => (
+                <div key={key}>
+                  <dt>{t('health_capacity_' + key)}</dt>
+                  <dd>{value} mAh</dd>
+                </div>
+              ))}
+            </dl>
+          )}
+          <div class="sub">{m.subText}</div>
+          {(m.estMetaText || m.tempText) && (
+            <div class="hero-footer">
+              {m.estMetaText ? <div class="hero-meta">{m.estMetaText}</div> : null}
+              {m.tempText ? <div class="hero-temp">{m.tempText}</div> : null}
+            </div>
+          )}
+        </section>
+        <ChargeCard model={m.charge} />
+      </div>
       {/* 主卡已给出「实测 / 设计」与样本量，指标格不再重复设计容量与实测估算 */}
       <section class="grid">
         <Cell label={t('label_full')} value={m.fullText} />
@@ -183,6 +223,7 @@ function Overview(props) {
           }
         />
       </section>
+      <DeviceCard model={m.device} />
       <ChartCard
         hidden={!m.showEst}
         title={t('panel_est')}

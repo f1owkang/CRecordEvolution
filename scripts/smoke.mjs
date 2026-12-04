@@ -207,6 +207,9 @@ const jsonDoc = {
   },
   device: {
     supply: 'battery',
+    model: 'Demo Phone',
+    battery_technology: 'Li-poly',
+    battery_model: 'DEMO-9500',
     cells_report: 1,
     current_unit: 'ma',
     counter_unit: 'uah',
@@ -630,8 +633,9 @@ try {
     ovText.includes('Cycle equivalent') && ovText.includes('Internal resistance'),
     '概览：指标格保留循环当量/内阻'
   );
+  const gridText = await page.locator('#page_overview .grid').innerText();
   check(
-    !ovText.includes('Measured estimate') && !ovText.includes('Design capacity'),
+    !gridText.includes('Estimated capacity') && !gridText.includes('Design capacity'),
     '概览：主卡已承载的容量不在指标格重复'
   );
   check(
@@ -656,6 +660,21 @@ try {
   check(
     (await page.locator('#page_overview .chart svg path[stroke-dasharray]').count()) === 1,
     '概览：估算趋势虚线'
+  );
+  const deviceValues = await page.locator('#page_overview .overview-device dd').allTextContents();
+  check(
+    deviceValues.join('|') === 'Demo Phone|Li-poly|DEMO-9500',
+    '概览：展示设备与电池信息',
+    deviceValues.join('|')
+  );
+  const area = await page.locator('#page_overview .chart-area').evaluate((el) => {
+    const style = getComputedStyle(el);
+    return { mask: style.maskImage, hit: style.pointerEvents };
+  });
+  check(
+    area.mask.includes('linear-gradient') && area.hit === 'none',
+    '概览：折线下渐变不干扰点按',
+    JSON.stringify(area)
   );
 
   // 顶栏 M3 Large Top App Bar：顶部展开、下滚折叠、回顶恢复。
@@ -954,6 +973,13 @@ try {
     (await page.locator('#page_overview .hero + .charge-card').count()) === 1,
     '概览：当前电量紧随健康度'
   );
+  const compactCharge = page.locator('#page_overview .charge-head strong');
+  check(
+    (await compactCharge.isVisible()) &&
+      (await compactCharge.innerText()) === '76%' &&
+      !(await page.locator('#page_overview .charge-level > span').isVisible()),
+    '概览：Miuix 电量读数仅显示在标题行'
+  );
   const chargeText = await page.locator('#page_overview .charge-card').innerText();
   check(
     (await page
@@ -972,8 +998,8 @@ try {
       };
     });
   check(
-    progressStyle.height === 10 && progressStyle.radius.includes('999px'),
-    '概览：电量条为 M3 圆角轨道',
+    progressStyle.height === 4 && progressStyle.radius.includes('999px'),
+    '概览：Miuix 电量条使用细圆角轨道',
     JSON.stringify(progressStyle)
   );
   check(chargeText.includes('2.45 A'), '概览：实时卡电流与单位', chargeText);
@@ -986,18 +1012,17 @@ try {
     '概览：实时卡本次会话进度'
   );
   check(chargeText.includes('≈42 min to full'), '概览：实时卡预计充满');
-  // 会话进度与预计充满合并成一行：nowrap + 390 宽下不溢出 + 单行高度
+  // 390px 下会话进度与预计充满自然排在一行。
   const metaFit = await page.evaluate(() => {
     const el = document.querySelector('#page_overview .charge-meta');
     if (!el) return null;
     return {
-      ws: getComputedStyle(el).whiteSpace,
       overflow: el.scrollWidth - el.clientWidth,
       height: el.offsetHeight,
     };
   });
   check(
-    metaFit != null && metaFit.ws === 'nowrap' && metaFit.overflow <= 1 && metaFit.height <= 32,
+    metaFit != null && metaFit.overflow <= 1 && metaFit.height <= 32,
     '概览：会话信息与预计充满同一行不溢出',
     JSON.stringify(metaFit)
   );
@@ -1093,18 +1118,37 @@ try {
   await page.waitForSelector('#page_health.is-active');
   await page.waitForSelector('#page_health .health-hero', { timeout: 15000 });
   await page.waitForSelector('#page_health .health-archive .chart', { timeout: 15000 });
-  check((await page.locator('#page_health .health-ring').count()) === 1, '健康：环形健康度');
+  const sparkline = page.locator('#page_health .health-sparkline');
+  check(
+    (await sparkline.locator('strong').innerText()) === '4,640 mAh' &&
+      (await sparkline.locator('svg .pt').count()) === 6 &&
+      (await sparkline.locator('figcaption span').count()) === 2,
+    '健康：主卡缩略走势显示档案读数和实际日期范围'
+  );
   check(
     (await page.locator('#page_health .health-pct').innerText()).includes('90'),
     '健康：健康度数值'
   );
-  check((await page.locator('#page_health .health-chain-step').count()) === 4, '健康：证据链四段');
-  const chainText = await page.locator('#page_health .health-chain').textContent();
+  const healthEvidence = page.locator('#page_health .health-evidence');
+  const evidenceFacts = healthEvidence.locator('.health-evidence-meta');
+  const evidenceValues = await evidenceFacts.locator('dd').allTextContents();
   check(
-    chainText.includes('42') && chainText.includes('37') && chainText.includes('1,420'),
-    '健康：证据链计数',
-    chainText
+    evidenceValues.join('|') === '42|2 h ago' &&
+      (await healthEvidence.locator('.health-evidence-source dd').innerText()) === 'Fuel gauge' &&
+      (await healthEvidence.locator('.health-evidence-note').innerText()).includes('fuel gauge'),
+    '健康：估算依据区分最近来源、有效样本和上次估算',
+    evidenceValues.join(' · ')
   );
+  check((await healthEvidence.getByRole('button').count()) === 0, '健康：依据区无会话跳转按钮');
+  const versions = healthEvidence.locator('.health-versions');
+  check(!(await versions.evaluate((el) => el.open)), '健康：版本详情默认收起');
+  await versions.locator('summary').press('Enter');
+  check(
+    (await versions.evaluate((el) => el.open)) &&
+      (await versions.locator('.health-version-list li').count()) === 3,
+    '健康：按需展开算法、校准和电池档案版本'
+  );
+  await versions.locator('summary').press('Enter');
   check((await page.locator('#page_health .health-channel').count()) === 4, '健康：四路互检');
   check(
     (await page.locator('#page_health .health-adv-row').count()) === 4,
@@ -1113,20 +1157,13 @@ try {
   await shot(page, 'health.png');
   await page.locator('#page_health .health-advanced').scrollIntoViewIfNeeded();
   await shotNoScroll(page, 'health-detail.png');
-  const healthLink = page.locator('#page_health .health-chain').getByRole('button', {
-    name: 'View linked session',
-  });
-  await healthLink.click();
-  const healthSession = page
-    .locator('#page_health')
-    .getByRole('dialog', { name: 'Session curves' });
-  await healthSession.getByRole('slider').waitFor();
-  await page.keyboard.press('Escape');
   check(
-    (await page.evaluate(
-      () => window.__crCommands.filter((cmd) => cmd.includes(' --current-battery')).length
-    )) >= 1,
-    '健康：只请求当前电池档案，证据链接可打开对应会话'
+    await page.evaluate(
+      () =>
+        window.__crCommands.some((cmd) => cmd.includes(' --current-battery')) &&
+        !window.__crCommands.some((cmd) => cmd.includes('batteryd session '))
+    ),
+    '健康：只请求当前电池档案，浏览时无需读取单次会话'
   );
 
   await page.click('#nav_history');
@@ -2518,6 +2555,10 @@ try {
       evidence.battery_since = since;
       evidence.battery_epoch = '#2';
       evidence.status = 'learning';
+      delete evidence.value_mah;
+      delete evidence.source;
+      delete evidence.sample_count;
+      delete evidence.updated_at;
       evidence.session_ids = [oldId];
     },
     { since: batterySwitch, oldId: oldSessionID }
@@ -2531,9 +2572,9 @@ try {
   const switchedHealth = page.locator('#page_health');
   await switchedHealth.getByText('学习中', { exact: true }).waitFor();
   check(
-    !(await switchedHealth.locator('.health-source, .health-chain button').count()) &&
-      !(await switchedHealth.locator('.health-meta').textContent()).includes('更新'),
-    '换电池：学习中隐藏旧来源、时间和会话链接'
+    (await switchedHealth.locator('.health-evidence-source, .health-evidence-meta').count()) ===
+      0 && (await switchedHealth.locator('.health-evidence-note').innerText()).includes('积累'),
+    '换电池：估算依据说明学习中，不展示旧来源和时间'
   );
   await page.click('#nav_history');
   await page.waitForSelector('#page_history.is-active');
@@ -2545,6 +2586,9 @@ try {
     ({ oldId, newId, end }) => {
       const evidence = window.__crData.json.evidence;
       evidence.status = 'ready';
+      evidence.value_mah = 4500;
+      evidence.source = 'counter';
+      evidence.sample_count = 1;
       evidence.updated_at = end;
       evidence.session_ids = [oldId, newId];
     },
@@ -2556,19 +2600,13 @@ try {
   await page.waitForSelector('#refresh:enabled');
   await page.click('#nav_health');
   await page.waitForSelector('#page_health.is-active');
-  await switchedHealth.locator('.health-chain button').click();
-  await switchedHealth.getByRole('slider').waitFor();
+  await switchedHealth.locator('.health-evidence-source').waitFor();
+  await switchedHealth.locator('.health-versions summary').press('Enter');
   check(
-    await page.evaluate(
-      (end) =>
-        window.__crCommands
-          .findLast((cmd) => cmd.includes('batteryd session '))
-          ?.includes(`batteryd session ${end} charge`),
-      sessions[2].end_ts
-    ),
-    '换电池：健康页证据链接指向新档案会话'
+    (await switchedHealth.locator('.health-version-list').innerText()).includes('#2') &&
+      (await switchedHealth.locator('.health-evidence button').count()) === 0,
+    '换电池：证据依据展示新档案版本且无会话按钮'
   );
-  await page.keyboard.press('Escape');
 
   // 深色调色板：明暗必须从 --background 亮度推导，不能依赖 prefers-color-scheme
   //（无头浏览器默认 light，但宿主给的是深色板）。
@@ -2776,6 +2814,32 @@ try {
     const narrowPage = await narrow.newPage();
     await narrowPage.goto(base + '/', { waitUntil: 'domcontentloaded' });
     await narrowPage.waitForSelector('#page_overview.is-active .charge-card');
+    const narrowChargeFits = await narrowPage.locator('.charge-meta').evaluate((el) => {
+      const range = document.createRange();
+      range.selectNodeContents(el);
+      const bounds = el.getBoundingClientRect();
+      return Array.from(range.getClientRects()).every((rect) => rect.right <= bounds.right + 1);
+    });
+    check(narrowChargeFits, `概览：${lang} 320px 不截断充满预估`);
+    const overviewTab = narrowPage.locator('#nav_overview');
+    await narrowPage.keyboard.press('Tab');
+    await narrowPage.keyboard.press('Tab');
+    check(
+      await overviewTab.evaluate(
+        (el) =>
+          document.activeElement === el &&
+          getComputedStyle(el).outlineStyle === 'solid' &&
+          document.querySelector('#app').scrollLeft === 0
+      ),
+      `导航：${lang} Tab 跳过屏外页面且焦点可见`
+    );
+    await overviewTab.press('ArrowRight');
+    await narrowPage.waitForSelector('#page_health.is-active');
+    check(
+      (await narrowPage.locator('#nav_health').getAttribute('aria-selected')) === 'true' &&
+        (await narrowPage.locator('section[role="tabpanel"][inert]').count()) === 3,
+      `导航：${lang} 方向键切页，只有当前页可聚焦`
+    );
     await narrowPage.evaluate(() => {
       window.__crData.json.evidence.sample_count = 158;
       window.__crData.json.est_age_sec = 14 * 86400;
@@ -2786,23 +2850,12 @@ try {
     await narrowPage.click('#nav_health');
     await narrowPage.waitForSelector('#page_health.is-active .health-archive .chart');
     await narrowPage.waitForFunction(() =>
-      document.querySelector('.health-meta')?.textContent.includes('158')
+      document.querySelector('.health-evidence-meta')?.textContent.includes('158')
     );
-    const oneLine = await narrowPage.evaluate(() => {
-      const line = (element) => {
-        const range = document.createRange();
-        range.selectNodeContents(element);
-        return new Set(Array.from(range.getClientRects(), (rect) => rect.top)).size === 1;
-      };
-      const tech = Array.from(document.querySelectorAll('.health-chain-tech li'));
-      return [
-        line(document.querySelector('.health-meta')),
-        line(document.querySelector('.health-chain-flow')),
-        tech.length === 3 && new Set(tech.map((el) => el.offsetTop)).size === 1,
-        [...document.querySelectorAll('.health-chain-step dt')].every(line),
-      ];
-    });
-    check(oneLine.every(Boolean), `健康：${lang} 320px 依据与证据链不折行`, oneLine.join(','));
+    const narrowHealthFits = await narrowPage
+      .locator('#page_health :is(.health-evidence, .health-hero, .health-advanced)')
+      .evaluateAll((cards) => cards.every((card) => card.scrollWidth <= card.clientWidth + 1));
+    check(narrowHealthFits, `健康：${lang} 320px 容量、估算依据和观测无横向溢出`);
     const resultAlignment = await narrowPage
       .locator('.health-adv-result')
       .evaluateAll((results) =>
@@ -2946,6 +2999,34 @@ try {
         sheetStyle.alignment === (lang === 'en' ? 'center' : 'start'),
       `会话：${lang} 320px ${lang === 'en' ? 'Miuix' : 'Material 3'} 面板规格`,
       JSON.stringify(sheetStyle)
+    );
+    const cardRadii = await narrowPage.evaluate(() => {
+      const sameRadius = (selector, radius) => {
+        const cards = [...document.querySelectorAll(selector)];
+        return (
+          cards.length > 0 && cards.every((card) => getComputedStyle(card).borderRadius === radius)
+        );
+      };
+      const classic = document.documentElement.dataset.bar === 'classic';
+      const radius = classic ? '12px' : '16px';
+      const facts = document.querySelector('.health-evidence-meta');
+      return {
+        overview: sameRadius('#page_overview .hero, #page_overview .charge-card', radius),
+        health: sameRadius('#page_health .health-card', radius),
+        evidence:
+          getComputedStyle(facts).display === (classic ? 'block' : 'grid') &&
+          getComputedStyle(facts.firstElementChild).borderTopWidth === (classic ? '1px' : '0px'),
+        history: sameRadius('#page_history .hist-stat, #page_history .trend-hero', radius),
+        settings:
+          sameRadius('.settings-section > .set-group, .settings-details.set-group', radius) &&
+          sameRadius('.settings-details[open] > .set-group', '0px'),
+        session: sameRadius('.sd-chart, .sd-screen-panel', radius),
+      };
+    });
+    check(
+      Object.values(cardRadii).every(Boolean),
+      `卡片：${lang} 四页和会话圆角统一`,
+      JSON.stringify(cardRadii)
     );
     const slider = session.getByRole('slider');
     await slider.press('ArrowLeft');
