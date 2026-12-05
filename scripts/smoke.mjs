@@ -612,6 +612,9 @@ try {
     const loadingContext = await browser.newContext({
       locale: 'en-US',
       viewport: { width, height: 844 },
+      deviceScaleFactor: 3,
+      isMobile: true,
+      hasTouch: true,
       reducedMotion,
     });
     await loadingContext.addInitScript(HOST_STUB(SMOKE_DATA));
@@ -621,8 +624,26 @@ try {
       window.__crRelease = {};
     }, bar);
     const loadingPage = await loadingContext.newPage();
+    await loadingPage.route('**/internal/insets.css', (route) =>
+      route.fulfill({
+        contentType: 'text/css',
+        body: ':root{--safe-area-inset-top:36px;--safe-area-inset-bottom:24px}',
+      })
+    );
     await loadingPage.goto(base + '/', { waitUntil: 'domcontentloaded' });
     await loadingPage.waitForFunction(() => typeof window.__crRelease.json === 'function');
+    const viewport = await loadingPage.evaluate(() => ({
+      windowWidth: innerWidth,
+      documentWidth: document.documentElement.scrollWidth,
+      dockBottom: document.querySelector('.dock-inner').getBoundingClientRect().bottom,
+    }));
+    check(
+      viewport.windowWidth === width &&
+        viewport.documentWidth === width &&
+        viewport.dockBottom <= 820,
+      `移动视口 ${bar}：离屏加载占位未撑宽窗口，底栏避开系统栏`,
+      JSON.stringify(viewport)
+    );
     const block = async (selector) =>
       loadingPage.locator(selector).evaluate((el) => ({
         top: Math.round(el.getBoundingClientRect().top),
@@ -661,7 +682,7 @@ try {
     );
     check(await reveal('#page_overview .hero'), `初读 ${width}px ${bar}：动效遵循系统偏好`);
 
-    await loadingPage.locator('#nav_health').click();
+    await loadingPage.locator('#nav_health').tap({ timeout: 3000 });
     await loadingPage.waitForFunction(() => typeof window.__crRelease.history === 'function');
     const archiveSelector = '#page_health .health-archive';
     const healthBefore = await block(archiveSelector);
@@ -680,7 +701,7 @@ try {
     );
 
     await hold('history');
-    await loadingPage.locator('#nav_history').click();
+    await loadingPage.locator('#nav_history').tap({ timeout: 3000 });
     await loadingPage.waitForFunction(() => typeof window.__crRelease.history === 'function');
     const controls = '#page_history .hist-controls';
     const controlsBefore = await block(controls);
@@ -696,6 +717,21 @@ try {
       `初读 ${width}px ${bar}：历史筛选位置稳定，占位换为记录`,
       `筛选顶 ${controlsBefore.top}→${controlsAfter.top}`
     );
+    if (bar === 'classic') {
+      await loadingPage.setViewportSize({ width: 420, height: 390 });
+      await loadingPage.addStyleTag({
+        content: ':root{--safe-area-inset-left:56px;--safe-area-inset-right:28px}',
+      });
+      const navBounds = await loadingPage.locator('.dock-inner').evaluate((el) => {
+        const bounds = el.getBoundingClientRect();
+        return { left: bounds.left, right: bounds.right };
+      });
+      check(
+        navBounds.left >= 56 && navBounds.right <= 392,
+        '移动视口：经典底栏避开横向安全区',
+        JSON.stringify(navBounds)
+      );
+    }
     await loadingContext.close();
   }
 

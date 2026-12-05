@@ -450,6 +450,8 @@ html[data-scrolled='1'] .topbar-bg {
 
 /* 每个页面是独立纵向滚动面板；#app 负责横向跟手与 scroll-snap。 */
 .page {
+  /* 把读屏用的绝对定位占位限制在本页，避免离屏页撑宽移动视口。 */
+  position: relative;
   flex: 0 0 25%;
   width: 25%;
   min-width: 0;
@@ -2577,7 +2579,7 @@ html[data-bar='classic'] .dock {
   background: var(--nav-bg);
   border-top: 0;
   box-shadow: none;
-  padding-bottom: var(--inset-bottom);
+  padding: 0 var(--inset-right) var(--inset-bottom) var(--inset-left);
 }
 html[data-bar='classic'] .dock-inner {
   width: 100%;
