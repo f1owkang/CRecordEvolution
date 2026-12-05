@@ -3267,7 +3267,22 @@ try {
     await capChart.locator('.chart circle.pt[data-rej="1"]').first().waitFor({ state: 'detached' });
     await capChart.locator('.trend-evidence:disabled').waitFor({ state: 'attached' });
     await selectAcceptedEvidence();
-    await capChart.locator('.trend-evidence:enabled').dispatchEvent('click');
+    const evidenceButton = capChart.locator('.trend-evidence:enabled');
+    const evidenceStyle = await evidenceButton.evaluate((el) => {
+      const css = getComputedStyle(el);
+      return {
+        border: css.borderTopWidth,
+        radius: css.borderTopLeftRadius,
+        height: el.offsetHeight,
+      };
+    });
+    check(
+      evidenceStyle.border === '1px' &&
+        parseFloat(evidenceStyle.radius) > 0 &&
+        evidenceStyle.height >= 44,
+      '历史：查看对应会话使用 WebUI 按钮样式和触控尺寸'
+    );
+    await evidenceButton.dispatchEvent('click');
     const session = narrowPage.getByRole('dialog', {
       name: lang === 'en' ? 'Session curves' : '会话曲线',
     });

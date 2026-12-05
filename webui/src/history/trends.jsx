@@ -82,7 +82,7 @@ function TrendHero(props) {
           <TrendDet text={props.det} hint={props.hint} />
           <button
             type="button"
-            class="tl-curve trend-evidence"
+            class="load-more trend-evidence"
             disabled={!props.openEvidence}
             onClick={props.openEvidence}
           >
