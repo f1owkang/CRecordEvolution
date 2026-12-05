@@ -2080,7 +2080,7 @@ html[data-bar='classic'] .sd-scrubber {
 }
 .trend-readout {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
+  grid-template-columns: minmax(0, 1fr) fit-content(42%);
   align-items: center;
   gap: var(--space-sm);
   margin-top: 4px;
@@ -2094,8 +2094,10 @@ html[data-bar='classic'] .sd-scrubber {
 .trend-readout .trend-evidence {
   grid-column: auto;
   margin-top: 0;
+  min-width: 0;
   min-height: 44px;
-  white-space: nowrap;
+  padding-inline: var(--space-sm);
+  overflow-wrap: anywhere;
 }
 .trend-readout .trend-evidence:disabled {
   visibility: hidden;

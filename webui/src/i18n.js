@@ -450,7 +450,7 @@ const LANGS = {
     hist_preview_power: 'Battery power',
     hist_preview_empty: 'No usable samples',
     hist_preview_error: 'Preview failed to load',
-    hist_open_evidence: 'View linked session',
+    hist_open_evidence: 'View session',
     // History: session detail sheet
     sd_title: 'Session curves',
     sd_screen_unknown: 'Unknown',

@@ -3274,12 +3274,14 @@ try {
         border: css.borderTopWidth,
         radius: css.borderTopLeftRadius,
         height: el.offsetHeight,
+        fits: el.scrollWidth <= el.clientWidth,
       };
     });
     check(
       evidenceStyle.border === '1px' &&
         parseFloat(evidenceStyle.radius) > 0 &&
-        evidenceStyle.height >= 44,
+        evidenceStyle.height >= 44 &&
+        evidenceStyle.fits,
       '历史：查看对应会话使用 WebUI 按钮样式和触控尺寸'
     );
     await evidenceButton.dispatchEvent('click');
