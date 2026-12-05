@@ -193,20 +193,156 @@ if [ "$inplace" = 1 ]; then
 	say "$(L "恢复模式安装：无法判断降级/跨通道，旧数据不会保留" "In-place install: cannot detect downgrade/channel; previous data will not be kept")"
 fi
 
-# 先停下旧采集器，把已校验的 SQLite 快照和其它数据放入暂存目录。
-# 暂存失败时恢复原来在运行的采集服务，再交给管理器中止升级。
-kept=0
-restart_old=0
-old_collector_running()
+# /proc/<pid>/stat 的第 22 项是启动时间；去掉可含空格和括号的第二项后，
+# 它位于第 20 项。退出的进程和僵尸均不能再写库。2 表示无法确认。
+proc_start()
 {
-	[ "$(readlink "/proc/$oldpid/exe" 2>/dev/null)" = "$oldmod/bin/batteryd" ] &&
-		grep -q 'batteryd' "/proc/$oldpid/cmdline" 2>/dev/null
+	_ps_stat=$(cat "/proc/$1/stat" 2>/dev/null) || {
+		[ -d "/proc/$1" ] && return 2
+		return 1
+	}
+	_ps_fields=${_ps_stat##*) }
+	[ "$_ps_fields" != "$_ps_stat" ] || return 2
+	set -- $_ps_fields
+	case "${1:-}" in Z|X|x) return 1 ;; esac
+	case "${20:-}" in ''|*[!0-9]*) return 2 ;; esac
+	printf '%s\n' "${20}"
+}
+
+is_old_exe()
+{
+	case "$1" in
+	"$oldexe"|"$oldexe (deleted)"|"$oldmod/bin/batteryd"|"$oldmod/bin/batteryd (deleted)") return 0 ;;
+	*) return 1 ;;
+	esac
+}
+
+# 只识别旧模块的 daemon 或无参数入口。进程退出、exec 与 PID 复用都可能
+# 发生在读取 /proc 期间，因此前后核对启动时间。
+collector_identity()
+{
+	_ci_pid=$1
+	_ci_start=$(proc_start "$_ci_pid") || return "$?"
+	_ci_exe=$(readlink "/proc/$_ci_pid/exe" 2>/dev/null) || {
+		proc_start "$_ci_pid" >/dev/null || return "$?"
+		return 2
+	}
+	is_old_exe "$_ci_exe" || return 1
+	# 只把 NUL 变成参数分隔符，保留命令替换通常会去掉的结尾换行。
+	_ci_args=$(tr '\n\000' '?\n' 2>/dev/null <"/proc/$_ci_pid/cmdline" && printf '.') || {
+		proc_start "$_ci_pid" >/dev/null || return "$?"
+		return 2
+	}
+	case "$_ci_args" in
+	*"$proc_arg_sep"*)
+		_ci_args=${_ci_args#*"$proc_arg_sep"}
+		[ "$_ci_args" = . ] || [ "${_ci_args%%"$proc_arg_sep"*}" = daemon ] || return 1
+		;;
+	*)
+		proc_start "$_ci_pid" >/dev/null || return "$?"
+		return 2
+		;;
+	esac
+	_ci_checked=$(proc_start "$_ci_pid") || return "$?"
+	[ "$_ci_checked" = "$_ci_start" ] || return 2
+	printf '%s:%s\n' "$_ci_pid" "$_ci_start"
+}
+
+old_collectors()
+{
+	[ -r "/proc/self/stat" ] && [ -r "/proc/1/comm" ] || return 1
+	_oc_seen_init=0
+	for _oc_dir in /proc/[1-9]*; do
+		_oc_pid=${_oc_dir##*/}
+		case "$_oc_pid" in
+		1) _oc_seen_init=1 ;;
+		*[!0-9]*) continue ;;
+		esac
+		if _oc_exe=$(readlink "$_oc_dir/exe" 2>/dev/null); then
+			is_old_exe "$_oc_exe" || continue
+		else
+			# 内核线程没有 exe。活着的 batteryd 若读不到 exe，则无法确认。
+			if ! IFS= read -r _oc_comm 2>/dev/null <"$_oc_dir/comm"; then
+				[ -d "$_oc_dir" ] && return 1
+				continue
+			fi
+			[ "$_oc_comm" = batteryd ] || continue
+		fi
+		collector_identity "$_oc_pid" || [ "$?" = 1 ] || return 1
+	done
+	[ "$_oc_seen_init" = 1 ]
+}
+
+old_collector_gone()
+{
+	_ocg_start=$(proc_start "$oldpid")
+	case "$?" in
+	0) [ "$oldpid:$_ocg_start" != "$old_identity" ] ;;
+	1) return 0 ;;
+	*) return 1 ;;
+	esac
+}
+
+stop_old_collector()
+{
+	old_identity=$(old_collectors) || return 1
+	[ -n "$old_identity" ] || return 0
+	[ -f "$oldlock" ] && [ ! -L "$oldlock" ] || return 1
+	oldpid=$(cat "$oldlock" 2>/dev/null) || return 1
+	case "$oldpid" in ''|0*|*[!0-9]*) return 1 ;; esac
+	[ "${old_identity%%:*}" = "$oldpid" ] || return 1
+	# 单个已验证的采集器才能停止。PID 文件缺失、过期、有多个进程或身份
+	# 改变时交给后续的安装中止路径，避免向无关进程发信号。
+	[ "$old_identity" = "$(collector_identity "$oldpid")" ] || return 1
+	_old_signaled=0
+	if kill -TERM "$oldpid" 2>/dev/null; then _old_signaled=1; fi
+	_old_wait=0
+	while [ "$_old_wait" -lt 10 ] && ! old_collector_gone; do
+		sleep 1
+		_old_wait=$((_old_wait + 1))
+	done
+	if ! old_collector_gone && [ "$old_identity" = "$(collector_identity "$oldpid")" ]; then
+		if kill -KILL "$oldpid" 2>/dev/null; then _old_signaled=1; fi
+		sleep 1
+	fi
+	old_collector_gone || return 1
+	restart_old=$_old_signaled
+}
+
+old_data_quiet()
+{
+	# 先确认当前路径仍指向已加锁的 inode，再查绕过这把锁的旧采集器。
+	[ "$oldlock" -ef /proc/self/fd/9 ] &&
+		_remaining=$(old_collectors) && [ -z "$_remaining" ] &&
+		[ "$oldlock" -ef /proc/self/fd/9 ]
+}
+
+migrate_old_data()
+{
+	# 函数退出后 shell 恢复描述符，失败恢复时旧服务可以正常重新加锁。
+	flock -n 9 2>/dev/null && old_data_quiet || return 3
+	mkdir "$tmpdata" 2>/dev/null || return 4
+	for entry in "$oldmod/data/"* "$oldmod/data/".[!.]* "$oldmod/data/"..?*; do
+		[ -e "$entry" ] || [ -L "$entry" ] || continue
+		case "${entry##*/}" in
+		batteryd.lock|battery.db|battery.db-wal|battery.db-shm|battery.db-journal) continue ;;
+		esac
+		cp -a "$entry" "$tmpdata/" 2>/dev/null || return 4
+	done
+	old_data_quiet || return 3
+	if [ -e "$olddb" ]; then
+		chmod 0755 "$MODPATH/bin/batteryd" 2>/dev/null &&
+			"$MODPATH/bin/batteryd" backup "$olddb" "$tmpdata/battery.db" >/dev/null 2>&1 &&
+			[ -f "$tmpdata/battery.db" ] || return 4
+	fi
+	old_data_quiet || return 3
+	rm -rf "$MODPATH/data" 2>/dev/null && mv "$tmpdata" "$MODPATH/data" 2>/dev/null || return 5
 }
 
 abort_data_upgrade()
 {
 	rm -rf "$tmpdata" 2>/dev/null
-	if [ "$restart_old" = 1 ]; then
+	if [ "$restart_old" = 1 ] && _remaining=$(old_collectors) && [ -z "$_remaining" ]; then
 		if [ -r "$oldmod/service.sh" ]; then
 			nohup /system/bin/sh "$oldmod/service.sh" </dev/null >/dev/null 2>&1 &
 		else
@@ -215,60 +351,30 @@ abort_data_upgrade()
 	fi
 	die "$1"
 }
+
+kept=0
 if [ "$inplace" = 0 ] && [ -d "$oldmod/data" ]; then
-	oldpid=`cat "$oldmod/data/batteryd.lock" 2>/dev/null | tr -d '\r\n'`
-	case "$oldpid" in
-	''|*[!0-9]*) ;;
-	*)
-		if old_collector_running; then
-			kill -TERM "$oldpid" 2>/dev/null
-			_n=0
-			while [ "$_n" -lt 10 ] && old_collector_running; do
-				sleep 1
-				_n=$((_n + 1))
-			done
-			if old_collector_running; then
-				kill -KILL "$oldpid" 2>/dev/null
-				sleep 1
-			fi
-			if old_collector_running; then
-				die "$(L "旧采集进程仍在运行，已中止安装" "Previous collector is still running; install aborted")"
-			fi
-			restart_old=1
-		fi
-		;;
-	esac
-	tmpdata="$MODPATH/data.new.$$"
+	restart_old=0
+	proc_arg_sep='
+'
+	oldlock="$oldmod/data/batteryd.lock"
 	olddb="$oldmod/data/battery.db"
-	ok=0
-	rm -rf "$tmpdata" 2>/dev/null
-	if mkdir "$tmpdata" 2>/dev/null; then
-		ok=1
-		for entry in "$oldmod/data/"* "$oldmod/data/".[!.]* "$oldmod/data/"..?*; do
-			[ -e "$entry" ] || [ -L "$entry" ] || continue
-			case "${entry##*/}" in
-			battery.db|battery.db-wal|battery.db-shm|battery.db-journal) continue ;;
-			esac
-			if ! cp -a "$entry" "$tmpdata/" 2>/dev/null; then
-				ok=0
-				break
-			fi
-		done
+	tmpdata="$MODPATH/data.new.$$"
+	collector_error=$(L "无法确认旧采集进程已停止，已中止安装" "Could not confirm the previous collector stopped; install aborted")
+	oldexe=$(readlink -f "$oldmod/bin/batteryd" 2>/dev/null) || oldexe="$oldmod/bin/batteryd"
+	[ -n "$oldexe" ] && command -v flock >/dev/null 2>&1 || die "$collector_error"
+	if [ -L "$oldlock" ] || { [ -e "$oldlock" ] && [ ! -f "$oldlock" ]; }; then
+		die "$collector_error"
 	fi
-	if [ "$ok" = 1 ] && [ -e "$olddb" ]; then
-		if ! chmod 0755 "$MODPATH/bin/batteryd" 2>/dev/null ||
-			! "$MODPATH/bin/batteryd" backup "$olddb" "$tmpdata/battery.db" >/dev/null 2>&1 ||
-			[ ! -f "$tmpdata/battery.db" ]; then
-			ok=0
-		fi
-	fi
-	if [ "$ok" != 1 ]; then
-		abort_data_upgrade "$(L "历史数据备份失败，已中止安装（旧数据未改动）" "Backup of existing data failed; install aborted (previous data untouched)")"
-	fi
-	if ! rm -rf "$MODPATH/data" 2>/dev/null || ! mv "$tmpdata" "$MODPATH/data" 2>/dev/null; then
-		abort_data_upgrade "$(L "写入数据目录失败，已中止安装（旧数据未改动）" "Failed to write data directory; install aborted (previous data untouched)")"
-	fi
-	kept=1
+	stop_old_collector || die "$collector_error"
+	migration_status=0
+	migrate_old_data 9>>"$oldlock" || migration_status=$?
+	case "$migration_status" in
+	0) kept=1 ;;
+	4) abort_data_upgrade "$(L "历史数据备份失败，已中止安装（旧数据未改动）" "Backup of existing data failed; install aborted (previous data untouched)")" ;;
+	5) abort_data_upgrade "$(L "写入数据目录失败，已中止安装（旧数据未改动）" "Failed to write data directory; install aborted (previous data untouched)")" ;;
+	*) abort_data_upgrade "$collector_error" ;;
+	esac
 fi
 
 # 只给二进制设权限；不要给 webroot 加 chmod/set_perm。
