@@ -81,7 +81,7 @@ func localNow() time.Time {
 var channel = "stable"
 
 const (
-	usageText = "用法: batteryd <daemon|once|json|history|session|diag|power|design|cells|battery|backup|check|export|restore> [options]\n"
+	usageText = "用法: batteryd <daemon|once|json|history|session|diag|power|design|cells|battery|backup|check|export|restore|upgrade-collectors> [options]\n"
 
 	refreshRetryMax   = 10
 	refreshRetryWait  = 30 * time.Second
@@ -138,6 +138,8 @@ func main() {
 		err = runBattery(os.Args[2:])
 	case "backup":
 		err = runBackup(os.Args[2:])
+	case "upgrade-collectors":
+		err = runUpgradeCollectors(os.Args[2:])
 	case "check":
 		err = runCheck(os.Args[2:])
 	case "export":

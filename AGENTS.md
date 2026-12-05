@@ -92,7 +92,7 @@ pnpm run format   # Prettier 写回 webui/、scripts/、vite.config.js；format:
 - 通道判定：`module.prop` 有 `updateJson=` 行 = stable，没有 = ML（CI 打包 ML 时删掉该行）；`versionCode` 非数字/读不到时不比较。
 - 应用内安装与恢复模式用同一套按键，**不按 BOOTMODE/管理器类型跳过**（2026-10 实机确认 LSPosed/Zygisk 系在 App 内也能读音量键）。只有读不到 `getevent`/`timeout` 时才自动安装，绝不能误取消；风险场景同样打印警告后继续。
 - **恢复模式（原位安装）无法判定降级/跨通道、也无法保留旧数据**：Magisk/KernelSU 的 installer 在 source `customize.sh` 之前先 `rm -rf` 安装目录再解压，此时 `$oldmod == $MODPATH`、`$oldprop` 已是本次包。安装器必须显式打印该限制，不能假装检查过。
-- 升级保留旧 `data/` 时先遍历 `/proc`，用可执行文件、参数和启动时间核对旧采集器身份；仅在与 PID 文件一致时停止该进程。无法确认已停止则中止。迁移持有旧库对应的 daemon flock，备份和换入前再次检查锁文件身份与旧进程。其它文件复制到 `$MODPATH/data.new.$$`，跳过 `battery.db` 及其 SQLite 日志文件。用新二进制 `batteryd backup <旧库> <暂存快照>` 生成自包含快照，校验成功后整体换入数据目录。暂存或换入失败时，只恢复这次确实停掉的旧服务，然后交管理器中止升级。
+- 升级保留旧 `data/` 时用新二进制 `batteryd upgrade-collectors <旧模块目录>` 一次扫描 `/proc`，按可执行文件、参数和启动时间核对旧采集器身份；仅在与 PID 文件一致时停止该进程。无法确认已停止则中止。迁移持有旧库对应的 daemon flock，备份和换入前再次检查锁文件身份与旧进程。其它文件复制到 `$MODPATH/data.new.$$`，跳过 `battery.db` 及其 SQLite 日志文件。用新二进制 `batteryd backup <旧库> <暂存快照>` 生成自包含快照，校验成功后整体换入数据目录。暂存或换入失败时，只恢复这次确实停掉的旧服务，然后交管理器中止升级。
 - `batteryd backup` 和 SQLite 导出都使用 SQLite Online Backup 在同一只读事务内复制并核对会话数。校验通过后才替换备份，源与目标同文件或目标指向 SQLite 辅助文件时拒绝写入。恢复先暂存并校验输入（包括已提交 WAL），再由 SQLite 将目标库的 WAL 合并回主库，保存 `.before-restore` 并替换当前库。`batteryd check <db>` 校验文件完整性。
 - `service.sh` 是**监督循环**而不是 `exec`：`batteryd daemon` 退出码 0（已有实例/正常退出）或 130/137/143（被信号结束，管理器/安装器接管）时不再拉起；其它退出码按 5s→300s 退避重启（连续存活 ≥10 分钟重置退避），并把重启写进 `data/batteryd.log`。不要在 service.sh 里再无条件 `exec`，否则 daemon 崩溃/结算连败后采样会永久停止。
 - `read_key` 只采纳 `DOWN`，忽略 `UP`/`SYN`（否则一次按键的抬起会被当成两次）。回归：风险确认时按一次取消。

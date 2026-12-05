@@ -250,27 +250,8 @@ collector_identity()
 
 old_collectors()
 {
-	[ -r "/proc/self/stat" ] && [ -r "/proc/1/comm" ] || return 1
-	_oc_seen_init=0
-	for _oc_dir in /proc/[1-9]*; do
-		_oc_pid=${_oc_dir##*/}
-		case "$_oc_pid" in
-		1) _oc_seen_init=1 ;;
-		*[!0-9]*) continue ;;
-		esac
-		if _oc_exe=$(readlink "$_oc_dir/exe" 2>/dev/null); then
-			is_old_exe "$_oc_exe" || continue
-		else
-			# 内核线程没有 exe。活着的 batteryd 若读不到 exe，则无法确认。
-			if ! IFS= read -r _oc_comm 2>/dev/null <"$_oc_dir/comm"; then
-				[ -d "$_oc_dir" ] && return 1
-				continue
-			fi
-			[ "$_oc_comm" = batteryd ] || continue
-		fi
-		collector_identity "$_oc_pid" || [ "$?" = 1 ] || return 1
-	done
-	[ "$_oc_seen_init" = 1 ]
+	# 一次原生扫描，避免为数百个 /proc 条目逐个启动 readlink。
+	"$MODPATH/bin/batteryd" upgrade-collectors "$oldmod"
 }
 
 old_collector_gone()
@@ -331,11 +312,12 @@ migrate_old_data()
 	done
 	old_data_quiet || return 3
 	if [ -e "$olddb" ]; then
-		chmod 0755 "$MODPATH/bin/batteryd" 2>/dev/null &&
-			"$MODPATH/bin/batteryd" backup "$olddb" "$tmpdata/battery.db" >/dev/null 2>&1 &&
+		say "$(L "正在备份并校验历史数据…" "Backing up and verifying previous data...")"
+		"$MODPATH/bin/batteryd" backup "$olddb" "$tmpdata/battery.db" >/dev/null 2>&1 &&
 			[ -f "$tmpdata/battery.db" ] || return 4
 	fi
 	old_data_quiet || return 3
+	say "$(L "正在换入已校验的数据…" "Installing the verified data...")"
 	rm -rf "$MODPATH/data" 2>/dev/null && mv "$tmpdata" "$MODPATH/data" 2>/dev/null || return 5
 }
 
@@ -363,9 +345,11 @@ if [ "$inplace" = 0 ] && [ -d "$oldmod/data" ]; then
 	collector_error=$(L "无法确认旧采集进程已停止，已中止安装" "Could not confirm the previous collector stopped; install aborted")
 	oldexe=$(readlink -f "$oldmod/bin/batteryd" 2>/dev/null) || oldexe="$oldmod/bin/batteryd"
 	[ -n "$oldexe" ] && command -v flock >/dev/null 2>&1 || die "$collector_error"
+	chmod 0755 "$MODPATH/bin/batteryd" 2>/dev/null || die "$collector_error"
 	if [ -L "$oldlock" ] || { [ -e "$oldlock" ] && [ ! -f "$oldlock" ]; }; then
 		die "$collector_error"
 	fi
+	say "$(L "正在检查旧采集器是否已停止…" "Checking that the previous collector is stopped...")"
 	stop_old_collector || die "$collector_error"
 	migration_status=0
 	migrate_old_data 9>>"$oldlock" || migration_status=$?

@@ -6,10 +6,12 @@ repo=$(CDPATH='' cd "$(dirname "$0")/.." && pwd)
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 real_flock=$(command -v flock || :)
+scanner="$work/scanner.test"
+# Use the production scanner against a disposable process tree.
+(cd "$repo" && go test -c -o "$scanner" ./cmd/batteryd)
 
 # Redirect only the disposable installer copy. Keep the real descriptor check.
 sed -e 's|/data/adb/modules/|${MOCK_OLD_ROOT}/|' \
-    -e 's|in /proc/\[1-9\]\*|in "${MOCK_PROC}"/[1-9]*|' \
     -e '/\/proc\/self\/fd\//b' -e 's|"/proc/|"${MOCK_PROC}/|g' \
     "$repo/customize.sh" >"$work/customize.sh"
 
@@ -118,6 +120,16 @@ case "$MOCK_CASE" in
                           printf '421\n' >"$MOCK_LOCK" ;;
     unreadable_proc) mock_proc 421 100 batteryd "$MOCK_OLD/bin/batteryd" daemon
                      rm "$MOCK_PROC/421/exe" ;;
+    unreadable_cmdline) mock_proc 421 100 alias "$MOCK_OLD/bin/batteryd (deleted)" daemon
+                        rm "$MOCK_PROC/421/cmdline" ;;
+    empty_subcommand) mock_proc 421 100 batteryd "$MOCK_OLD/bin/batteryd" '' ;;
+    many_procs)
+        p=10000
+        while [ "$p" -lt 10300 ]; do
+            mock_proc "$p" 200 other /system/bin/other
+            p=$((p + 1))
+        done
+        ;;
     no_proc_visibility) rm "$MOCK_PROC/self/stat" ;;
     no_init_visibility) rm "$MOCK_PROC/1/comm" ;;
     recycled_idle) mock_proc 421 200 other /system/bin/other
@@ -177,6 +189,11 @@ run_case()
 #!/bin/sh
 set -eu
 printf '%s\n' "$1" >>"$MOCK_LOG"
+if [ "$1" = upgrade-collectors ]; then
+    MSYS2_ENV_CONV_EXCL=CRE_INSTALLER_OLD_EXE CRE_INSTALLER_SCANNER=1 \
+        CRE_INSTALLER_OLD_EXE="$MOCK_OLD/bin/batteryd" \
+        exec "$MOCK_SCANNER" -test.run '^TestInstallerCollectorSubprocess$' -- "$MOCK_PROC" "$2"
+fi
 [ "$1" = backup ]
 [ "$MOCK_LOCK" -ef /proc/self/fd/9 ]
 if [ -n "$MOCK_REAL_FLOCK" ] && "$MOCK_REAL_FLOCK" -n "$MOCK_LOCK" true; then
@@ -194,7 +211,7 @@ SH
     status=0
     MOCK_CASE="$name" MOCK_OLD="$old" MOCK_OLD_ROOT="$old_root" \
         MOCK_PROC="$case_dir/proc" MOCK_LOCK="$old/data/batteryd.lock" \
-        MOCK_LOG="$case_dir/calls" MOCK_REAL_FLOCK="$real_flock" MODPATH="$new" \
+        MOCK_LOG="$case_dir/calls" MOCK_REAL_FLOCK="$real_flock" MOCK_SCANNER="$scanner" MODPATH="$new" \
         sh "$work/mocks.sh" "$work/customize.sh" >"$case_dir/output" 2>&1 || status=$?
 
     [ "$(command cat "$old/data/battery.db")" = 'source database' ] || fail 'source database changed'
@@ -202,7 +219,7 @@ SH
     [ "$(command cat "$old/data/.settings")" = settings ] || fail 'source settings changed'
     reject_call '^another caller obtained the lock$|^recovery inherited lock$'
     case "$name" in
-        no_pid|no_pid_alias|stale_active|invalid_active|duplicate_collectors|unreadable_proc|no_proc_visibility|no_init_visibility|cannot_stop|restart_after_stop|restart_before_lock|restart_before_backup|lock_replaced_during_backup)
+        no_pid|no_pid_alias|stale_active|invalid_active|duplicate_collectors|unreadable_proc|unreadable_cmdline|no_proc_visibility|no_init_visibility|cannot_stop|restart_after_stop|restart_before_lock|restart_before_backup|lock_replaced_during_backup)
             [ "$status" = 1 ] || fail 'upgrade should abort'
             grep -q 'Could not confirm the previous collector stopped' "$case_dir/output" || fail 'missing collector error'
             [ -f "$new/data/existing" ] || fail 'destination replaced'
@@ -239,6 +256,10 @@ SH
             [ ! -e "$new/data/battery.db-wal" ] || fail 'copied live WAL'
             [ ! -e "$new/data/batteryd.lock" ] || fail 'copied runtime lock'
             reject_call '^restart '
+            [ "$(grep -c '^upgrade-collectors$' "$case_dir/calls")" = 4 ] || fail 'unexpected scan count'
+            grep -q 'Checking that the previous collector is stopped' "$case_dir/output" || fail 'missing scan progress'
+            grep -q 'Backing up and verifying previous data' "$case_dir/output" || fail 'missing backup progress'
+            grep -q 'Installing the verified data' "$case_dir/output" || fail 'missing migration progress'
             case "$name" in
                 stubborn) expect_call '^signal -TERM 421$'; expect_call '^signal -KILL 421$' ;;
                 reused_after_term) expect_call '^signal -TERM 421$'; reject_call '^signal -KILL ' ;;
@@ -252,10 +273,10 @@ SH
     printf 'PASS %s\n' "$name"
 }
 
-for scenario in no_pid no_pid_alias stale_active invalid_active duplicate_collectors unreadable_proc \
-    no_proc_visibility no_init_visibility idle stale_idle recycled_idle unrelated_same_exe newline_subcommand \
+for scenario in no_pid no_pid_alias stale_active invalid_active duplicate_collectors unreadable_proc unreadable_cmdline \
+    no_proc_visibility no_init_visibility idle stale_idle recycled_idle unrelated_same_exe newline_subcommand empty_subcommand \
     stopped_failure idle_failure failed_signal replace_failure stubborn cannot_stop reused_after_term \
-    restart_after_stop restart_before_lock restart_before_backup lock_replaced_during_backup; do
+    restart_after_stop restart_before_lock restart_before_backup lock_replaced_during_backup many_procs; do
     run_case "$scenario"
 done
 
