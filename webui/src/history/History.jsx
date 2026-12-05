@@ -31,13 +31,19 @@ function HistoryBody(props) {
   if (!data && err) {
     return <HistoryErrorRow t={t} err={err} disabled={loading} onRetry={() => props.load(true)} />;
   }
-  if (!data && loading) {
+  if (!data) {
     return (
-      <div>
-        <div class="skl skl-summary" />
-        <div class="skl skl-row" />
-        <div class="skl skl-row" />
-        <div class="skl skl-chart" />
+      <div class="history-loading" role="status">
+        <span class="sr-only">{t('loading')}</span>
+        <div class="skeleton skeleton-wide" aria-hidden="true" />
+        {mode === 'trends' ? (
+          <div class="skeleton skeleton-plot" aria-hidden="true" />
+        ) : (
+          <>
+            <div class="skeleton skeleton-row" aria-hidden="true" />
+            <div class="skeleton skeleton-row" aria-hidden="true" />
+          </>
+        )}
       </div>
     );
   }
@@ -54,7 +60,7 @@ function HistoryBody(props) {
   ) : null;
   if (mode === 'trends') {
     return (
-      <div>
+      <div key="trends" class="history-reveal">
         {errorRow}
         <TrendsView
           trends={trends}
@@ -81,7 +87,7 @@ function HistoryBody(props) {
     );
   }
   return (
-    <div>
+    <div key="records" class="history-reveal">
       {errorRow}
       <TimelineList
         events={events}

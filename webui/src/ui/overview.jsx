@@ -104,6 +104,34 @@ function ChargeCard(props) {
     </section>
   );
 }
+function OverviewLoading({ t }) {
+  return (
+    <>
+      <section class="hero hero-loading" aria-hidden="true">
+        <div class="hero-head">
+          <h2>{t('health_title')}</h2>
+        </div>
+        <div class="skeleton skeleton-value" />
+        <div class="skeleton skeleton-wide" />
+        <div class="hero-footer">
+          <div class="skeleton skeleton-wide" />
+        </div>
+      </section>
+      <section class="charge-card charge-loading" aria-hidden="true">
+        <div class="charge-head">
+          <h2>{t('charge_title')}</h2>
+        </div>
+        <div class="skeleton skeleton-track" />
+        <div class="charge-metrics">
+          <div class="skeleton" />
+          <div class="skeleton" />
+          <div class="skeleton" />
+        </div>
+      </section>
+    </>
+  );
+}
+
 function DeviceCard({ model }) {
   if (!model) return null;
   return (
@@ -121,6 +149,42 @@ function DeviceCard({ model }) {
   );
 }
 
+function OverviewHero({ m, t }) {
+  return (
+    <section class="hero">
+      <div class="hero-head">
+        <h2>{t('health_title')}</h2>
+        {m.badgeText ? <span class={m.badgeClass}>{m.badgeText}</span> : null}
+      </div>
+      {m.pctText != null ? (
+        <div class="hero-line">
+          {m.pctText}
+          <span class="unit">%</span>
+        </div>
+      ) : m.unavailableText ? (
+        <div class="hero-unavailable">{m.unavailableText}</div>
+      ) : null}
+      {m.capacities && (
+        <dl class="health-capacities">
+          {Object.entries(m.capacities).map(([key, value]) => (
+            <div key={key}>
+              <dt>{t('health_capacity_' + key)}</dt>
+              <dd>{value} mAh</dd>
+            </div>
+          ))}
+        </dl>
+      )}
+      <div class="sub">{m.subText}</div>
+      {(m.estMetaText || m.tempText) && (
+        <div class="hero-footer">
+          {m.estMetaText ? <div class="hero-meta">{m.estMetaText}</div> : null}
+          {m.tempText ? <div class="hero-temp">{m.tempText}</div> : null}
+        </div>
+      )}
+    </section>
+  );
+}
+
 function Overview(props) {
   const { t, lang } = useTr();
   const [qualOpen, setQualOpen] = useState(false);
@@ -133,40 +197,21 @@ function Overview(props) {
       aria-labelledby="nav_overview"
       inert={!props.active}
     >
-      <div class="overview-cards">
-        <section class="hero">
-          <div class="hero-head">
-            <h2>{t('health_title')}</h2>
-            {m.badgeText ? <span class={m.badgeClass}>{m.badgeText}</span> : null}
-          </div>
-          {m.pctText != null ? (
-            <div class="hero-line">
-              {m.pctText}
-              <span class="unit">%</span>
-            </div>
-          ) : m.unavailableText ? (
-            <div class="hero-unavailable">{m.unavailableText}</div>
-          ) : null}
-          {m.capacities && (
-            <dl class="health-capacities">
-              {Object.entries(m.capacities).map(([key, value]) => (
-                <div key={key}>
-                  <dt>{t('health_capacity_' + key)}</dt>
-                  <dd>{value} mAh</dd>
-                </div>
-              ))}
-            </dl>
-          )}
-          <div class="sub">{m.subText}</div>
-          {(m.estMetaText || m.tempText) && (
-            <div class="hero-footer">
-              {m.estMetaText ? <div class="hero-meta">{m.estMetaText}</div> : null}
-              {m.tempText ? <div class="hero-temp">{m.tempText}</div> : null}
-            </div>
-          )}
-        </section>
-        <ChargeCard model={m.charge} />
+      <div class={'overview-cards' + (props.doc ? ' data-reveal' : '')}>
+        {props.initialPending ? (
+          <OverviewLoading t={t} />
+        ) : (
+          <>
+            <OverviewHero m={m} t={t} />
+            <ChargeCard model={m.charge} />
+          </>
+        )}
       </div>
+      {props.initialPending && (
+        <div class="sr-only" role="status">
+          {t('loading')}
+        </div>
+      )}
       {/* 主卡已给出「实测 / 设计」与样本量，指标格不再重复设计容量与实测估算 */}
       <section class="grid">
         <Cell label={t('label_full')} value={m.fullText} />

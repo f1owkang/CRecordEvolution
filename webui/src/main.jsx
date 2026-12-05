@@ -50,6 +50,7 @@ function App() {
     setFontMode,
   } = useUiPrefs();
   const { doc, err, busy, histReload, refreshNow } = useDocPolling();
+  const initialPending = !doc && !err;
   const { page, navigation } = usePagerNavigation();
 
   const tr = function (key, vars) {
@@ -84,8 +85,13 @@ function App() {
       dock={<Dock page={page} navigation={navigation} />}
     >
       <ErrorBanner err={err} />
-      <Overview doc={doc} active={page === 0} />
-      <Health doc={doc} active={page === 1} reloadKey={histReload} />
+      <Overview doc={doc} active={page === 0} initialPending={initialPending} />
+      <Health
+        doc={doc}
+        active={page === 1}
+        reloadKey={histReload}
+        initialPending={initialPending}
+      />
       <History active={page === 2} reloadKey={histReload} />
       <Settings
         doc={doc}

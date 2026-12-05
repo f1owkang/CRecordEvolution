@@ -44,8 +44,9 @@ function useHealthTrends(active, reloadKey, batterySince, learning, revision) {
   };
 }
 
-function HealthHero({ model, t }) {
+function HealthHero({ model, t, pending, archivePending }) {
   const preview = model.pctText != null && model.archive?.preview;
+  const showArchiveLoading = archivePending && (pending || model.pctText != null);
   return (
     <section class="health-hero" aria-labelledby="health-title">
       <div class="health-card-head">
@@ -53,19 +54,36 @@ function HealthHero({ model, t }) {
         {model.badgeText ? <span class={model.badgeClass}>{model.badgeText}</span> : null}
       </div>
       <div class="health-outcome">
-        <p class={'health-pct' + (model.pctText == null ? ' is-na' : '')}>
+        <p
+          class={
+            'health-pct' +
+            (pending
+              ? ' skeleton skeleton-value'
+              : model.pctText == null
+                ? ' is-na'
+                : ' data-reveal')
+          }
+          aria-hidden={pending || null}
+        >
           {model.pctText != null ? (
             <>
               {model.pctText}
               <span>%</span>
             </>
-          ) : (
+          ) : pending ? null : (
             '—'
           )}
         </p>
-        {model.outcomeNote ? <p class="health-outcome-note">{model.outcomeNote}</p> : null}
+        {!pending && model.outcomeNote && <p class="health-outcome-note">{model.outcomeNote}</p>}
+        {showArchiveLoading && (
+          <div class="health-sparkline sparkline-loading" aria-hidden="true">
+            <div class="skeleton skeleton-wide" />
+            <div class="skeleton skeleton-spark" />
+            <div class="skeleton skeleton-wide" />
+          </div>
+        )}
         {preview && (
-          <figure class="health-sparkline">
+          <figure class="health-sparkline data-reveal">
             <div class="health-archive-caption">
               <span>{t('hist_trend_capacity')}</span>
               <strong>{preview.value}</strong>
@@ -82,7 +100,7 @@ function HealthHero({ model, t }) {
         {model.capacities.map(({ key, label, value }) => (
           <div key={key}>
             <dt>{label}</dt>
-            <dd>{value}</dd>
+            <dd>{pending ? <span class="skeleton skeleton-wide" aria-hidden="true" /> : value}</dd>
           </div>
         ))}
       </dl>
@@ -120,7 +138,7 @@ function ArchiveChart({ archive, t }) {
     scrubPoint(target);
   }
   return (
-    <figure class="health-archive-figure">
+    <figure class="health-archive-figure data-reveal">
       <div class="health-archive-reading" aria-live="polite">
         <span class="health-archive-value">{point.value}</span>
         <span>{point.averaged ? `${label} · ${t('health_archive_average')}` : label}</span>
@@ -165,8 +183,11 @@ function HealthArchive({ archive, batterySince, loading, err, retry, t }) {
       {archive ? (
         <ArchiveChart key={batterySince} archive={archive} t={t} />
       ) : loading ? (
-        <div class="health-empty" role="status">
-          {t('health_loading')}
+        <div class="archive-loading" role="status">
+          <span class="sr-only">{t('health_loading')}</span>
+          <div class="skeleton skeleton-wide" aria-hidden="true" />
+          <div class="skeleton skeleton-plot" aria-hidden="true" />
+          <div class="skeleton skeleton-wide" aria-hidden="true" />
         </div>
       ) : err ? (
         <div class="health-empty is-err" role="alert">
@@ -292,18 +313,19 @@ function HealthAdvanced({ rows, t }) {
   );
 }
 
-function Health({ active, doc, reloadKey }) {
+function Health({ active, doc, reloadKey, initialPending }) {
   const { t, lang } = useTr();
   const batterySince = doc?.evidence?.battery_since;
   const learning = doc?.evidence?.status === 'learning';
   const { data, loading, err, retry } = useHealthTrends(
-    active,
+    active && !initialPending,
     reloadKey,
     batterySince,
     learning,
     healthTrendRevision(doc)
   );
   const model = buildHealthModel(doc, data, lang, t);
+  const archivePending = !data && loading !== false;
   return (
     <section
       class={'page' + (active ? ' is-active' : '')}
@@ -312,11 +334,11 @@ function Health({ active, doc, reloadKey }) {
       aria-labelledby="nav_health"
       inert={!active}
     >
-      <HealthHero model={model} t={t} />
+      <HealthHero model={model} t={t} pending={initialPending} archivePending={archivePending} />
       <HealthArchive
         archive={model.archive}
         batterySince={batterySince}
-        loading={loading}
+        loading={archivePending}
         err={data == null && err}
         retry={retry}
         t={t}

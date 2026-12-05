@@ -506,10 +506,16 @@ window.ksu = {
       });
     }
     else if (cmd.indexOf('cat ') === 0) { errno = 1; }
-    setTimeout(function () {
+    function respond() {
       var fn = typeof cb === 'string' ? window[cb] : (typeof opts === 'function' ? opts : cb);
       if (typeof fn === 'function') fn(errno, out, errno ? (out || 'no file') : '');
-    }, cmd.indexOf('batteryd export') >= 0 ||
+    }
+    var query = cmd.indexOf('batteryd json') >= 0 ? 'json' : cmd.indexOf('batteryd history') >= 0 ? 'history' : '';
+    if (query && window.__crHold?.[query]) {
+      window.__crRelease[query] = respond;
+      return;
+    }
+    setTimeout(respond, cmd.indexOf('batteryd export') >= 0 ||
       (cmd.indexOf('batteryd power') >= 0 && window.__powerRails) ? 5000 : 15);
   }
 };
@@ -598,6 +604,144 @@ try {
   await new Promise((r) => server.listen(0, '127.0.0.1', r));
   const port = server.address().port;
   base = `http://127.0.0.1:${port}`;
+
+  for (const [width, bar, reducedMotion] of [
+    [390, 'floating', 'no-preference'],
+    [320, 'classic', 'reduce'],
+  ]) {
+    const loadingContext = await browser.newContext({
+      locale: 'en-US',
+      viewport: { width, height: 844 },
+      reducedMotion,
+    });
+    await loadingContext.addInitScript(HOST_STUB(SMOKE_DATA));
+    await loadingContext.addInitScript((mode) => {
+      localStorage.setItem('cre_barmode', mode);
+      window.__crHold = { json: true, history: true };
+      window.__crRelease = {};
+    }, bar);
+    const loadingPage = await loadingContext.newPage();
+    await loadingPage.goto(base + '/', { waitUntil: 'domcontentloaded' });
+    await loadingPage.waitForFunction(() => typeof window.__crRelease.json === 'function');
+    const block = async (selector) =>
+      loadingPage.locator(selector).evaluate((el) => ({
+        top: Math.round(el.getBoundingClientRect().top),
+        height: Math.round(el.getBoundingClientRect().height),
+      }));
+    const release = (key) =>
+      loadingPage.evaluate((key) => {
+        window.__crHold[key] = false;
+        const respond = window.__crRelease[key];
+        delete window.__crRelease[key];
+        respond();
+      }, key);
+    const hold = (key) =>
+      loadingPage.evaluate((key) => {
+        window.__crHold[key] = true;
+      }, key);
+    const reveal = async (selector) => {
+      const animation = await loadingPage
+        .locator(selector)
+        .evaluate((el) => getComputedStyle(el).animationName);
+      return animation === (reducedMotion === 'reduce' ? 'none' : 'dataIn');
+    };
+    const overviewSelector = '#page_overview .grid';
+    const overviewBefore = await block(overviewSelector);
+    const heroBefore = await block('#page_overview .hero');
+    await release('json');
+    await loadingPage.locator('#page_overview .hero-line .unit').waitFor();
+    const overviewAfter = await block(overviewSelector);
+    const heroAfter = await block('#page_overview .hero');
+    check(
+      Math.abs(overviewBefore.top - overviewAfter.top) <= 12 &&
+        Math.abs(heroBefore.height - heroAfter.height) <= 8,
+      `初读 ${width}px ${bar}：概览指标位置稳定`,
+      `指标顶 ${overviewBefore.top}→${overviewAfter.top}，主卡高 ${heroBefore.height}→${heroAfter.height}`
+    );
+    check(await reveal('#page_overview .hero'), `初读 ${width}px ${bar}：动效遵循系统偏好`);
+
+    await loadingPage.locator('#nav_health').click();
+    await loadingPage.waitForFunction(() => typeof window.__crRelease.history === 'function');
+    const archiveSelector = '#page_health .health-archive';
+    const healthBefore = await block(archiveSelector);
+    await release('history');
+    await loadingPage.locator(archiveSelector + ' svg').waitFor();
+    const healthAfter = await block(archiveSelector);
+    check(
+      Math.abs(healthBefore.top - healthAfter.top) <= 8 &&
+        Math.abs(healthBefore.height - healthAfter.height) <= 10,
+      `初读 ${width}px ${bar}：健康档案与下方内容位置稳定`,
+      `档案顶 ${healthBefore.top}→${healthAfter.top}，档案高 ${healthBefore.height}→${healthAfter.height}`
+    );
+    check(
+      await reveal(`${archiveSelector} figure`),
+      `初读 ${width}px ${bar}：档案动效遵循系统偏好`
+    );
+
+    await hold('history');
+    await loadingPage.locator('#nav_history').click();
+    await loadingPage.waitForFunction(() => typeof window.__crRelease.history === 'function');
+    const controls = '#page_history .hist-controls';
+    const controlsBefore = await block(controls);
+    const showsLoading =
+      (await loadingPage.locator('#page_history .history-loading').count()) === 1;
+    await release('history');
+    await loadingPage.locator('#page_history .tl-item').first().waitFor();
+    const controlsAfter = await block(controls);
+    check(
+      showsLoading &&
+        Math.abs(controlsBefore.top - controlsAfter.top) <= 4 &&
+        (await loadingPage.locator('#page_history .history-loading').count()) === 0,
+      `初读 ${width}px ${bar}：历史筛选位置稳定，占位换为记录`
+    );
+    await loadingContext.close();
+  }
+
+  const sparseContext = await browser.newContext({ locale: 'zh-CN', reducedMotion: 'reduce' });
+  await sparseContext.addInitScript(
+    HOST_STUB({ ...SMOKE_DATA, json: { channel: 'stable' }, events: [], trends: {} })
+  );
+  await sparseContext.addInitScript(() => {
+    window.__crHold = { json: true };
+    window.__crRelease = {};
+  });
+  const sparsePage = await sparseContext.newPage();
+  await sparsePage.goto(base + '/', { waitUntil: 'domcontentloaded' });
+  await sparsePage.waitForFunction(() => typeof window.__crRelease.json === 'function');
+  await sparsePage.locator('#nav_health').click();
+  await sparsePage.locator('#page_health.is-active .archive-loading').waitFor();
+  check(
+    (await sparsePage.evaluate(
+      () => window.__crCommands.filter((cmd) => cmd.includes('batteryd history')).length
+    )) === 0,
+    '初读：获取电池档案前不查询全档健康历史'
+  );
+  await sparsePage.evaluate(() => {
+    window.__crHold.json = false;
+    window.__crRelease.json();
+  });
+  await sparsePage.locator('#page_health .health-archive .health-empty').waitFor();
+  check(
+    (await sparsePage.locator('#page_overview .charge-card').count()) === 0 &&
+      (await sparsePage.locator('#page_health .sparkline-loading').count()) === 0,
+    '初读：缺少实时读数和档案时收起占位'
+  );
+  await sparsePage.evaluate(() => {
+    window.__crHistoryFail = true;
+  });
+  await sparsePage.locator('#nav_history').click();
+  const retryHistory = sparsePage.locator('#page_history .hist-empty[role="alert"] button');
+  await retryHistory.waitFor();
+  await sparsePage.evaluate(() => {
+    window.__crHistoryFail = false;
+  });
+  await retryHistory.click();
+  await sparsePage.locator('#page_history .hist-empty:not([role="alert"])').waitFor();
+  check(
+    (await sparsePage.locator('#page_history .history-loading').count()) === 0,
+    '初读：历史失败可重试，空记录正常结束加载'
+  );
+  await sparseContext.close();
 
   const context = await browser.newContext({
     locale: 'en-US',

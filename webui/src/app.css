@@ -2160,31 +2160,88 @@ html[data-bar='classic'] .sd-scrubber {
   color: var(--chip-sel-fg);
 }
 
-/* 骨架屏：历史页首次加载时的占位块 */
-.skl {
-  background: linear-gradient(90deg, var(--card) 25%, var(--border-soft) 37%, var(--card) 63%);
-  background-size: 400% 100%;
-  animation: skl 1.3s ease infinite;
+/* 首次读取用静态占位，实际数据可用时立即换入。 */
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+.skeleton {
+  display: block;
+  border-radius: var(--radius-sm);
+  background: var(--border);
+}
+.skeleton-value {
+  width: 1.9em;
+  height: 1em;
+}
+.skeleton-wide {
+  width: min(65%, 120px);
+  height: 12px;
+}
+.hero-loading {
+  min-height: 170px;
+  align-content: space-between;
+  grid-template-columns: minmax(92px, auto) 1fr;
+  align-items: center;
+}
+.hero-loading .skeleton-value {
+  font-size: 48px;
+}
+.charge-loading {
+  min-height: 159px;
+}
+.charge-loading .skeleton-track {
+  height: 4px;
+  margin-block: var(--space-lg);
+}
+.charge-loading .charge-metrics .skeleton {
+  width: 80%;
+  height: 30px;
+}
+html[data-bar='classic'] .hero-loading {
+  min-height: 179px;
+}
+html[data-bar='classic'] .hero-loading .skeleton-value {
+  margin-block: var(--space-md);
+}
+html[data-bar='classic'] .charge-loading {
+  min-height: 213px;
+}
+html[data-bar='classic'] .charge-loading .skeleton-track {
+  height: 10px;
+  margin-block: 34px var(--space-lg);
+}
+.sparkline-loading,
+.archive-loading,
+.history-loading {
+  display: grid;
+  gap: var(--space-sm);
+}
+.skeleton-spark {
+  height: 66px;
+}
+.archive-loading {
+  margin-top: var(--space-sm);
+  grid-template-rows: 32px auto 20px;
+  align-items: center;
+}
+.skeleton-plot {
+  width: calc(100% - 30px);
+  aspect-ratio: 320 / 144;
+}
+.history-loading .skeleton-wide {
+  margin-block: var(--space-xs);
+}
+.skeleton-row {
+  height: 100px;
+  margin-inline-start: 23px;
   border-radius: var(--radius-card-compact);
-}
-.skl-summary {
-  height: 64px;
-}
-.skl-row {
-  height: 76px;
-  margin-top: 8px;
-}
-.skl-chart {
-  border-radius: var(--radius-card);
-  height: 120px;
-}
-@keyframes skl {
-  0% {
-    background-position: 100% 0;
-  }
-  100% {
-    background-position: -100% 0;
-  }
+  background: var(--card);
+  border: 1px solid var(--border);
 }
 @keyframes softIn {
   from {
@@ -2834,6 +2891,12 @@ button,
 
 /* 局部反馈沿用两套界面的配色和形状，读数与展开后的布局即刻就位。 */
 @media (prefers-reduced-motion: no-preference) {
+  .overview-cards.data-reveal > section,
+  .data-reveal:not(.overview-cards),
+  .history-reveal .tl-group:first-child .tl-item:nth-child(-n + 3) .tl-card,
+  .history-reveal .trend-wrap > :first-child {
+    animation: dataIn 180ms var(--motion-ease);
+  }
   :is(.tl-preview, .sd-close, .load-more, .health-retry, .evidence-toggle) {
     transition:
       transform var(--motion-fast) var(--motion-ease),
@@ -2874,6 +2937,12 @@ button,
     animation: sheetIn var(--motion-normal) var(--motion-ease);
   }
 }
+@keyframes dataIn {
+  from {
+    opacity: 0.55;
+    transform: translateY(2px);
+  }
+}
 @keyframes fadeIn {
   from {
     opacity: 0;
@@ -2885,7 +2954,6 @@ button,
   }
 }
 @media (prefers-reduced-motion: reduce) {
-  .skl,
   .tl-det,
   .trend-tile.is-open .trend-big {
     animation: none;
