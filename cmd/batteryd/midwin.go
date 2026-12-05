@@ -44,7 +44,8 @@ func (p *Pipeline) calibrateMid(now int64) {
 			return err
 		}
 		rows, err := queryAll(tx, `SELECT `+sampleColumns+` FROM samples
-			WHERE ts > ? AND ts <= ? ORDER BY ts`, scanSample, max(start, last), now)
+			WHERE ts > ? AND ts <= ? AND (flags & ?) = 0 ORDER BY ts`,
+			scanSample, max(start, last), now, sampleFlagDetailOnly)
 		if err != nil {
 			return err
 		}

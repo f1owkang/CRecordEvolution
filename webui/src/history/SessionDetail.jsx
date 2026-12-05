@@ -1,11 +1,11 @@
 import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
 import { useTr } from '../ui/index.js';
 import { ChartSurface } from '../ui/ChartSurface.jsx';
-import { ascByTs, pickPairs, svgTsLine } from '../charts.js';
 import { fmtFix, fmtInt, fmtTs } from '../core.js';
 import {
-  SESSION_SERIES,
-  samplePowerW,
+  sessionChartRows,
+  sessionDetailSeries,
+  sessionDetailChart,
   sessionScreenDomain,
   sessionScreenSegments,
   sessionScreenTotals,
@@ -79,30 +79,9 @@ function SessionCharts({ samples, screenSummary, screenDomain, lang, t }) {
         : selected.screen === 'doze'
           ? t('sd_screen_doze')
           : t('sd_screen_unknown');
-  // 功率是同一采样点电流×电压的派生序列；缺电压的采样不画功率点。
-  const seriesSamples = useMemo(
-    () =>
-      samples.map(function (sample) {
-        return { ...sample, power_w: samplePowerW(sample) };
-      }),
-    [samples]
-  );
   // 同一横轴包含会话首尾的缺口。旧 JSON 的时间轴仍按首末采样点确定。
-  const timeDomain = useMemo(
-    () => screenDomain || { min: samples[0].ts, max: samples[samples.length - 1].ts },
-    [samples, screenDomain]
-  );
-  const series = useMemo(
-    () =>
-      SESSION_SERIES.map((config) => ({
-        ...config,
-        points: pickPairs(seriesSamples, 'ts', config.field).filter(
-          // temp_c=0 表示该拍没读到温度，不是 0℃；不画假点（负温度合法）。
-          (point) => config.field !== 'temp_c' || point.y !== 0
-        ),
-      })),
-    [seriesSamples]
-  );
+  const timeDomain = screenDomain || { min: samples[0].ts, max: samples[samples.length - 1].ts };
+  const series = useMemo(() => sessionDetailSeries(samples), [samples]);
   return (
     <div class="sd-charts">
       <p class="sd-chart-hint">{t('sd_chart_hint')}</p>
@@ -151,12 +130,6 @@ function SessionCharts({ samples, screenSummary, screenDomain, lang, t }) {
           const target = config.points[next];
           if (target) setIndex(samples.findIndex((sample) => sample.ts === target.x));
         }
-        // 温度列用 0 表示“该拍未读到”，不能交给 svgTsLine 画成 0℃ 假点；
-        // 只过滤该序列的绘图行，时间轴仍使用完整采样窗口。
-        const chartRows =
-          config.field === 'temp_c'
-            ? seriesSamples.filter((sample) => Number(sample.temp_c) !== 0)
-            : seriesSamples;
         return (
           <div class="sd-chart" key={config.field} data-series={config.field}>
             <div class="sd-chart-head">
@@ -165,16 +138,7 @@ function SessionCharts({ samples, screenSummary, screenDomain, lang, t }) {
             </div>
             <ChartSurface
               className="chart"
-              html={svgTsLine(
-                chartRows,
-                600,
-                150,
-                config.color,
-                config.field,
-                config.ref,
-                pointIndex,
-                timeDomain
-              )}
+              html={sessionDetailChart(samples, config, pointIndex, timeDomain)}
               count={config.points.length}
               scrubbable={config.points.length > 1}
               onSelect={selectPoint}
@@ -201,6 +165,8 @@ function SessionCharts({ samples, screenSummary, screenDomain, lang, t }) {
 function SessionDetail(props) {
   const { t, lang } = useTr();
   const detail = props.detail;
+  const rawSamples = detail?.doc?.samples;
+  const samples = useMemo(() => sessionChartRows(rawSamples), [rawSamples]);
   const dialogRef = useRef(null);
   const closeButton = useRef(null);
   const drag = useRef(null);
@@ -219,9 +185,6 @@ function SessionDetail(props) {
   }, [isOpen]);
   if (!detail) return null;
   const doc = detail.doc || {};
-  const samples = ascByTs(doc.samples).filter(
-    (sample) => Number.isSafeInteger(sample?.ts) && sample.ts > 0
-  );
   const screenSummary = doc.screen_summary;
   const screenDomain = sessionScreenDomain(screenSummary);
   const charge = doc.charge;

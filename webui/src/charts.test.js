@@ -148,19 +148,18 @@ describe('svgLine / svgTsLine / svgScatter 对缺失值降级', () => {
     );
   });
 
-  it('svgTsLine 混有 null 行时只画有效点', () => {
-    const svg = svgTsLine(
-      [
-        { ts: 0, v: 1 },
-        { ts: 1, v: null },
-        { ts: 2, v: 3 },
-      ],
-      320,
-      110,
-      ACCENT,
-      'v'
-    );
+  it('svgTsLine 把缺测两侧的孤立点画成独立点', () => {
+    const data = [
+      { ts: 2, v: 3 },
+      { ts: 1, v: null },
+      { ts: 0, v: 0 },
+    ];
+    const svg = svgTsLine(data, 320, 110, ACCENT, 'v');
     expect(pointCount(svg)).toBe(2);
+    expect(svg).not.toContain('<path');
+    const compact = svgTsLine(data, 320, 110, ACCENT, 'v', null, null, null, true);
+    expect(compact.match(/<circle/g)).toHaveLength(2);
+    expect(compact).not.toContain('<path');
   });
 
   it('svgScatter 混有 null 行时只画有效点', () => {

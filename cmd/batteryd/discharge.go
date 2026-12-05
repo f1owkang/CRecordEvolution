@@ -250,11 +250,10 @@ func (p *Pipeline) sampleDischarge(now, capVal, counterUAh int64) {
 		return
 	}
 	dUA := int64(0)
-	flags := int64(0)
+	flags := int64(sampleFlagCurrentMissing)
 	if iRaw, ierr := p.readNodeSigned("current_now"); ierr == nil {
 		dUA = -absI64(p.currentUA(iRaw))
-	} else {
-		flags = sampleFlagCurrentMissing
+		flags = observedSampleCurrentFlags(iRaw, dUA)
 	}
 	if err := p.st.insertDischargeSample(p.batteryGen, SampleRow{
 		TS: now, UA: dUA, UV: vUV, Cap: capVal, CounterUAh: counterUAh,

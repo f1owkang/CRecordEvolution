@@ -20,14 +20,16 @@ const (
 )
 
 // sessionSamplePoint 是会话详情曲线的一点（原始单位：µA/µV/%/µAh）。
+// 省略电流表示缺测。GapsBefore 列出不得与前一个下发点相连的曲线字段。
 type sessionSamplePoint struct {
-	TS     int64  `json:"ts"`
-	UA     int64  `json:"current_ua"`
-	UV     int64  `json:"voltage_uv"`
-	Cap    int64  `json:"cap"`
-	TempC  int64  `json:"temp_c,omitempty"`
-	Screen string `json:"screen,omitempty"`
-	CC     int64  `json:"counter_uah,omitempty"`
+	TS         int64    `json:"ts"`
+	UA         *int64   `json:"current_ua,omitempty"`
+	UV         int64    `json:"voltage_uv"`
+	Cap        int64    `json:"cap"`
+	TempC      int64    `json:"temp_c,omitempty"`
+	Screen     string   `json:"screen,omitempty"`
+	CC         int64    `json:"counter_uah,omitempty"`
+	GapsBefore []string `json:"gaps_before,omitempty"`
 }
 
 // sessionDetailDoc 是 `batteryd session <end_ts> [charge|discharge]` 的输出：充电/放电记录二选一，
@@ -99,7 +101,7 @@ func buildSessionDetailWithSampleLimit(st *Store, endTs int64, kind string, samp
 	if sess == nil && dis == nil {
 		return nil, fmt.Errorf("未找到结束时刻为 %d 的会话", endTs)
 	}
-	doc := &sessionDetailDoc{Protocol: jsonProtocolVersion, Samples: []sessionSamplePoint{}}
+	doc := &sessionDetailDoc{Protocol: jsonProtocolVersion}
 	var from, to int64
 	switch {
 	case sess != nil:
@@ -124,7 +126,7 @@ func buildSessionDetailWithSampleLimit(st *Store, endTs int64, kind string, samp
 	if from <= 0 || from > to {
 		from = to
 	}
-	rows, err := st.SamplesRange(from, to)
+	rows, err := st.SessionSamplesRange(from, to)
 	if err != nil {
 		return nil, err
 	}
@@ -133,13 +135,12 @@ func buildSessionDetailWithSampleLimit(st *Store, endTs int64, kind string, samp
 		maxGapSecs = sessionDischargeMaxGapSecs
 	}
 	doc.ScreenSummary = summarizeSessionScreen(rows, from, to, maxGapSecs)
-	for _, r := range downsampleSessionSamples(rows, sampleLimit) {
-		doc.Samples = append(doc.Samples, sessionSamplePoint{
-			TS: r.TS, UA: r.UA, UV: r.UV, Cap: r.Cap, TempC: r.TempC,
-			Screen: screenText(r.Screen), CC: r.CounterUAh,
-		})
-	}
+	doc.Samples = sessionSamplePoints(rows, sampleLimit, maxGapSecs)
 	return doc, nil
+}
+
+func sessionCurrentAvailable(r SampleRow) bool {
+	return r.Flags&sampleFlagCurrentMissing == 0 && (r.UA != 0 || r.Flags&sampleFlagCurrentZero != 0)
 }
 
 // summarizeSessionScreen 用 [from,to] 内未抽稀、按时刻升序的存储行汇总整个会话。
@@ -174,7 +175,8 @@ func summarizeSessionScreen(rows []SampleRow, from, to, maxGapSecs int64) *sessi
 			continue
 		}
 		if secs > maxGapSecs || left.UV <= 0 || right.UV <= 0 ||
-			(left.Flags|right.Flags)&(sampleFlagSuppressed|sampleFlagCurrentMissing) != 0 {
+			!sessionCurrentAvailable(left) || !sessionCurrentAvailable(right) ||
+			(left.Flags|right.Flags)&sampleFlagSuppressed != 0 {
 			appendRun(sessionScreenUncovered, secs)
 			continue
 		}
@@ -195,21 +197,66 @@ func summarizeSessionScreen(rows []SampleRow, from, to, maxGapSecs int64) *sessi
 	return summary
 }
 
-// downsampleSessionSamples 等距抽稀到 limit 点（保留首末点），只用于展示。
-func downsampleSessionSamples(rows []SampleRow, limit int) []SampleRow {
-	if limit < 2 || len(rows) <= limit {
-		return rows
+// sessionSamplePoints 等距抽稀到 limit 点并保留首末点。先检查原始间距与略过的
+// 采样值，再在下个绘图点标出对应序列的断点，避免抽稀把缺测变成连续观测。
+func sessionSamplePoints(rows []SampleRow, limit int, maxGapSecs int64) []sessionSamplePoint {
+	count := len(rows)
+	step := 1.0
+	if limit >= 2 && count > limit {
+		step = float64(count-1) / float64(limit-1)
+		count = limit
 	}
-	step := float64(len(rows)-1) / float64(limit-1)
-	out := make([]SampleRow, 0, limit)
-	for i := 0; i < limit; i++ {
+	out := make([]sessionSamplePoint, 0, count)
+	prev := 0
+	for i := 0; i < count; i++ {
 		idx := int(math.Round(float64(i) * step))
-		if idx >= len(rows) {
-			idx = len(rows) - 1
+		r := rows[idx]
+		point := sessionSamplePoint{
+			TS: r.TS, UV: r.UV, Cap: r.Cap, TempC: r.TempC,
+			Screen: screenText(r.Screen), CC: r.CounterUAh,
+			GapsBefore: sessionSampleGaps(rows[prev:idx+1], maxGapSecs),
 		}
-		out = append(out, rows[idx])
+		if sessionCurrentAvailable(r) {
+			point.UA = intPtr(r.UA)
+		}
+		out = append(out, point)
+		prev = idx
 	}
 	return out
+}
+
+func sessionSampleGaps(rows []SampleRow, maxGapSecs int64) []string {
+	var current, voltage, temperature, cap bool
+	for i := 1; i < len(rows); i++ {
+		if rows[i].TS-rows[i-1].TS > maxGapSecs {
+			return []string{"power_w", "current_ua", "voltage_uv", "temp_c", "cap"}
+		}
+		// 保留的端点缺值由曲线直接处理，仅记录抽稀后不可见的缺值。
+		if i < len(rows)-1 {
+			r := rows[i]
+			current = current || !sessionCurrentAvailable(r)
+			voltage = voltage || r.UV <= 0
+			temperature = temperature || r.TempC == 0
+			cap = cap || r.Cap < 0 || r.Cap > 100
+		}
+	}
+	var gaps []string
+	if current || voltage {
+		gaps = append(gaps, "power_w")
+	}
+	if current {
+		gaps = append(gaps, "current_ua")
+	}
+	if voltage {
+		gaps = append(gaps, "voltage_uv")
+	}
+	if temperature {
+		gaps = append(gaps, "temp_c")
+	}
+	if cap {
+		gaps = append(gaps, "cap")
+	}
+	return gaps
 }
 
 // runSession 只读打开数据库，输出会话详情

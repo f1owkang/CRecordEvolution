@@ -38,7 +38,7 @@ CREATE TABLE IF NOT EXISTS daily(
 CREATE TABLE IF NOT EXISTS resistance(ts INTEGER PRIMARY KEY, mo REAL NOT NULL);   -- 内阻（mΩ）
 CREATE TABLE IF NOT EXISTS rest_points(ts INTEGER PRIMARY KEY, uv INTEGER NOT NULL, cap INTEGER NOT NULL); -- uv=静置电压（µV）；cap=显示电量（%）
 CREATE TABLE IF NOT EXISTS events(ts INTEGER NOT NULL, kind TEXT NOT NULL, detail TEXT); -- ts=Unix 秒
-CREATE TABLE IF NOT EXISTS samples(ts INTEGER PRIMARY KEY, ua INTEGER NOT NULL, uv INTEGER NOT NULL, cap INTEGER NOT NULL, cc INTEGER NOT NULL DEFAULT 0, raw_ua INTEGER NOT NULL DEFAULT 0, scale_milli INTEGER NOT NULL DEFAULT 0, src TEXT NOT NULL DEFAULT '', flags INTEGER NOT NULL DEFAULT 0, cal_ver INTEGER NOT NULL DEFAULT 0, cc_raw INTEGER NOT NULL DEFAULT 0, cc_scale INTEGER NOT NULL DEFAULT 1, temp_c INTEGER NOT NULL DEFAULT 0, screen INTEGER NOT NULL DEFAULT 0); -- ua=归一后电流（µA，幅值）；raw_ua=原始 current_now 幅值；scale_milli=生效刻度×1000；src=刻度来源；flags=修复标记；cal_ver=写入时刻度版本；cc=归一后电量计（µAh）；cc_raw=原始读数；cc_scale=1/1000；temp_c=采样点温度（℃，0=未读到）；screen=屏幕状态（0=未知/1=灭/2=亮/3=Doze/AOD，来自 debug.tracing.screen_state）
+CREATE TABLE IF NOT EXISTS samples(ts INTEGER PRIMARY KEY, ua INTEGER NOT NULL, uv INTEGER NOT NULL, cap INTEGER NOT NULL, cc INTEGER NOT NULL DEFAULT 0, raw_ua INTEGER NOT NULL DEFAULT 0, scale_milli INTEGER NOT NULL DEFAULT 0, src TEXT NOT NULL DEFAULT '', flags INTEGER NOT NULL DEFAULT 0, cal_ver INTEGER NOT NULL DEFAULT 0, cc_raw INTEGER NOT NULL DEFAULT 0, cc_scale INTEGER NOT NULL DEFAULT 1, temp_c INTEGER NOT NULL DEFAULT 0, screen INTEGER NOT NULL DEFAULT 0); -- ua=归一后电流（µA，幅值）；raw_ua=原始 current_now 幅值；scale_milli=生效刻度×1000；src=刻度来源；flags=采样与修复标记；cal_ver=写入时刻度版本；cc=归一后电量计（µAh）；cc_raw=原始读数；cc_scale=1/1000；temp_c=采样点温度（℃，0=未读到）；screen=屏幕状态（0=未知/1=灭/2=亮/3=Doze/AOD，来自 debug.tracing.screen_state）
 CREATE TABLE IF NOT EXISTS ccct(ts INTEGER PRIMARY KEY, vw_lo INTEGER NOT NULL, vw_hi INTEGER NOT NULL, secs INTEGER NOT NULL); -- vw_lo/vw_hi=穿窗电压（µV）；secs=耗时（秒）
 CREATE TABLE IF NOT EXISTS ica_peaks(session_end_ts INTEGER PRIMARY KEY, peak_uv INTEGER NOT NULL, peak_h_rel REAL NOT NULL); -- peak_uv=主峰电压（µV）；peak_h_rel=相对峰高
 CREATE TABLE IF NOT EXISTS discharge(
@@ -1185,9 +1185,23 @@ const (
 	// sampleFlagSuppressed 该拍是满电旁路/高负载假充电电流（不计入会话积分，
 	// 但保留为原始观测供回放复算）。
 	sampleFlagSuppressed = 1 << 2
-	// sampleFlagCurrentMissing 区分无法读到电流与测得 0 µA。
+	// sampleFlagCurrentMissing 表示读不到可用电流，或非零原始值归一后为零。
 	sampleFlagCurrentMissing = 1 << 3
+	// sampleFlagCurrentZero 证明 0 µA 来自成功读取；旧行没有此标记的零值无法还原。
+	sampleFlagCurrentZero = 1 << 4
+	// sampleFlagDetailOnly 标记按原有采信路径不会写入的充电拍，只用于会话详情。
+	sampleFlagDetailOnly = 1 << 5
 )
+
+func observedSampleCurrentFlags(raw, ua int64) int64 {
+	if raw == 0 {
+		return sampleFlagCurrentZero
+	}
+	if ua == 0 {
+		return sampleFlagCurrentMissing
+	}
+	return 0
+}
 
 // InsertSample 是只写归一化值的兼容入口（旧测试/调用方）：不携带原始读数与
 // 刻度元数据。生产采样必须走 InsertSampleFull。
@@ -1228,10 +1242,17 @@ func (s *Store) CountSessions() (int64, error) {
 	return n, err
 }
 
-// SamplesRange 返回 [from, to] 闭区间内的样本行，按 ts 升序。
+// SamplesRange 返回 [from, to] 内原有采信路径写入的采样，按 ts 升序。
 func (s *Store) SamplesRange(from, to int64) ([]SampleRow, error) {
 	return queryAll(s.db, `SELECT `+sampleColumns+` FROM samples
-		WHERE ts >= ? AND ts <= ? ORDER BY ts ASC`, scanSample, from, to)
+		WHERE ts BETWEEN ? AND ? AND (flags & ?) = 0 ORDER BY ts`,
+		scanSample, from, to, sampleFlagDetailOnly)
+}
+
+// SessionSamplesRange 亦包含用来显示失败读数和充电去抖期的样本。
+func (s *Store) SessionSamplesRange(from, to int64) ([]SampleRow, error) {
+	return queryAll(s.db, `SELECT `+sampleColumns+` FROM samples
+		WHERE ts BETWEEN ? AND ? ORDER BY ts`, scanSample, from, to)
 }
 
 // checkScaleFactor 校验按区间缩放的比例：必须为正的有限值，否则拒绝执行

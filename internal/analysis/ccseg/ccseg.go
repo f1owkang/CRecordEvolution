@@ -23,7 +23,7 @@ const (
 // RawUA 是归一前的 current_now 幅值，ScaleMilli 是当时生效的 µA/原始单位
 // （×1000，0=未知），Src 记录刻度来源（learned/anchor/heuristic），CalVer 是
 // 写入时的 cur_scale_ver；CounterRaw/CounterScale 保留 charge_counter 原始读数
-// 与缩放倍数（1/1000，0=未知）。Flags 标记该行是否被历史修复改写过。
+// 与缩放倍数（1/1000，0=未知）。Flags 保存采样有效性与历史修复标记。
 type SampleRow struct {
 	TS, UA, UV, Cap, CounterUAh int64
 	// TempC 为该采样点的电池温度（℃，0=该拍未读到温度）。会话详情据此画

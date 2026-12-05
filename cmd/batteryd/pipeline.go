@@ -554,6 +554,15 @@ func (p *Pipeline) writeSample(ts, ua, uv, cap, counterUAh, tempC, screen, rawAb
 	}
 }
 
+// writeChargeCurrentObservation 保留充电活动期间未进入累计的电流缺测或停止时的零读数。
+func (p *Pipeline) writeChargeCurrentObservation(capVal, flags int64) {
+	vUV, _ := p.readNode("voltage_now")
+	tRaw, err := p.readNode("temp")
+	p.writeSample(p.now().Unix(), 0, vUV, capVal, 0,
+		sampleTempC(err == nil, NormTempC(tRaw)), readScreenState(), 0, 0,
+		flags|sampleFlagDetailOnly)
+}
+
 // notChargDebounce 非充电状态去抖：status 连续非 Charging 达到该拍数才真正
 // 结算会话。米系满电保护/优化充电会让 status 在充电过程中间歇抖为
 // Not charging/Full，单拍即断会把同一晚充电切碎成一串涨幅不足的废会话
@@ -599,7 +608,17 @@ func (p *Pipeline) Tick(status string) (TickOutcome, error) {
 	// Not charging）：视为充电延续，继续累计并重置去抖。内核电量计报 100%
 	// 时真实充电常还要持续数分钟，等电流停歇再走去抖结算。
 	if status != "Discharging" && p.sess.active {
-		if iUA, rawAbs, flowing := p.tailCurrent(); flowing {
+		iUA, rawAbs, flowing, err := p.tailCurrent()
+		if err != nil || iUA == 0 {
+			flags := observedSampleCurrentFlags(rawAbs, iUA)
+			if err != nil {
+				flags = sampleFlagCurrentMissing
+			}
+			if capVal, capErr := p.readNode("capacity"); capErr == nil {
+				p.writeChargeCurrentObservation(capVal, flags)
+			}
+		}
+		if flowing {
 			p.notChargStreak = 0
 			p.logDeb = false
 			return outcome, p.tickTailCharge(iUA, rawAbs)
@@ -662,11 +681,11 @@ func (p *Pipeline) chargeSuppressed(capVal, vUV int64) bool {
 // tailCurrent 读带符号电流并判别是否仍在充电方向灌入。单位归一统一走
 // currentUA（已学习刻度优先），再用会话学到的内核符号修正（signFix）判断方向：
 // 部分内核充电报负，不能直接按原始符号判「未灌入」。返回归一后的正向电流与
-// 原始读数绝对值（后者供会话自校准累计）。放电与读取失败均返回未灌入。
-func (p *Pipeline) tailCurrent() (int64, int64, bool) {
+// 原始读数绝对值（后者供会话自校准累计）。读失败单独返回错误供详情记录缺口。
+func (p *Pipeline) tailCurrent() (int64, int64, bool, error) {
 	iRaw, err := p.readNodeSigned("current_now")
 	if err != nil {
-		return 0, 0, false
+		return 0, 0, false, err
 	}
 	iUA := p.currentUA(iRaw)
 	fix := p.sess.signFix
@@ -674,10 +693,7 @@ func (p *Pipeline) tailCurrent() (int64, int64, bool) {
 		fix = 1
 	}
 	iUA *= fix
-	if iUA > tailQuietUA {
-		return iUA, absI64(iRaw), true
-	}
-	return 0, 0, false
+	return iUA, absI64(iRaw), iUA > tailQuietUA, nil
 }
 
 // sessionSignedUA 返回用于会话积分的带符号电流：按会话学到的 signFix 修正内核
@@ -705,6 +721,9 @@ func (p *Pipeline) tickCharging() error {
 	}
 	iRaw, err := p.readNodeSigned("current_now")
 	if err != nil {
+		if p.sess.active {
+			p.writeChargeCurrentObservation(capVal, sampleFlagCurrentMissing)
+		}
 		return &SysfsTransient{Err: err}
 	}
 	uaSigned := p.currentUA(iRaw)
@@ -745,7 +764,7 @@ func (p *Pipeline) tickCharging() error {
 	if vUV > 0 && capVal > 0 {
 		p.writeSample(p.now().Unix(), iUA, vUV, capVal, counterUAh,
 			sampleTempC(haveTemp, tempC), readScreenState(), absI64(iRaw), counterRaw,
-			suppressedSampleFlags(suppressed))
+			suppressedSampleFlags(suppressed)|observedSampleCurrentFlags(iRaw, iUA))
 	}
 
 	s := &p.sess

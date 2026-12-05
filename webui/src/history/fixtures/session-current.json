@@ -1,0 +1,109 @@
+{
+  "protocol": 1,
+  "charge": {
+    "start_ts": 1800000000,
+    "end_ts": 1800000205,
+    "start_cap": 40,
+    "end_cap": 52,
+    "delta_pct": 12,
+    "est_mah": 0,
+    "valid": true,
+    "temp_avg": null,
+    "c_rate": null
+  },
+  "samples": [
+    {
+      "ts": 1800000000,
+      "current_ua": 2000000,
+      "voltage_uv": 4000000,
+      "cap": 40,
+      "temp_c": 25,
+      "screen": "on"
+    },
+    {
+      "ts": 1800000015,
+      "current_ua": 0,
+      "voltage_uv": 4000000,
+      "cap": 41,
+      "temp_c": 25,
+      "screen": "on"
+    },
+    {
+      "ts": 1800000030,
+      "voltage_uv": 4000000,
+      "cap": 42,
+      "temp_c": 25,
+      "screen": "on"
+    },
+    {
+      "ts": 1800000045,
+      "voltage_uv": 4000000,
+      "cap": 44
+    },
+    {
+      "ts": 1800000060,
+      "current_ua": 1500000,
+      "voltage_uv": 4000000,
+      "cap": 46,
+      "temp_c": 25,
+      "screen": "on"
+    },
+    {
+      "ts": 1800000075,
+      "current_ua": 1700000,
+      "voltage_uv": 4000000,
+      "cap": 47,
+      "temp_c": 25,
+      "screen": "on"
+    },
+    {
+      "ts": 1800000175,
+      "current_ua": 1300000,
+      "voltage_uv": 4000000,
+      "cap": 50,
+      "temp_c": 25,
+      "screen": "on",
+      "gaps_before": ["power_w", "current_ua", "voltage_uv", "temp_c", "cap"]
+    },
+    {
+      "ts": 1800000190,
+      "current_ua": 900000,
+      "voltage_uv": 4000000,
+      "cap": 51,
+      "temp_c": 25,
+      "screen": "on"
+    },
+    {
+      "ts": 1800000205,
+      "current_ua": 0,
+      "voltage_uv": 4000000,
+      "cap": 52,
+      "temp_c": 25,
+      "screen": "on"
+    }
+  ],
+  "reason": "valid",
+  "screen_summary": {
+    "start_ts": 1800000000,
+    "end_ts": 1800000205,
+    "runs": [
+      [2, 15],
+      [4, 45],
+      [2, 15],
+      [4, 100],
+      [2, 30]
+    ],
+    "totals": [
+      {},
+      {},
+      {
+        "secs": 60,
+        "energy_uwh": 69167
+      },
+      {},
+      {
+        "secs": 145
+      }
+    ]
+  }
+}

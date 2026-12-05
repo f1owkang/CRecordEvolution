@@ -49,7 +49,7 @@ func TestBuildSessionDetail(t *testing.T) {
 	if doc.Charge == nil || doc.Discharge != nil || doc.Reason != "valid" {
 		t.Fatalf("充电详情不符: %+v", doc)
 	}
-	if len(doc.Samples) != 3 || doc.Samples[0].UA != 2_400_000 || doc.Samples[0].UV != 4_100_000 ||
+	if len(doc.Samples) != 3 || doc.Samples[0].UA == nil || *doc.Samples[0].UA != 2_400_000 || doc.Samples[0].UV != 4_100_000 ||
 		doc.Samples[0].TempC != 31 || doc.Samples[0].Screen != "on" {
 		t.Fatalf("采样曲线不符: %+v", doc.Samples)
 	}
@@ -223,7 +223,7 @@ func TestDeviceInfoAndEstimateExplanationJSON(t *testing.T) {
 	for i := range rows {
 		rows[i].TS = int64(i)
 	}
-	got := downsampleSessionSamples(rows, 4)
+	got := sessionSamplePoints(rows, 4, sessionChargeMaxGapSecs)
 	if len(got) != 4 || got[0].TS != 0 || got[3].TS != 9 {
 		t.Fatalf("抽稀应保留首末点: %+v", got)
 	}

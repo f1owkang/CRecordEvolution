@@ -490,13 +490,13 @@ function svgBars(data, w, h, color, sel, dimColor) {
 // ts→key 通用曲线：自动 min/max 归一化；refY 有效时纳入取值范围并以虚线画出参考线；
 // domain 给出时强制使用同一时间横轴（会话详情的统一时间轴：某条序列缺采样点时，
 // 游标仍与其它图对齐）；仅 1 点渲染单点（含参考线）。
-// sel 有效时绘制垂直游标；compact 只保留轮廓线或单点。
+// 缺值与 gaps_before 将折线和填充同时分段。sel 有效时绘制垂直游标，compact 只保留轮廓线和单点。
 function svgTsLine(data, w, h, color, key, refY, sel, domain, compact) {
-  const raw = pickPairs(Array.isArray(data) ? data : [], 'ts', key);
+  const rows = (Array.isArray(data) ? data : [])
+    .filter((row) => row?.ts != null && row.ts !== '' && Number.isFinite(Number(row.ts)))
+    .sort((a, b) => Number(a.ts) - Number(b.ts));
+  const raw = pickPairs(rows, 'ts', key);
   if (!raw.length) return '';
-  raw.sort(function (a, b) {
-    return a.x - b.x;
-  });
   const tx =
     domain && isFinite(domain.min) && isFinite(domain.max) && domain.max >= domain.min
       ? { min: Number(domain.min), max: Number(domain.max) }
@@ -515,14 +515,29 @@ function svgTsLine(data, w, h, color, key, refY, sel, domain, compact) {
     return { x: spanPad(normPt(p.x, tx.min, tx.max)), y: spanPad(normPt(p.y, ty.min, ty.max)) };
   }
   const pts = raw.map(toXY);
-  const path = smoothPath(pts, w, h);
+  let path = '',
+    area = '',
+    dots = '',
+    run = [];
+  function finishRun() {
+    if (!run.length) return;
+    const segment = smoothPath(run, w, h);
+    path += segment;
+    if (!compact && segment) area += lineArea(segment, run, w, h, color);
+    if (compact && !segment) dots += dotEl(run[0].x * w, (1 - run[0].y) * h, color);
+    run = [];
+  }
+  let index = 0;
+  for (const row of rows) {
+    const hasValue = raw[index]?.row === row;
+    if (!hasValue || (Array.isArray(row.gaps_before) && row.gaps_before.includes(key))) finishRun();
+    if (hasValue) run.push(pts[index++]);
+  }
+  finishRun();
   const stroke = path
     ? `<path d="${path}" fill="none" style="stroke:${color}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>`
     : '';
-  if (compact) {
-    const first = pts[0];
-    return svgOpen(w, h) + (stroke || dotEl(first.x * w, (1 - first.y) * h, color)) + '</svg>';
-  }
+  if (compact) return svgOpen(w, h) + stroke + dots + '</svg>';
   let refLine = '';
   if (hasRef) {
     const ry = ((1 - toXY({ x: 0, y: refY }).y) * h).toFixed(1);
@@ -574,7 +589,6 @@ function svgTsLine(data, w, h, color, key, refY, sel, domain, compact) {
       color +
       '" pointer-events="none"/>';
   }
-  const area = path ? lineArea(path, pts, w, h, color) : '';
   return (
     svgOpen(w, h) + chartBase(w, h) + area + refLine + stroke + cursor + marks + ring + '</svg>'
   );

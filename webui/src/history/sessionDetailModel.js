@@ -1,3 +1,5 @@
+import { ascByTs, pickPairs, svgTsLine } from '../charts.js';
+
 const SESSION_SERIES = [
   {
     field: 'power_w',
@@ -89,9 +91,40 @@ function samplePowerW({ current_ua, voltage_uv }) {
   return Math.abs(current_ua) * (voltage_uv / 1e12);
 }
 
+// 预览、详情与读数都使用相同的缺值口径，并保留缺值行的时间位置。
+function sessionChartRows(samples) {
+  const valid = (Array.isArray(samples) ? samples : []).filter(
+    (sample) => Number.isSafeInteger(sample?.ts) && sample.ts > 0
+  );
+  return ascByTs(valid).map((sample) => {
+    const { current_ua, voltage_uv, cap, temp_c } = sample;
+    return {
+      ...sample,
+      power_w: samplePowerW(sample),
+      current_ua: Number.isFinite(current_ua) ? current_ua : null,
+      voltage_uv: Number.isFinite(voltage_uv) && voltage_uv > 0 ? voltage_uv : null,
+      temp_c: Number.isFinite(temp_c) && temp_c !== 0 ? temp_c : null,
+      cap: Number.isFinite(cap) && cap >= 0 && cap <= 100 ? cap : null,
+    };
+  });
+}
+
+function sessionDetailSeries(rows) {
+  return SESSION_SERIES.map((config) => ({
+    ...config,
+    points: pickPairs(rows, 'ts', config.field),
+  }));
+}
+
+function sessionDetailChart(rows, config, selected, domain) {
+  return svgTsLine(rows, 600, 150, config.color, config.field, config.ref, selected, domain);
+}
+
 export {
   SESSION_SERIES,
-  samplePowerW,
+  sessionChartRows,
+  sessionDetailSeries,
+  sessionDetailChart,
   sessionScreenDomain,
   sessionScreenSegments,
   sessionScreenTotals,
