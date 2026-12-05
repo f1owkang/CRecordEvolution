@@ -1193,7 +1193,8 @@ html[data-bar='classic'] .charge-level progress {
   min-width: 0;
 }
 .hist-stat .n {
-  font-size: 20px;
+  font-size: clamp(15px, 5vw, 20px);
+  line-height: 1.2;
   font-weight: 700;
   font-variant-numeric: tabular-nums;
   overflow-wrap: anywhere;
@@ -2183,7 +2184,7 @@ html[data-bar='classic'] .sd-scrubber {
   height: 12px;
 }
 .hero-loading {
-  min-height: 170px;
+  min-height: 184px;
   align-content: space-between;
   grid-template-columns: minmax(92px, auto) 1fr;
   align-items: center;
@@ -2203,13 +2204,13 @@ html[data-bar='classic'] .sd-scrubber {
   height: 30px;
 }
 html[data-bar='classic'] .hero-loading {
-  min-height: 179px;
+  min-height: 176px;
 }
 html[data-bar='classic'] .hero-loading .skeleton-value {
   margin-block: var(--space-md);
 }
 html[data-bar='classic'] .charge-loading {
-  min-height: 213px;
+  min-height: 206px;
 }
 html[data-bar='classic'] .charge-loading .skeleton-track {
   height: 10px;
@@ -2230,7 +2231,7 @@ html[data-bar='classic'] .charge-loading .skeleton-track {
   align-items: center;
 }
 .skeleton-plot {
-  width: calc(100% - 30px);
+  width: calc(100% - 40px);
   aspect-ratio: 320 / 144;
 }
 .history-loading .skeleton-wide {

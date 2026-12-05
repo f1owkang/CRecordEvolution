@@ -652,9 +652,10 @@ try {
     await loadingPage.locator('#page_overview .hero-line .unit').waitFor();
     const overviewAfter = await block(overviewSelector);
     const heroAfter = await block('#page_overview .hero');
+    // A line of optional metadata can wrap differently across platform fonts.
     check(
-      Math.abs(overviewBefore.top - overviewAfter.top) <= 12 &&
-        Math.abs(heroBefore.height - heroAfter.height) <= 8,
+      Math.abs(overviewBefore.top - overviewAfter.top) <= 24 &&
+        Math.abs(heroBefore.height - heroAfter.height) <= 20,
       `初读 ${width}px ${bar}：概览指标位置稳定`,
       `指标顶 ${overviewBefore.top}→${overviewAfter.top}，主卡高 ${heroBefore.height}→${heroAfter.height}`
     );
@@ -692,7 +693,8 @@ try {
       showsLoading &&
         Math.abs(controlsBefore.top - controlsAfter.top) <= 4 &&
         (await loadingPage.locator('#page_history .history-loading').count()) === 0,
-      `初读 ${width}px ${bar}：历史筛选位置稳定，占位换为记录`
+      `初读 ${width}px ${bar}：历史筛选位置稳定，占位换为记录`,
+      `筛选顶 ${controlsBefore.top}→${controlsAfter.top}`
     );
     await loadingContext.close();
   }
