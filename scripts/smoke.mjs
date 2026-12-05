@@ -1976,7 +1976,7 @@ try {
     (await capHero.evaluate((el) => el.offsetHeight)) === capHeight,
     '趋势：容量点显示会话入口时卡片高度不变'
   );
-  const evidence = capHero.getByRole('button', { name: 'View linked session' });
+  const evidence = capHero.getByRole('button', { name: 'View session' });
   check(
     (await evidence.evaluate((el) => getComputedStyle(el).animationName)) === 'fadeIn',
     '动效：关联会话入口在原位淡入'
@@ -2013,7 +2013,7 @@ try {
   await page.waitForFunction(
     () => {
       const el = document.activeElement;
-      return el && el.tagName === 'BUTTON' && /View linked session/.test(el.textContent);
+      return el && el.tagName === 'BUTTON' && /View session/.test(el.textContent);
     },
     null,
     { timeout: 3000 }
@@ -2130,7 +2130,7 @@ try {
   );
   check((await archiveHero.locator('circle.pt-sel').count()) === 1, '趋势：长期档案点按高亮');
   check(
-    (await archiveHero.getByRole('button', { name: 'View linked session' }).count()) === 0,
+    (await archiveHero.getByRole('button', { name: 'View session' }).count()) === 0,
     '趋势：长期档案汇总点没有单次会话入口'
   );
   await archiveHero.locator('.chart').click({ position: { x: 4, y: 4 } });
