@@ -211,7 +211,10 @@ function buildTrendModel(trends, t, lang, sel, opts) {
   const archiveSvg = archiveRows.length
     ? svgLine(archiveRows, CHART_W, CHART_H, 'var(--accent)', null, sel.archive)
     : '';
-  const latestArchive = archiveRows.length ? archiveRows[archiveRows.length - 1] : null;
+  const archivedEnd = archiveRows.at(-1);
+  const rawArchive = trendData.archive_latest;
+  const latestArchive =
+    rawArchive?.mah > 0 && rawArchive.ts >= archivedEnd?.ts ? rawArchive : archivedEnd;
   const archiveVal = latestArchive ? fmtInt(latestArchive.mah) + ' mAh' : '—';
   const archiveCap = archiveRows.length
     ? pointsCaption(lang, pickPairs(archiveRows, 'ts', 'mah')) + ' · ' + t('hist_archive_note')
@@ -407,7 +410,8 @@ function buildTrendModel(trends, t, lang, sel, opts) {
     archiveCap,
     archiveRows,
     archiveFormat: function (row) {
-      return capacityReadout(lang, row);
+      const reading = capacityReadout(lang, row);
+      return row.average_days > 1 ? `${reading} · ${t('health_archive_average')}` : reading;
     },
     sesBig,
     sesVal,

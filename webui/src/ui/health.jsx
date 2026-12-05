@@ -3,15 +3,14 @@ import { runJsonDoc } from '../core.js';
 import { buildHistoryCmd } from '../history/historyCommand.js';
 import { useTr } from './context.js';
 import { ChartSurface } from './ChartSurface.jsx';
-import { buildHealthModel } from './healthModel.js';
+import { buildHealthModel, healthTrendRevision } from './healthModel.js';
 
-// 健康页只额外拉一次 history 趋势：长期档案、ICA/CCCT/放电观测不在 json 概览里。
-// 首次激活、手动刷新、切换档案或学习状态变化时取数。
-function useHealthTrends(active, reloadKey, batterySince, learning) {
+// 健康页激活时按采信时间和各类观测的最近记录刷新，概览的其他轮询变化不触发历史查询。
+function useHealthTrends(active, reloadKey, batterySince, learning, revision) {
   const [state, setState] = useState(null);
   const seq = useRef(0);
   const lastRequest = useRef('');
-  const key = `${reloadKey}:${batterySince}:${learning}`;
+  const key = `${reloadKey}:${batterySince}:${learning}:${revision}`;
   const load = useCallback(() => {
     const id = ++seq.current;
     setState((old) => ({
@@ -94,7 +93,8 @@ function HealthHero({ model, t }) {
 function ArchiveChart({ archive, t }) {
   const [selectedTs, setSelectedTs] = useState(null);
   const selected = archive.points.findIndex((point) => point.ts === selectedTs);
-  const point = archive.points[selected] ?? archive.points[archive.points.length - 1];
+  const point = archive.points[selected] ?? archive.latest;
+  const label = selected < 0 && archive.latest.exact ? t('health_archive_latest') : point.date;
   function scrubPoint(index) {
     setSelectedTs(archive.points[index].ts);
   }
@@ -123,7 +123,7 @@ function ArchiveChart({ archive, t }) {
     <figure class="health-archive-figure">
       <div class="health-archive-reading" aria-live="polite">
         <span class="health-archive-value">{point.value}</span>
-        <span>{selected < 0 ? t('health_archive_latest') : point.date}</span>
+        <span>{point.averaged ? `${label} · ${t('health_archive_average')}` : label}</span>
       </div>
       <div
         class="health-archive-plot"
@@ -296,7 +296,13 @@ function Health({ active, doc, reloadKey }) {
   const { t, lang } = useTr();
   const batterySince = doc?.evidence?.battery_since;
   const learning = doc?.evidence?.status === 'learning';
-  const { data, loading, err, retry } = useHealthTrends(active, reloadKey, batterySince, learning);
+  const { data, loading, err, retry } = useHealthTrends(
+    active,
+    reloadKey,
+    batterySince,
+    learning,
+    healthTrendRevision(doc)
+  );
   const model = buildHealthModel(doc, data, lang, t);
   return (
     <section

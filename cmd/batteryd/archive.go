@@ -30,6 +30,8 @@ type DailyRow struct {
 	TS  int64
 	UAh int64
 	N   int64
+	// Days 仅为图表聚合设置，区分跨日均值和单日的最后一笔。
+	Days int
 }
 
 // dayKeyAt 把 Unix 秒折成给定时区的本地日 yyyymmdd（数值序即日期序）。
@@ -197,10 +199,11 @@ func downsampleDaily(rows []DailyRow, maxPts int) []DailyRow {
 		}
 		last := rows[end-1]
 		out = append(out, DailyRow{
-			Day: last.Day,
-			TS:  last.TS,
-			UAh: sum / int64(end-start),
-			N:   int64(end - start),
+			Day:  last.Day,
+			TS:   last.TS,
+			UAh:  sum / int64(end-start),
+			N:    int64(end - start),
+			Days: end - start,
 		})
 	}
 	return out

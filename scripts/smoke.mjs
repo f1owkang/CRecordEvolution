@@ -450,6 +450,7 @@ function crHistoryDoc(cmd) {
         return (row.start_ts || row.ts) > start;
       });
     });
+    if (D.archiveLatest?.ts > start) currentTrends.archive_latest = D.archiveLatest;
     return { battery_since: start, trends: currentTrends };
   }
   var list = before ? D.olderEvents : D.events;
@@ -1165,6 +1166,81 @@ try {
     ),
     '健康：只请求当前电池档案，浏览时无需读取单次会话'
   );
+
+  const archiveReading = page.locator('#page_health .health-archive-reading');
+  await page.click('#nav_overview');
+  await page.waitForSelector('#page_overview.is-active');
+  await page.evaluate(() => {
+    const d = window.__crData;
+    window.__healthArchiveBefore = d.trends.archive.slice();
+    window.__healthEvidenceBefore = { ...d.json.evidence };
+    const ts = d.json.evidence.updated_at + 1;
+    d.json.evidence.updated_at = ts;
+    d.trends.archive.push({ ts, mah: 4500, average_days: 2 });
+    d.archiveLatest = { ts, mah: 4300 };
+    document.dispatchEvent(new Event('visibilitychange'));
+  });
+  await page.click('#nav_health');
+  await page.waitForSelector('#page_health.is-active');
+  await archiveReading.getByText('4,300 mAh', { exact: true }).waitFor();
+  check(
+    (await sparkline.locator('strong').innerText()) === '4,300 mAh',
+    '健康：新估算自动更新最新档案'
+  );
+  const archivePlot = page.locator('#page_health .health-archive-plot');
+  await archivePlot.press('End');
+  await archiveReading.getByText('Period average', { exact: false }).waitFor();
+  check(
+    (await archiveReading.locator('.health-archive-value').innerText()) === '4,500 mAh',
+    '健康：选中聚合点时标出区间均值'
+  );
+  await archivePlot.press('Escape');
+  const healthRequestCount = () =>
+    page.evaluate(
+      () => window.__crCommands.filter((cmd) => cmd.includes(' --current-battery')).length
+    );
+  const beforeHealthPoll = await healthRequestCount();
+  const beforeJsonPoll = await page.evaluate(
+    () => window.__crCommands.filter((cmd) => cmd.includes('batteryd json')).length
+  );
+  await page.evaluate(() => {
+    window.__crData.json.temp_c += 0.1;
+    document.dispatchEvent(new Event('visibilitychange'));
+  });
+  await page.waitForFunction(
+    (count) => window.__crCommands.filter((cmd) => cmd.includes('batteryd json')).length > count,
+    beforeJsonPoll
+  );
+  await page
+    .locator('#page_overview')
+    .getByText('31.6 ℃', { exact: false })
+    .waitFor({ state: 'attached' });
+  check((await healthRequestCount()) === beforeHealthPoll, '健康：普通轮询不会重拉历史');
+  await page.evaluate(() => {
+    const d = window.__crData;
+    const point = { ts: d.archiveLatest.ts, uv: 3987000, cap: 61 };
+    d.json.rest_points = [point];
+    d.trends.rest_points.push(point);
+    document.dispatchEvent(new Event('visibilitychange'));
+  });
+  await page
+    .locator('#page_health .health-advanced')
+    .getByText('3.987 V', { exact: true })
+    .waitFor();
+  check(
+    (await healthRequestCount()) === beforeHealthPoll + 1,
+    '健康：新静置观测独立于估算触发刷新'
+  );
+  await page.evaluate(() => {
+    const d = window.__crData;
+    d.trends.archive = window.__healthArchiveBefore;
+    d.json.evidence = window.__healthEvidenceBefore;
+    delete d.archiveLatest;
+    d.json.temp_c -= 0.1;
+    d.trends.rest_points.pop();
+    d.json.rest_points = [];
+    document.dispatchEvent(new Event('visibilitychange'));
+  });
 
   await page.click('#nav_history');
   await page.waitForSelector('#page_history.is-active');

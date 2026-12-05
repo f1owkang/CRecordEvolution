@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { fmtTs } from '../core.js';
 import { translate } from '../i18n.js';
-import { buildHealthModel } from './healthModel.js';
+import { buildHealthModel, healthTrendRevision } from './healthModel.js';
 
 const t = (key, vars) => translate('zh', key, vars);
 
@@ -47,7 +47,46 @@ const trends = {
   discharge: [{ ts: 1701000000, uah_mah: 2350, implied_mah: 4480 }],
 };
 
+describe('healthTrendRevision 观测更新信号', () => {
+  it('只响应估算和各自观测变化，跳过常规轮询以及旧档案', () => {
+    const input = {
+      evidence: { battery_since: 100, updated_at: 180, value_mah: 4500 },
+      discharge_recent: [{ ts: 140, secs: 20, uah_mah: 500 }],
+      rest_points: [{ ts: 150, uv: 4000000 }],
+      ccct: [{ ts: 160, secs: 780 }],
+      ica_peaks: [{ ts: 170, peak_h_rel: 1.05 }],
+    };
+    const key = healthTrendRevision(input);
+    expect(healthTrendRevision({ ...input, updated: 'later', live: { current_ua: -99 } })).toBe(
+      key
+    );
+    expect(
+      healthTrendRevision({ ...input, evidence: { ...input.evidence, updated_at: 190 } })
+    ).not.toBe(key);
+    for (const field of ['discharge_recent', 'rest_points', 'ccct', 'ica_peaks']) {
+      const [point] = input[field];
+      expect(healthTrendRevision({ ...input, [field]: [{ ...point, ts: 200 }, point] })).not.toBe(
+        key
+      );
+      expect(healthTrendRevision({ ...input, [field]: [{ ...point, ts: 99 }, point] })).toBe(key);
+    }
+  });
+});
+
 describe('buildHealthModel 健康页', () => {
+  it('主卡及默认档案读数使用原始最新值，聚合末点保留均值', () => {
+    const archive = [
+      { ts: 1700000000, mah: 5000 },
+      { ts: 1701000000, mah: 4500, average_days: 2 },
+    ];
+    const archive_latest = { ts: 1701000000, mah: 4000 };
+    const model = buildHealthModel(doc(), { archive, archive_latest }, 'zh', t);
+    expect(model.archive.preview.value).toBe('4,000 mAh');
+    expect(model.archive.latest).toMatchObject({ value: '4,000 mAh', exact: true });
+    expect(model.archive.points.at(-1)).toMatchObject({ value: '4,500 mAh', averaged: true });
+    const legacy = buildHealthModel(doc(), { archive }, 'zh', t);
+    expect(legacy.archive.latest).toMatchObject({ value: '4,500 mAh', exact: false });
+  });
   it('沿用旧快照的容量、来源和相对更新时间', () => {
     const model = buildHealthModel(doc(), trends, 'zh', t);
     expect(model.pctText).toBe('90');

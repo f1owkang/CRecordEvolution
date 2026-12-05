@@ -62,7 +62,13 @@ function archiveModel(trends, lang) {
   );
   if (!rows.length) return null;
   const firstTs = rows[0].ts;
-  const lastTs = rows[rows.length - 1].ts;
+  const rawLatest = trends?.archive_latest;
+  const exact =
+    Number.isSafeInteger(rawLatest?.ts) &&
+    rawLatest.ts >= rows.at(-1).ts &&
+    isPositive(rawLatest.mah);
+  const latestRow = exact ? rawLatest : rows.at(-1);
+  const lastTs = latestRow.ts;
   const showYear =
     new Date(Number(firstTs) * 1000).getFullYear() !==
     new Date(Number(lastTs) * 1000).getFullYear();
@@ -75,15 +81,17 @@ function archiveModel(trends, lang) {
   const preview = recent[0].ts < lastTs && {
     start: archiveDate(lang, recent[0].ts, showYear),
     end: lastDate,
-    value: capacityText(rows.at(-1).mah),
+    value: capacityText(latestRow.mah),
     svg: () => svgLine(recent, CHART_W, 72, 'var(--accent)'),
   };
   return {
     preview,
+    latest: { value: capacityText(latestRow.mah), date: lastDate, exact },
     points: rows.map((row) => ({
       ts: row.ts,
       date: archiveDate(lang, row.ts, showYear),
       value: capacityText(row.mah),
+      averaged: row.average_days > 1,
     })),
     range: firstDate === lastDate ? lastDate : `${firstDate} – ${lastDate}`,
     scale: high === low ? [] : [fmtGroup(high), fmtGroup(low)],
@@ -231,4 +239,19 @@ function buildHealthModel(doc, trends, lang, t) {
   };
 }
 
-export { buildHealthModel };
+// 复用概览已下发的更新信号，无需为轮询增加历史查询。
+function healthTrendRevision(doc) {
+  const start = doc?.evidence?.battery_since ?? 0;
+  const latest = (rows, accept) => Array.isArray(rows) && rows.find((row) => row && accept(row));
+  const currentBattery = (row) => row.ts > start;
+  return JSON.stringify([
+    doc?.evidence?.updated_at ?? doc?.est_updated,
+    doc?.evidence?.value_mah ?? doc?.est_mah,
+    latest(doc?.discharge_recent, (row) => row.ts - row.secs > start),
+    latest(doc?.rest_points, currentBattery),
+    latest(doc?.ccct, currentBattery),
+    latest(doc?.ica_peaks, (row) => currentBattery(row) && row.peak_h_rel != null),
+  ]);
+}
+
+export { buildHealthModel, healthTrendRevision };

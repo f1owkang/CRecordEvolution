@@ -1,9 +1,50 @@
 package main
 
 import (
+	"path/filepath"
 	"testing"
 	"time"
 )
+
+func TestHistoryArchiveKeepsLatestOutsideAggregation(t *testing.T) {
+	s := openTestStore(t, filepath.Join(t.TempDir(), "battery.db"))
+	defer s.Close()
+	base := localTestBase(t)
+	lastTS := base + 120*86400
+	for day := 0; day < 121; day++ {
+		uah := int64(5_000_000)
+		if day == 120 {
+			uah = 4_000_000
+		}
+		if err := s.InsertEstimate(base+int64(day)*86400, uah); err != nil {
+			t.Fatal(err)
+		}
+	}
+	now := time.Unix(lastTS+1, 0)
+	opt := historyOptions{Days: 90, CurrentBattery: true}
+	doc, err := buildHistoryDoc(s, opt, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tr := doc.Trends
+	want := archiveEntry{TS: lastTS, Mah: 4000}
+	if tr.ArchiveLatest == nil || *tr.ArchiveLatest != want {
+		t.Fatalf("原始最新档案 = %+v，期望 %+v", tr.ArchiveLatest, want)
+	}
+	if len(tr.Archive) != 120 {
+		t.Fatalf("图表点数 %d，期望 120", len(tr.Archive))
+	}
+	if got := tr.Archive[119]; got != (archiveEntry{TS: lastTS, Mah: 4500, AverageDays: 2}) {
+		t.Fatalf("聚合末点 = %+v", got)
+	}
+	if _, err := s.NewBatteryProfile(lastTS + 1); err != nil {
+		t.Fatal(err)
+	}
+	doc, err = buildHistoryDoc(s, opt, now)
+	if err != nil || doc.Trends.ArchiveLatest != nil || len(doc.Trends.Archive) != 0 {
+		t.Fatalf("换档后不应沿用旧档案：%+v，%v", doc, err)
+	}
+}
 
 func TestParseHistoryArgs(t *testing.T) {
 	tests := []struct {

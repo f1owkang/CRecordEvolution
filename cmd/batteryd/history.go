@@ -59,20 +59,21 @@ type historySummary struct {
 // historyTrends 为历史页趋势视图的数据集（各表最多 historyTrendLimit 点）。
 // Archive 不受 --days 影响：它来自永久保留的按日档案，是 90 天以外容量的来源。
 type historyTrends struct {
-	Sessions   []sessionEntry   `json:"sessions"`
-	Discharge  []dischargeEntry `json:"discharge"`
-	RestPoints []restEntry      `json:"rest_points"`
-	Ccct       []ccctEntry      `json:"ccct"`
-	IcaPeaks   []icaEntry       `json:"ica_peaks"`
-	Estimates  []recentEntry    `json:"estimates"`
-	Archive    []archiveEntry   `json:"archive"`
+	Sessions      []sessionEntry   `json:"sessions"`
+	Discharge     []dischargeEntry `json:"discharge"`
+	RestPoints    []restEntry      `json:"rest_points"`
+	Ccct          []ccctEntry      `json:"ccct"`
+	IcaPeaks      []icaEntry       `json:"ica_peaks"`
+	Estimates     []recentEntry    `json:"estimates"`
+	Archive       []archiveEntry   `json:"archive"`
+	ArchiveLatest *archiveEntry    `json:"archive_latest,omitempty"`
 }
 
-// archiveEntry 为长期容量档案的一个点：TS 为该本地日最后一次估算的时刻，
-// Mah 为当日容量（mAh）。
+// archiveEntry 为长期容量档案的单日记录或跨日均值，TS 为该点的结束时刻。
 type archiveEntry struct {
-	TS  int64 `json:"ts"`
-	Mah int64 `json:"mah"`
+	TS          int64 `json:"ts"`
+	Mah         int64 `json:"mah"`
+	AverageDays int   `json:"average_days,omitempty"`
 }
 
 // historyDoc 为 `batteryd history` 的 JSON 输出结构。
@@ -318,8 +319,13 @@ func loadHistoryTrends(st *Store, since, batteryStart int64) (historyTrends, err
 	if err != nil {
 		return tr, err
 	}
-	if batteryStart > 0 {
-		dailyRows = slices.DeleteFunc(dailyRows, func(r DailyRow) bool { return r.TS <= batteryStart })
+	dailyRows = slices.DeleteFunc(dailyRows, func(r DailyRow) bool {
+		return r.TS <= batteryStart || r.UAh <= 0
+	})
+	for _, row := range dailyRows {
+		if tr.ArchiveLatest == nil || row.TS >= tr.ArchiveLatest.TS {
+			tr.ArchiveLatest = &archiveEntry{TS: row.TS, Mah: row.UAh / 1000}
+		}
 	}
 	tr.Archive = convArchive(downsampleDaily(dailyRows, historyArchiveLimit))
 

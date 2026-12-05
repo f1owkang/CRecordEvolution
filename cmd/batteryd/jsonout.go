@@ -276,7 +276,11 @@ func convEstimates(rows []TsVal) []recentEntry {
 func convArchive(rows []DailyRow) []archiveEntry {
 	out := make([]archiveEntry, 0, len(rows))
 	for _, r := range rows {
-		out = append(out, archiveEntry{TS: r.TS, Mah: r.UAh / 1000})
+		entry := archiveEntry{TS: r.TS, Mah: r.UAh / 1000}
+		if r.Days > 1 {
+			entry.AverageDays = r.Days
+		}
+		out = append(out, entry)
 	}
 	return out
 }

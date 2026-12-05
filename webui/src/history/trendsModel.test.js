@@ -170,6 +170,14 @@ describe('buildTrendModel 长期容量档案', () => {
     expect(model.hasAnyData).toBeTruthy();
   });
 
+  it('档案卡使用原始最新值并为聚合点标注均值', () => {
+    const archive = [{ ts: 2000, mah: 4500, average_days: 2 }];
+    const archive_latest = { ts: 2000, mah: 4000 };
+    const model = buildTrendModel({ archive, archive_latest }, t, 'zh', {});
+    expect(model.archiveVal).toBe('4000 mAh');
+    expect(model.archiveFormat(model.archiveRows[0])).toContain('4500 mAh · 区间均值');
+  });
+
   it('单个档案点只给点数和说明，不拼日期区间', () => {
     const model = buildTrendModel({ archive: [{ ts: 1000, mah: 4600 }] }, t, 'zh', {});
     expect(model.archiveCap).toBe('1 个点 · 每日汇总，永久保留');
