@@ -504,12 +504,12 @@ func TestDischargeSampleDownsampling(t *testing.T) {
 		r.put(79, -500_000, 3_790_000)
 		r.step("Discharging")
 	}
-	var n int64
-	if err := r.st.db.QueryRow(`SELECT COUNT(*) FROM samples WHERE ua < 0`).Scan(&n); err != nil {
+	var n, temp int64
+	if err := r.st.db.QueryRow(`SELECT COUNT(*), MIN(temp_c) FROM samples WHERE ua < 0`).Scan(&n, &temp); err != nil {
 		t.Fatal(err)
 	}
 	// 21 拍 × 60s = 21 分钟 ⇒ 首条 + 第 5/10/15/20 分钟共 5 条
-	if n != 5 {
-		t.Fatalf("放电样本应降采样为 5 条（21 分钟 / 5 分钟），got %d", n)
+	if n != 5 || temp != 25 {
+		t.Fatalf("应保留 5 条放电样本与逐点温度 25 ℃，got %d / %d", n, temp)
 	}
 }

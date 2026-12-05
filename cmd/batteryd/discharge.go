@@ -255,9 +255,10 @@ func (p *Pipeline) sampleDischarge(now, capVal, counterUAh int64) {
 		dUA = -absI64(p.currentUA(iRaw))
 		flags = observedSampleCurrentFlags(iRaw, dUA)
 	}
+	temp, tempErr := p.readNode("temp")
 	if err := p.st.insertDischargeSample(p.batteryGen, SampleRow{
 		TS: now, UA: dUA, UV: vUV, Cap: capVal, CounterUAh: counterUAh,
-		Screen: readScreenState(), Flags: flags,
+		TempC: sampleTempC(tempErr == nil, NormTempC(temp)), Screen: readScreenState(), Flags: flags,
 	}); err != nil && !errors.Is(err, errBatteryProfileChanged) {
 		_ = p.st.InsertEvent("sample_fail", err.Error())
 	}
