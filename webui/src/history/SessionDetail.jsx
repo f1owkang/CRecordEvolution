@@ -84,7 +84,10 @@ function SessionCharts({ samples, screenSummary, screenDomain, lang, t }) {
   const series = useMemo(() => sessionDetailSeries(samples), [samples]);
   return (
     <div class="sd-charts">
-      <p class="sd-chart-hint">{t('sd_chart_hint')}</p>
+      <p class="sd-chart-hint">
+        {t('sd_chart_hint')}
+        {samples.some((sample) => sample.guide_before === true) && ` ${t('sd_gap_guide')}`}
+      </p>
       <div class="sd-inspector">
         <label class="sd-timeline">
           <span>{t('sd_time')}</span>

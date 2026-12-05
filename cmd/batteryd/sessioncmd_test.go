@@ -223,7 +223,7 @@ func TestDeviceInfoAndEstimateExplanationJSON(t *testing.T) {
 	for i := range rows {
 		rows[i].TS = int64(i)
 	}
-	got := sessionSamplePoints(rows, 4, sessionChargeMaxGapSecs)
+	got := sessionSamplePoints(rows, 4, sessionChargeMaxGapSecs, sessionChargeMaxGapSecs)
 	if len(got) != 4 || got[0].TS != 0 || got[3].TS != 9 {
 		t.Fatalf("抽稀应保留首末点: %+v", got)
 	}

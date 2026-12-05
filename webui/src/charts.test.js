@@ -176,6 +176,22 @@ describe('svgLine / svgTsLine / svgScatter 对缺失值降级', () => {
     expect(pointCount(svg)).toBe(2);
   });
 
+  it('放电稀疏点之间绘制无填充虚线，缺测优先断开', () => {
+    const data = [
+      { ts: 1, v: 1 },
+      { ts: 401, v: 2, guide_before: true },
+      { ts: 801, v: 3, guide_before: true, gaps_before: ['v'] },
+      { ts: 1201, v: null },
+      { ts: 1601, v: 5, guide_before: true },
+    ];
+    for (const compact of [false, true]) {
+      const svg = svgTsLine(data, 320, 110, ACCENT, 'v', null, null, null, compact);
+      const guide = svg.match(/class="ts-guide" d="([^"]+)" fill="none"/);
+      expect(guide?.[1].match(/M/g)).toHaveLength(1);
+      expect(svg).not.toContain('chart-area');
+    }
+  });
+
   it('svgTsLine 选中时画垂直游标，并用 domain 固定共享时间轴', () => {
     const data = [
       { ts: 1000, v: 1 },

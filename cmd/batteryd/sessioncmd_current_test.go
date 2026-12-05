@@ -88,7 +88,7 @@ func TestSessionSampleThinningKeepsContinuity(t *testing.T) {
 		{TS: ts + 360, UA: 1, UV: 4_000_000, TempC: 25},
 		{TS: ts + 420, UA: 1, UV: 4_000_000, TempC: 25},
 	}
-	got := sessionSamplePoints(rows, 4, sessionChargeMaxGapSecs)
+	got := sessionSamplePoints(rows, 4, sessionChargeMaxGapSecs, sessionChargeMaxGapSecs)
 	want := [][]string{nil, {"power_w", "current_ua"}, nil, {"power_w", "current_ua", "voltage_uv", "temp_c", "cap"}}
 	if len(got) != len(want) {
 		t.Fatalf("thinned samples = %+v", got)
@@ -97,6 +97,30 @@ func TestSessionSampleThinningKeepsContinuity(t *testing.T) {
 		if !slices.Equal(got[i].GapsBefore, want[i]) {
 			t.Errorf("thinned sample %d gaps = %v, want %v", i, got[i].GapsBefore, want[i])
 		}
+	}
+}
+
+func TestDischargeSparseGuidesKeepUncoveredIntervals(t *testing.T) {
+	const ts = int64(1_800_000_000)
+	rows := []SampleRow{
+		{TS: ts, UA: -1_000_000, UV: 4_000_000, TempC: 25, Screen: screenOff},
+		{TS: ts + 300, UA: -1_000_000, UV: 4_000_000, TempC: 25, Screen: screenOff},
+		{TS: ts + 780, Flags: sampleFlagCurrentMissing, UV: 4_000_000, TempC: 25, Screen: screenOff},
+		{TS: ts + 1080, UA: -1_000_000, UV: 4_000_000, TempC: 25, Screen: screenOff},
+		{TS: ts + 1681, UA: -1_000_000, UV: 4_000_000, TempC: 25, Screen: screenOff},
+	}
+	points := sessionSamplePoints(rows, 3, sessionDischargeMaxGapSecs, sessionDischargeGuideGapSecs)
+	if !points[1].GuideBefore || points[1].UA != nil || points[2].GuideBefore ||
+		!slices.Contains(points[2].GapsBefore, "cap") {
+		t.Fatalf("意外的放电引导线或断点：%+v", points)
+	}
+	gaps, guide := sessionSampleGaps(rows[:4], sessionDischargeMaxGapSecs, sessionDischargeGuideGapSecs)
+	if !guide || !slices.Equal(gaps, []string{"power_w", "current_ua"}) {
+		t.Fatalf("抽稀必须保留缺电流以禁止跨越：%v, %v", gaps, guide)
+	}
+	summary := summarizeSessionScreen(rows, ts, ts+1681, sessionDischargeMaxGapSecs)
+	if summary.Totals[screenOff].Secs != 300 || summary.Totals[sessionScreenUncovered].Secs != 1381 {
+		t.Fatalf("虚线间距不能算入能耗时间覆盖：%+v", summary)
 	}
 }
 

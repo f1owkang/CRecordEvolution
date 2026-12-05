@@ -516,6 +516,7 @@ function svgTsLine(data, w, h, color, key, refY, sel, domain, compact) {
   }
   const pts = raw.map(toXY);
   let path = '',
+    guides = '',
     area = '',
     dots = '',
     run = [];
@@ -530,14 +531,23 @@ function svgTsLine(data, w, h, color, key, refY, sel, domain, compact) {
   let index = 0;
   for (const row of rows) {
     const hasValue = raw[index]?.row === row;
-    if (!hasValue || (Array.isArray(row.gaps_before) && row.gaps_before.includes(key))) finishRun();
+    const gap = Array.isArray(row.gaps_before) && row.gaps_before.includes(key);
+    if (hasValue && !gap && row.guide_before === true && run.length) {
+      const left = run.at(-1);
+      const right = pts[index];
+      guides += `M${(left.x * w).toFixed(1)},${((1 - left.y) * h).toFixed(1)}L${(right.x * w).toFixed(1)},${((1 - right.y) * h).toFixed(1)}`;
+    }
+    if (!hasValue || gap || row.guide_before === true) finishRun();
     if (hasValue) run.push(pts[index++]);
   }
   finishRun();
   const stroke = path
     ? `<path d="${path}" fill="none" style="stroke:${color}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>`
     : '';
-  if (compact) return svgOpen(w, h) + stroke + dots + '</svg>';
+  const guideStroke = guides
+    ? `<path class="ts-guide" d="${guides}" fill="none" style="stroke:${color}" stroke-width="2" stroke-dasharray="4 3"/>`
+    : '';
+  if (compact) return svgOpen(w, h) + stroke + guideStroke + dots + '</svg>';
   let refLine = '';
   if (hasRef) {
     const ry = ((1 - toXY({ x: 0, y: refY }).y) * h).toFixed(1);
@@ -590,7 +600,16 @@ function svgTsLine(data, w, h, color, key, refY, sel, domain, compact) {
       '" pointer-events="none"/>';
   }
   return (
-    svgOpen(w, h) + chartBase(w, h) + area + refLine + stroke + cursor + marks + ring + '</svg>'
+    svgOpen(w, h) +
+    chartBase(w, h) +
+    area +
+    refLine +
+    stroke +
+    guideStroke +
+    cursor +
+    marks +
+    ring +
+    '</svg>'
   );
 }
 

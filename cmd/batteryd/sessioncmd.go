@@ -16,20 +16,24 @@ const (
 	// 放电每 300s 落库，给 60s 轮询留一拍余量。
 	sessionChargeMaxGapSecs    = 75
 	sessionDischargeMaxGapSecs = disSampleGapSecs + 60
-	sessionScreenUncovered     = screenDoze + 1
+	// 放电点因休眠迟到时，可用虚线连接不超过两个标称存储间隔的观测点。
+	// 屏幕时长和能耗仍使用更严格的覆盖阈值。
+	sessionDischargeGuideGapSecs = 2 * disSampleGapSecs
+	sessionScreenUncovered       = screenDoze + 1
 )
 
 // sessionSamplePoint 是会话详情曲线的一点（原始单位：µA/µV/%/µAh）。
 // 省略电流表示缺测。GapsBefore 列出不得与前一个下发点相连的曲线字段。
 type sessionSamplePoint struct {
-	TS         int64    `json:"ts"`
-	UA         *int64   `json:"current_ua,omitempty"`
-	UV         int64    `json:"voltage_uv"`
-	Cap        int64    `json:"cap"`
-	TempC      int64    `json:"temp_c,omitempty"`
-	Screen     string   `json:"screen,omitempty"`
-	CC         int64    `json:"counter_uah,omitempty"`
-	GapsBefore []string `json:"gaps_before,omitempty"`
+	TS          int64    `json:"ts"`
+	UA          *int64   `json:"current_ua,omitempty"`
+	UV          int64    `json:"voltage_uv"`
+	Cap         int64    `json:"cap"`
+	TempC       int64    `json:"temp_c,omitempty"`
+	Screen      string   `json:"screen,omitempty"`
+	CC          int64    `json:"counter_uah,omitempty"`
+	GapsBefore  []string `json:"gaps_before,omitempty"`
+	GuideBefore bool     `json:"guide_before,omitempty"`
 }
 
 // sessionDetailDoc 是 `batteryd session <end_ts> [charge|discharge]` 的输出：充电/放电记录二选一，
@@ -130,12 +134,12 @@ func buildSessionDetailWithSampleLimit(st *Store, endTs int64, kind string, samp
 	if err != nil {
 		return nil, err
 	}
-	maxGapSecs := int64(sessionChargeMaxGapSecs)
+	maxGapSecs, guideGapSecs := int64(sessionChargeMaxGapSecs), int64(sessionChargeMaxGapSecs)
 	if dis != nil {
-		maxGapSecs = sessionDischargeMaxGapSecs
+		maxGapSecs, guideGapSecs = sessionDischargeMaxGapSecs, sessionDischargeGuideGapSecs
 	}
 	doc.ScreenSummary = summarizeSessionScreen(rows, from, to, maxGapSecs)
-	doc.Samples = sessionSamplePoints(rows, sampleLimit, maxGapSecs)
+	doc.Samples = sessionSamplePoints(rows, sampleLimit, maxGapSecs, guideGapSecs)
 	return doc, nil
 }
 
@@ -199,7 +203,7 @@ func summarizeSessionScreen(rows []SampleRow, from, to, maxGapSecs int64) *sessi
 
 // sessionSamplePoints 等距抽稀到 limit 点并保留首末点。先检查原始间距与略过的
 // 采样值，再在下个绘图点标出对应序列的断点，避免抽稀把缺测变成连续观测。
-func sessionSamplePoints(rows []SampleRow, limit int, maxGapSecs int64) []sessionSamplePoint {
+func sessionSamplePoints(rows []SampleRow, limit int, maxGapSecs, guideGapSecs int64) []sessionSamplePoint {
 	count := len(rows)
 	step := 1.0
 	if limit >= 2 && count > limit {
@@ -211,10 +215,11 @@ func sessionSamplePoints(rows []SampleRow, limit int, maxGapSecs int64) []sessio
 	for i := 0; i < count; i++ {
 		idx := int(math.Round(float64(i) * step))
 		r := rows[idx]
+		gaps, guide := sessionSampleGaps(rows[prev:idx+1], maxGapSecs, guideGapSecs)
 		point := sessionSamplePoint{
 			TS: r.TS, UV: r.UV, Cap: r.Cap, TempC: r.TempC,
 			Screen: screenText(r.Screen), CC: r.CounterUAh,
-			GapsBefore: sessionSampleGaps(rows[prev:idx+1], maxGapSecs),
+			GapsBefore: gaps, GuideBefore: guide,
 		}
 		if sessionCurrentAvailable(r) {
 			point.UA = intPtr(r.UA)
@@ -225,12 +230,15 @@ func sessionSamplePoints(rows []SampleRow, limit int, maxGapSecs int64) []sessio
 	return out
 }
 
-func sessionSampleGaps(rows []SampleRow, maxGapSecs int64) []string {
-	var current, voltage, temperature, cap bool
+func sessionSampleGaps(rows []SampleRow, maxGapSecs, guideGapSecs int64) ([]string, bool) {
+	var current, voltage, temperature, cap, guide bool
 	for i := 1; i < len(rows); i++ {
-		if rows[i].TS-rows[i-1].TS > maxGapSecs {
-			return []string{"power_w", "current_ua", "voltage_uv", "temp_c", "cap"}
+		gap := rows[i].TS - rows[i-1].TS
+		if gap > guideGapSecs {
+			return []string{"power_w", "current_ua", "voltage_uv", "temp_c", "cap"}, false
 		}
+		guide = guide || gap > maxGapSecs
+
 		// 保留的端点缺值由曲线直接处理，仅记录抽稀后不可见的缺值。
 		if i < len(rows)-1 {
 			r := rows[i]
@@ -256,7 +264,7 @@ func sessionSampleGaps(rows []SampleRow, maxGapSecs int64) []string {
 	if cap {
 		gaps = append(gaps, "cap")
 	}
-	return gaps
+	return gaps, guide
 }
 
 // runSession 只读打开数据库，输出会话详情
