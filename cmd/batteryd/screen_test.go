@@ -42,10 +42,39 @@ func TestScreenStateFromPropUnavailable(t *testing.T) {
 	}
 }
 
+func TestScreenDozeSuspendInSessionDetail(t *testing.T) {
+	r := newPipeRig(t)
+	r.put(50, 2_000_000, 4_000_000)
+	withScreenState(t, parseScreenState("4\n"))
+	r.step("Charging")
+	start := r.cur.Unix()
+	withScreenState(t, parseScreenState("3\n"))
+	r.step("Charging")
+	withScreenState(t, screenOn)
+	r.step("Charging")
+	end := r.cur.Unix()
+	if _, err := r.st.InsertSession(Session{StartTs: start, EndTs: end}); err != nil {
+		t.Fatal(err)
+	}
+
+	doc, err := buildSessionDetail(r.st, end, "charge")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(doc.Samples) != 3 || doc.Samples[0].Screen != "doze" || doc.Samples[1].Screen != "doze" || doc.Samples[2].Screen != "on" {
+		t.Fatalf("会话采样屏幕状态 = %+v", doc.Samples)
+	}
+	summary := doc.ScreenSummary
+	if summary == nil || len(summary.Runs) != 1 || summary.Runs[0] != [2]int64{screenDoze, 120} ||
+		summary.Totals[screenDoze].Secs != 120 || summary.Totals[screenDoze].EnergyUWh != 266667 {
+		t.Fatalf("DOZE_SUSPEND 和 DOZE 应合并计入 AOD 时长与能量，got %+v", summary)
+	}
+}
+
 func TestParseScreenState(t *testing.T) {
 	cases := map[string]int64{
-		"1": screenOff, "2": screenOn, "3": screenDoze,
-		"": screenUnknown, "0": screenUnknown, "on": screenUnknown,
+		"1": screenOff, "2": screenOn, "3": screenDoze, " 4\n": screenDoze,
+		"": screenUnknown, "0": screenUnknown, "5": screenUnknown, "on": screenUnknown,
 	}
 	for raw, want := range cases {
 		if got := parseScreenState(raw); got != want {

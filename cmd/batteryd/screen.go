@@ -6,7 +6,8 @@ import (
 	"sync"
 )
 
-// 屏幕状态取 Android 的 debug.tracing.screen_state：1=off、2=on、3=doze（AOD）。
+// 屏幕状态取 Android 的 debug.tracing.screen_state：1=off、2=on，
+// 3=DOZE 和 4=DOZE_SUSPEND 均记为 doze（AOD）。
 // 这是系统自己维护的屏幕状态，不是用背光亮度反推；属性缺失（旧系统/重启后未
 // 初始化）时返回未知。getprop 每次只查一个属性，成本远低于 dumpsys。
 const (
@@ -59,7 +60,7 @@ func parseScreenState(raw string) int64 {
 		return screenOff
 	case "2":
 		return screenOn
-	case "3":
+	case "3", "4":
 		return screenDoze
 	default:
 		return screenUnknown
