@@ -2602,7 +2602,27 @@ try {
   const blue = await accentTokens();
   check(blue['--accent'] !== '#4ade80', '设置：蓝色预设应用到界面与图表', blue['--accent']);
   await page.locator('#accent_seg .seg-btn').nth(3).click();
+  const hexInput = page.locator('#accent-hex');
+  await hexInput.fill(' 3B82F6 ');
+  await hexInput.press('Enter');
+  check(
+    (await hexInput.inputValue()) === '#3B82F6' &&
+      (await page.locator('#accent-color').inputValue()) === '#3b82f6',
+    '设置：十六进制输入即时同步取色器'
+  );
+  await hexInput.fill('#nothex');
+  await hexInput.press('Enter');
+  await page.locator('#accent-hex-error').waitFor();
+  check(
+    (await page.evaluate(() => localStorage.getItem('cre_accent_color'))) === '#3b82f6',
+    '设置：无效色号不覆盖已保存的颜色'
+  );
   await page.locator('#accent-color').fill('#ffffff');
+  check(
+    (await hexInput.inputValue()) === '#FFFFFF' &&
+      (await page.locator('#accent-hex-error').count()) === 0,
+    '设置：取色器反向同步色号并清除错误'
+  );
   await page.locator('#font_seg .seg-btn').nth(1).click();
   await page.locator('#theme_seg .seg-btn').nth(1).click();
   await page.waitForFunction(() => document.documentElement.dataset.scheme === 'light');

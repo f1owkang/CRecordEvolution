@@ -2476,22 +2476,36 @@ html[data-bar='classic'] .seg-btn {
 }
 .accent-custom {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: var(--space-sm);
-  width: fit-content;
   color: var(--dim);
   font-size: var(--text-body);
-  font-variant-numeric: tabular-nums;
-  cursor: pointer;
 }
 .accent-custom input {
-  width: 48px;
   height: 40px;
-  padding: 4px;
   border: 1px solid var(--border);
   border-radius: var(--radius-sm);
   background: var(--card);
+  color: var(--fg);
+}
+#accent-color {
+  width: 48px;
+  padding: 4px;
   cursor: pointer;
+}
+#accent-hex {
+  width: 8.5em;
+  padding-inline: var(--space-sm);
+  font: inherit;
+  font-variant-numeric: tabular-nums;
+}
+#accent-hex[aria-invalid='true'] {
+  border-color: var(--err-fg);
+}
+#accent-hex-error {
+  flex-basis: 100%;
+  color: var(--err-fg);
 }
 .accent-custom input:focus-visible {
   outline: 2px solid var(--accent);

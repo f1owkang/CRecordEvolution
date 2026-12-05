@@ -1,5 +1,6 @@
 import { useRef, useState } from 'preact/hooks';
 import { useTr } from './context.js';
+import { normalizeAccentColor } from '../appearance.js';
 import { Seg, SetGroup, SetStack, SetRow } from './components.jsx';
 import {
   CHANNEL_KEY,
@@ -348,6 +349,70 @@ function PowerObservation({ t }) {
   );
 }
 
+function CustomAccent({ t, color, onColorChange }) {
+  const [draft, setDraft] = useState(null);
+  const [invalid, setInvalid] = useState(false);
+  function parse(value) {
+    const text = value.trim();
+    return normalizeAccentColor(text.startsWith('#') ? text : '#' + text);
+  }
+  function commit(value) {
+    const parsed = parse(value);
+    setInvalid(!parsed);
+    if (parsed) {
+      onColorChange(parsed);
+      setDraft(null);
+    }
+  }
+  return (
+    <div class="accent-custom">
+      <input
+        type="color"
+        id="accent-color"
+        value={color}
+        aria-label={t('accent_custom_color')}
+        onInput={(event) => {
+          onColorChange(event.currentTarget.value);
+          setDraft(null);
+          setInvalid(false);
+        }}
+      />
+      <input
+        type="text"
+        id="accent-hex"
+        spellcheck={false}
+        autocomplete="off"
+        autocapitalize="off"
+        enterkeyhint="done"
+        aria-label={t('accent_hex')}
+        aria-invalid={invalid}
+        aria-describedby={invalid ? 'accent-hex-error' : undefined}
+        value={draft ?? color.toUpperCase()}
+        onInput={(event) => {
+          const value = event.currentTarget.value;
+          setDraft(value);
+          setInvalid(false);
+          const parsed = parse(value);
+          if (parsed) onColorChange(parsed);
+        }}
+        onBlur={(event) => commit(event.currentTarget.value)}
+        onKeyDown={(event) => {
+          if (event.key === 'Enter') event.currentTarget.blur();
+          if (event.key === 'Escape') {
+            setDraft(null);
+            setInvalid(false);
+          }
+        }}
+      />
+      {invalid && (
+        <small id="accent-hex-error" role="status">
+          {t('accent_hex_error')}
+        </small>
+      )}
+    </div>
+  );
+}
+
 function AccentPicker({ t, accent, onModeChange, onColorChange }) {
   return (
     <div class="accent-picker">
@@ -359,16 +424,7 @@ function AccentPicker({ t, accent, onModeChange, onColorChange }) {
         onChange={onModeChange}
       />
       {accent.mode === 'custom' && (
-        <label class="accent-custom">
-          <input
-            type="color"
-            id="accent-color"
-            value={accent.color}
-            aria-label={t('accent_custom_color')}
-            onInput={(event) => onColorChange(event.currentTarget.value)}
-          />
-          <span aria-hidden="true">{accent.color.toUpperCase()}</span>
-        </label>
+        <CustomAccent t={t} color={accent.color} onColorChange={onColorChange} />
       )}
     </div>
   );
