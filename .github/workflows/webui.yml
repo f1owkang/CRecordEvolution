@@ -61,7 +61,7 @@ jobs:
       - name: Unit tests
         run: pnpm run test:ui
 
-      # 构建到 webroot/，并按 60KB gzip 上限与“无远程请求/外部 URL”扫描产物
+      # 构建到 webroot/，并按 64 KiB gzip 上限与“无远程请求/外部 URL”扫描产物
       - name: Build and guard
         run: pnpm run verify
 
