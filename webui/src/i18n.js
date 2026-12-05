@@ -207,6 +207,11 @@ const LANGS = {
     // 设置页：诊断信息复制（已脱敏）
     settings_diag: '诊断信息',
     settings_diag_desc: '复制已脱敏的环境与诊断日志，方便反馈 issue',
+    power_title: '电源轨能耗',
+    power_desc: '在支持的 Pixel 设备上测量当前短时间内的电源轨能耗。读数只用于排查当前负载。',
+    power_sample: '测量能耗',
+    power_busy: '测量中…',
+    power_unavailable: '未读到电源轨数据',
     diag_copy: '复制诊断',
     diag_busy: '收集中…',
     diag_copied: '已复制，可直接粘贴到 issue',
@@ -592,6 +597,12 @@ const LANGS = {
     // Settings: diagnostics copy (redacted)
     settings_diag: 'Diagnostics',
     settings_diag_desc: 'Copy a redacted environment and diagnostic report for issue reports',
+    power_title: 'Power rail energy',
+    power_desc:
+      'Measure power rail energy over a short interval on supported Pixel devices to check the current load.',
+    power_sample: 'Measure energy',
+    power_busy: 'Measuring…',
+    power_unavailable: 'No power rail data available',
     diag_copy: 'Copy diagnostics',
     diag_busy: 'Collecting…',
     diag_copied: 'Copied — paste it into the issue',

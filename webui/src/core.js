@@ -334,7 +334,7 @@ const execTransports = [cbNameExec, promiseExec, directCbExec];
 function run(cmd, opts) {
   const host = pickHost();
   if (!host) return Promise.resolve({ errno: -1, nohost: true, stdout: '', stderr: '' });
-  const sideEffect = !!(opts && opts.sideEffect);
+  const singleDispatch = !!(opts && (opts.sideEffect || opts.singleDispatch));
   return new Promise(function (resolve) {
     let settled = false;
     let timer = 0;
@@ -366,10 +366,10 @@ function run(cmd, opts) {
 
     const unconfirmed = { errno: -1, stdout: '', stderr: 'timeout', unconfirmed: true };
     timer = setTimeout(function () {
-      settle(sideEffect ? unconfirmed : { errno: -1, stdout: '', stderr: 'timeout' });
+      settle(singleDispatch ? unconfirmed : { errno: -1, stdout: '', stderr: 'timeout' });
     }, TIMEOUT_MS);
 
-    if (sideEffect) {
+    if (singleDispatch) {
       const transport = hostTransports.get(host) || cbNameExec;
       transport(host, cmd, setRelease, true).then(
         function (r) {
@@ -447,8 +447,8 @@ function parseJsonResult(result, required) {
 }
 
 // 执行一条固定命令并校验 JSON：概览轮询、历史页与会话详情共用同一套错误模型。
-function runJsonDoc(cmd, required) {
-  return run(cmd).then(function (result) {
+function runJsonDoc(cmd, required, options) {
+  return run(cmd, options).then(function (result) {
     return parseJsonResult(result, required);
   });
 }

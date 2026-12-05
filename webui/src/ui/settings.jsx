@@ -8,8 +8,10 @@ import {
   CMD_EXPORT_DB,
   CMD_EXPORT_JSON,
   copyText,
+  fmtFix,
   fmtInt,
   run,
+  runJsonDoc,
 } from '../core.js';
 
 const THEME_OPTIONS = [
@@ -293,6 +295,57 @@ function diagItem(t, diag, onCopy) {
     desc: t('settings_diag_desc'),
     control,
   };
+}
+
+function PowerObservation({ t }) {
+  const pending = useRef(false);
+  const [state, setState] = useState({ busy: false, rails: null });
+  function sample() {
+    if (pending.current) return;
+    pending.current = true;
+    setState({ busy: true, rails: null });
+    runJsonDoc(
+      '/data/adb/modules/CRecordEvolution/bin/batteryd power',
+      { rails: 'array' },
+      { singleDispatch: true }
+    ).then(({ doc }) => {
+      pending.current = false;
+      setState({
+        busy: false,
+        rails: (doc?.rails ?? []).filter(
+          (row) =>
+            typeof row?.rail === 'string' &&
+            Number.isSafeInteger(row.energy_uj) &&
+            row.energy_uj >= 0 &&
+            Number.isSafeInteger(row.duration_ms) &&
+            row.duration_ms > 0
+        ),
+      });
+    });
+  }
+  return (
+    <div class="diag-box">
+      <button type="button" id="sample-power" disabled={state.busy} onClick={sample}>
+        {t(state.busy ? 'power_busy' : 'power_sample')}
+      </button>
+      {state.rails?.length ? (
+        <dl class="power-rails" aria-live="polite">
+          {state.rails.map((row, i) => (
+            <div key={row.rail + i}>
+              <dt>{row.subsystem ? `${row.subsystem} · ${row.rail}` : row.rail}</dt>
+              <dd>
+                {fmtFix(row.energy_uj / 1000, 3)} mJ · {fmtFix(row.duration_ms / 1000, 2)} s
+              </dd>
+            </div>
+          ))}
+        </dl>
+      ) : state.rails ? (
+        <div class="diag-msg" role="status">
+          {t('power_unavailable')}
+        </div>
+      ) : null}
+    </div>
+  );
 }
 
 function AccentPicker({ t, accent, onModeChange, onColorChange }) {
@@ -613,7 +666,13 @@ function Settings(props) {
   const { exp, triggerExport } = useExport();
   const dataRows = dataItems(doc, channel, t);
   dataRows.push(exportItem(t, exp, triggerExport));
-  dataRows.push(diagItem(t, diag, copyDiag));
+  dataRows.push(diagItem(t, diag, copyDiag), {
+    key: 'power',
+    kind: 'stack',
+    title: t('power_title'),
+    desc: t('power_desc'),
+    control: <PowerObservation t={t} />,
+  });
   const deviceRows = deviceItems(doc, t);
   const sections = [
     { key: 'appearance', title: t('settings_appearance'), items: appearanceItems(props, t, lang) },

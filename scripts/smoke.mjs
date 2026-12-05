@@ -472,6 +472,7 @@ window.ksu = {
     var errno = 0;
     if (cmd.indexOf('batteryd json') >= 0) out = JSON.stringify(D.json);
     else if (cmd.indexOf('batteryd diag') >= 0) out = D.diag;
+    else if (cmd.indexOf('batteryd power') >= 0) out = JSON.stringify({ rails: window.__powerRails || [] });
     else if (cmd.indexOf('batteryd export') >= 0) {
       if (window.__crExportLost) return Promise.reject(new Error('result channel closed'));
       out = 'Export saved: export-smoke.db';
@@ -508,7 +509,8 @@ window.ksu = {
     setTimeout(function () {
       var fn = typeof cb === 'string' ? window[cb] : (typeof opts === 'function' ? opts : cb);
       if (typeof fn === 'function') fn(errno, out, errno ? (out || 'no file') : '');
-    }, cmd.indexOf('batteryd export') >= 0 ? 5000 : 15);
+    }, cmd.indexOf('batteryd export') >= 0 ||
+      (cmd.indexOf('batteryd power') >= 0 && window.__powerRails) ? 5000 : 15);
   }
 };
 `;
@@ -2250,6 +2252,23 @@ try {
     '设置：回执丢失显示结果未确认，导出没有重发'
   );
   check((await page.locator('#page_settings #diag').count()) === 1, '设置：诊断复制按钮');
+  await page.locator('#sample-power').click();
+  await page.getByText('No power rail data available', { exact: true }).waitFor();
+  check((await page.locator('.power-rails').count()) === 0, '设置：无电源轨数据时省略读数');
+  await page.evaluate(() => {
+    window.__powerRails = [
+      { rail: 'S2M_VDD_CPUCL2', subsystem: 'CPU', duration_ms: 2000, energy_uj: 12345 },
+    ];
+  });
+  await page.locator('#sample-power').click();
+  await page.locator('.power-rails').getByText('CPU · S2M_VDD_CPUCL2').waitFor();
+  check(
+    (await page.locator('.power-rails dd').innerText()) === '12.345 mJ · 2.00 s' &&
+      (await page.evaluate(
+        () => window.__crCommands.filter((cmd) => cmd.includes('batteryd power')).length
+      )) === 2,
+    '设置：显示电源轨能耗和测量时长，慢回执不重发'
+  );
   await page.locator('#diag').evaluate((el) => el.scrollIntoView({ block: 'center' }));
   await page.click('#page_settings #diag');
   await page.waitForSelector('#page_settings #diag-status', { timeout: 5000 });

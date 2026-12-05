@@ -2642,7 +2642,7 @@ button#refresh:disabled {
   flex-direction: column;
   gap: var(--space-sm);
 }
-button#diag {
+.diag-box > button {
   width: 100%;
   transition: transform var(--motion-fast) var(--motion-ease);
   background: var(--btn);
@@ -2655,12 +2655,28 @@ button#diag {
   font-family: inherit;
   cursor: pointer;
 }
-button#diag:hover:not(:disabled) {
+.diag-box > button:hover:not(:disabled) {
   background: var(--btn-hover);
 }
-button#diag:disabled {
+.diag-box > button:disabled {
   opacity: 0.55;
   cursor: default;
+}
+.power-rails {
+  margin: 0;
+  font-size: var(--text-label);
+}
+.power-rails > div {
+  padding: var(--space-sm) 0;
+  border-bottom: 1px solid var(--border);
+}
+.power-rails dt {
+  overflow-wrap: anywhere;
+}
+.power-rails dd {
+  margin: 0;
+  color: var(--mute);
+  font-variant-numeric: tabular-nums;
 }
 .diag-msg {
   font-size: var(--text-label);
