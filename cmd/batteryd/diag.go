@@ -57,6 +57,8 @@ type diagInput struct {
 	// Cells 电池拓扑识别（物理电芯数 / 电压上报口径），Supply 当前电池设备目录。
 	Cells  CellInfo
 	Supply string
+	// Nodes 按内核属性名记录生产读取路径；Supply 只是首选设备目录。
+	Nodes map[string]string
 	// Battery 电池档案摘要（换电池后才有）；空串时整行省略。
 	Battery string
 
@@ -116,8 +118,12 @@ func (a *app) diagInput() diagInput {
 		Now:          time.Now().Unix(),
 		Loc:          localNow().Location(),
 	}
-	// 实时节点：全部走固定 power_supply/battery 路径，避免诊断时做全树扫描。
-	in.Status = a.diagReadText("status")
+	// 实时值复用生产读入口，各节点独立解析并记录路径。
+	status, _ := a.readLiveText("status")
+	switch status {
+	case "Charging", "Discharging", "Not charging", "Full", "Unknown":
+		in.Status = status
+	}
 	in.Cap = a.diagReadInt("capacity")
 	in.VoltageUV = a.diagReadInt("voltage_now")
 	in.CounterUAh = a.diagReadInt("charge_counter")
@@ -135,6 +141,14 @@ func (a *app) diagInput() diagInput {
 		}
 		uah := normCounterUAh(*in.CounterUAh, full, capPct)
 		in.CounterUAh = &uah
+	}
+	// 启动时经 FindNode 探测设计容量候选，路径尚未进入 app 的节点缓存。
+	_, _ = a.nodePath("charge_full_design")
+	in.Nodes = make(map[string]string, len(diagNodeNames))
+	for _, name := range diagNodeNames {
+		if path := a.nodePaths[name]; path != "" {
+			in.Nodes[name] = path
+		}
 	}
 	if sessions, err := a.st.RecentSessions(3); err == nil {
 		in.Sessions = sessions
@@ -167,23 +181,18 @@ func (a *app) diagInput() diagInput {
 	return in
 }
 
-// diagReadInt 只读固定 /sys/class/power_supply/battery/<name>；不做 FindNode 回退，
-// 保证诊断一次点击最多几个文件读，不会因节点缺失全树扫 /sys。
+// diagNodeNames 限定诊断输出的节点，并固定显示顺序。
+var diagNodeNames = [...]string{
+	"status", "capacity", "current_now", "voltage_now", "temp", "charge_counter",
+	"charge_full", "charge_full_design", "cycle_count",
+}
+
 func (a *app) diagReadInt(name string) *int64 {
-	path := filepath.Join(defaultPowerSupplyBase, "battery", name)
-	v, err := a.fs.ReadInt(path)
+	v, err := a.readIntNode(name)
 	if err != nil {
 		return nil
 	}
 	return &v
-}
-
-func (a *app) diagReadText(name string) string {
-	data, err := os.ReadFile(filepath.Join(defaultPowerSupplyBase, "battery", name))
-	if err != nil {
-		return ""
-	}
-	return diagClean(string(data), diagFieldMax)
 }
 
 // diagAllowedProps 是诊断允许读取的设备属性白名单。只列非唯一标识；序列号 /
@@ -342,7 +351,7 @@ func renderDiag(in diagInput) string {
 	line("device=%s %s (%s)", orDash(in.Manufacturer), orDash(in.Model), orDash(in.Device))
 	supply := "—"
 	if in.Supply != "" {
-		supply = filepath.Base(in.Supply)
+		supply = diagClean(filepath.Base(in.Supply), diagFieldMax)
 	}
 	line("supply=%s %s", supply, in.Cells.DiagNote())
 	if in.Battery != "" {
@@ -372,6 +381,11 @@ func renderDiag(in diagInput) string {
 	// 分歧时出现，正常设备的诊断输出保持原样。
 	if in.DesignNote != "" {
 		line("design=%s", in.DesignNote)
+	}
+	for _, name := range diagNodeNames {
+		if path := in.Nodes[name]; path != "" {
+			line("node.%s=%q", name, path)
+		}
 	}
 	for _, s := range in.Sessions {
 		line("%s", diagSessionLine(s, in.Loc))
@@ -421,8 +435,7 @@ func diagCalibLine(c *CalibInfo) string {
 		cand = "x" + strconv.FormatFloat(*c.CandScale, 'f', -1, 64) +
 			fmt.Sprintf("(%d/%d)", *c.CandN, curScaleConfirmSessions)
 	}
-	return fmt.Sprintf("%s %s anchor=%s ver=%s cand=%s I_node=%s cc_node=%s",
-		scale, orDash(c.Unit), anchor, ver, cand, orDash(c.CurrentNode), orDash(c.CounterNode))
+	return fmt.Sprintf("%s %s anchor=%s ver=%s cand=%s", scale, orDash(c.Unit), anchor, ver, cand)
 }
 
 func diagLiveLine(in diagInput) string {

@@ -18,8 +18,6 @@ var ErrNodeNotFound = device.ErrNodeNotFound
 
 const batterySupplyFile = device.BatterySupplyFile
 
-const defaultPowerSupplyBase = "/sys/class/power_supply"
-
 // readBatterySupplyPref 读取 data/battery_supply 厂商兼容配置。
 func readBatterySupplyPref(dataDir string) string { return device.ReadBatterySupplyPref(dataDir) }
 
