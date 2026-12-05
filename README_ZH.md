@@ -74,12 +74,13 @@ WebUI 四页（概览 / 健康 / 历史 / 设置）一览。截图中的电池�
 - **健康度为何超过 100%？** 实际满充容量可能高于标称设计容量。
 - **多久能看到估算？** 通常需要几天积累有效会话。ML 版从 30 次有效会话起体现差异。
 - **换电池怎么办？** 执行 `batteryd battery new --yes` 建立新学习档案，旧历史仍可查阅。
+- **会话曲线为什么会断开？** 缺少读数或采样中断较久时，曲线会留空。确认读到零电流时仍显示 0 A，电压可用时也显示 0 W。旧记录曾用零表示部分缺测，无法确认来源的旧零值按缺测处理。
 
 ## 从源码构建
 
 ```sh
 pnpm install --frozen-lockfile
-pnpm run verify   # 构建 + 离线扫描 + 60KB gzip 上限
+pnpm run verify   # 构建 + 离线扫描 + 64 KiB gzip 上限
 
 go test ./... -count=1
 CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -trimpath -ldflags "-s -w" -o bin/batteryd ./cmd/batteryd

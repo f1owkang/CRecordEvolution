@@ -74,12 +74,13 @@ Health is estimated full-charge capacity divided by design capacity on the same 
 - **Why can health exceed 100%?** Actual full-charge capacity can exceed the rated design capacity.
 - **How soon will I see an estimate?** Usually after a few days of valid sessions. The ML build starts to diverge after 30 valid sessions.
 - **What if I replace the battery?** Run `batteryd battery new --yes` to start a new learning profile. Earlier history remains available.
+- **Why are there gaps in session curves?** Missing readings and long sampling interruptions leave gaps. A confirmed zero current still appears as 0 A and, when voltage is available, 0 W. Earlier records stored some missing current readings as zero, so an older zero without confirmation is treated as missing.
 
 ## Build from source
 
 ```sh
 pnpm install --frozen-lockfile
-pnpm run verify   # build + offline scan + 60KB gzip ceiling
+pnpm run verify   # build + offline scan + 64 KiB gzip ceiling
 
 go test ./... -count=1
 CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -trimpath -ldflags "-s -w" -o bin/batteryd ./cmd/batteryd
