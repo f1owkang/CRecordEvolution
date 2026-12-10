@@ -52,7 +52,7 @@ func (s SysFS) devicesRoot() string {
 var (
 	batteryOnlyNodes = []string{
 		"capacity", "charge_full", "charge_full_design", "charge_counter",
-		"temp", "health", "cycle_count",
+		"temp", "health", "cycle_count", "battery_cycle",
 	}
 	sharedPowerNodes = []string{"status", "current_now", "voltage_now", "voltage_max", "voltage_min"}
 )
