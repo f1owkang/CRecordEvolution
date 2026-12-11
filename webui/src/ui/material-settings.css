@@ -1,0 +1,66 @@
+#page_settings md-outlined-card {
+  display: block;
+  flex: none;
+}
+
+#page_settings md-list-item [slot='headline'],
+#page_settings md-list-item [slot='supporting-text'] {
+  overflow-wrap: anywhere;
+}
+
+.md-setting-value {
+  max-width: min(50vw, 240px);
+  color: var(--dim);
+  text-align: end;
+  overflow-wrap: anywhere;
+}
+
+#page_settings .settings-title {
+  margin: 0;
+  padding: 0 var(--space-sm);
+  color: var(--md-sys-color-on-surface);
+  font-size: 16px;
+  line-height: 24px;
+}
+
+#page_settings [data-section='appearance'] > md-outlined-card {
+  display: grid;
+  gap: var(--space-md);
+  padding: var(--space-lg);
+}
+
+.md-setting-field {
+  display: grid;
+  gap: var(--space-sm);
+  min-width: 0;
+}
+
+.md-setting-field md-outlined-select {
+  width: 100%;
+  min-width: 0;
+}
+
+.md-setting-field.has-supporting {
+  padding-bottom: var(--space-xs);
+}
+
+#page_settings .md-setting-switch {
+  --md-list-item-leading-space: 0px;
+  --md-list-item-trailing-space: 0px;
+}
+
+.set-action-item {
+  display: grid;
+  gap: var(--space-sm);
+  padding: var(--space-lg);
+}
+
+#page_settings .accent-custom md-outlined-text-field {
+  width: min(100%, 200px);
+}
+
+#page_settings .settings-action md-filled-button,
+#page_settings .export-actions > :last-child {
+  width: 100%;
+  grid-column: 1 / -1;
+}

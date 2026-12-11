@@ -1,0 +1,43 @@
+:root {
+  --md-ref-typeface-brand: var(--ui-font);
+  --md-ref-typeface-plain: var(--ui-font);
+  /* 焦点环跟随强调色：Material 默认回退 #625b71 在深色卡面上只有约 2.5:1。 */
+  --md-focus-ring-color: var(--accent);
+  --md-sys-color-primary: var(--btn);
+  --md-sys-color-on-primary: var(--btn-fg);
+  --md-sys-color-secondary-container: var(--chip-sel-bg);
+  --md-sys-color-on-secondary-container: var(--chip-sel-fg);
+  --md-sys-color-surface: var(--card);
+  --md-sys-color-surface-container: var(--nav-bg);
+  --md-sys-color-surface-container-high: var(--chip);
+  --md-sys-color-surface-container-highest: var(--chip);
+  --md-sys-color-on-surface: var(--fg);
+  --md-sys-color-on-surface-variant: var(--dim);
+  --md-sys-color-outline: var(--mute);
+  --md-sys-color-outline-variant: var(--border);
+  --md-sys-color-error: var(--err-fg);
+}
+
+.hist-toolbar md-outlined-segmented-button-set {
+  align-self: center;
+}
+
+/* app.css 的全局 reset（`*{margin:0;padding:0}`）会命中 md-* 宿主元素，
+   把 Material 按钮写在 `:host` 上的左右文字留白一起抹掉——窄按钮的文字会贴到
+   描边上（趋势页“View session”就是）。这里按组件自己的变量恢复；其余组件
+   的内边距都在 shadow DOM 内部（或写在 `.touch` 覆盖层上），不受影响。 */
+md-filled-button,
+md-filled-tonal-button,
+md-outlined-button,
+md-text-button {
+  padding-inline: var(--_leading-space, 24px) var(--_trailing-space, 24px);
+}
+
+md-outlined-button.load-more {
+  width: 100%;
+}
+/* 卡片里的可点行沿用卡片圆角：按压态（ripple 与 hover 状态层）和卡片形状一致，
+   不会在卡片圆角处露出直角。 */
+md-outlined-card md-list-item {
+  border-radius: var(--radius-md);
+}
