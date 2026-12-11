@@ -69,6 +69,8 @@ function fmtTs(lang, ts, seconds = false) {
   return pad(d.getMonth() + 1) + '-' + pad(d.getDate()) + ' ' + time;
 }
 
+// 起止两端的连接符用 en dash，两端各留空格；不用 hyphen-minus（在数字之间会被
+// 读成减号，「Dec 9-Dec 11」看着像一道减法），也不用 ~（那是摇量程的写法）。
 function fmtRange(lang, startTs, endTs) {
   if (!startTs) return '--';
   if (!endTs) return fmtTs(lang, startTs);
@@ -116,7 +118,7 @@ function fmtRange(lang, startTs, endTs) {
       pad(b.getHours()) +
       ':' +
       pad(b.getMinutes());
-  return zhHead + '~' + zhTail;
+  return zhHead + ' – ' + zhTail;
 }
 
 function fmtInt(v) {
@@ -652,6 +654,8 @@ const PALETTE_CONTRAST_TOKENS = [
   ['--purple', '--tertiary'],
   ['--orange', '--secondary'],
   ['--rest-dot', '--onSurface'],
+  ['--state-ok', '--primary'],
+  ['--state-warn', '--tertiary'],
 ];
 const PALETTE_MIN_CONTRAST = 4.5;
 
@@ -686,11 +690,9 @@ function applyPaletteContrast(root) {
 }
 
 // 未选中柱的低强调色：由 --accent 朝 --card 混合到低强调档位。深色/纯黑主题
-// 压到 3:1 下限（再暗就会融进卡片底）；浅色主题用更淡的 container 色调
-// （1.8:1），让选中柱的深色成为唯一焦点，未选中柱退成背景层——无选中时仍全部
-// 用满色系列色，所以默认状态的数据可读性不受影响。
+// 压到 3:1 下限（再暗就会融进卡片底）；浅色主题也用 3:1——此前的 1.8:1 低于
+// MD3 非文本图形 3:1 的下限，浅色卡面上的未选中柱几乎看不见。
 const CHART_DIM_MIN_CONTRAST = 3;
-const CHART_DIM_MIN_CONTRAST_LIGHT = 1.8;
 
 function applyAccent(root, scheme, preference) {
   const seed = accentSeed(preference);
@@ -715,9 +717,7 @@ function applyChartDim(root) {
   const cs = getComputedStyle(root);
   const bg = paletteColorValue(cs, ['--card', '--surfaceContainer', '--background']);
   const accent = paletteColorValue(cs, ['--accent']);
-  const light = root.getAttribute('data-scheme') === 'light';
-  const min = light ? CHART_DIM_MIN_CONTRAST_LIGHT : CHART_DIM_MIN_CONTRAST;
-  const dim = dimToContrast(accent, bg, min);
+  const dim = dimToContrast(accent, bg, CHART_DIM_MIN_CONTRAST);
   if (dim) root.style.setProperty('--chart-dim', dim);
   else root.style.removeProperty('--chart-dim');
 }

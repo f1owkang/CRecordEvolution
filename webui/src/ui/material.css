@@ -8,6 +8,7 @@
   --md-sys-color-secondary-container: var(--chip-sel-bg);
   --md-sys-color-on-secondary-container: var(--chip-sel-fg);
   --md-sys-color-surface: var(--card);
+  --md-sys-color-surface-container-low: var(--card);
   --md-sys-color-surface-container: var(--nav-bg);
   --md-sys-color-surface-container-high: var(--chip);
   --md-sys-color-surface-container-highest: var(--chip);

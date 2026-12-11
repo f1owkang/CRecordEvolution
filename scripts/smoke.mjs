@@ -110,15 +110,20 @@ async function navStyle(page) {
   });
 }
 
-// 卡片表面：浅色用柔和双层阴影，深色靠表面色阶，纯黑补描边（不再用 Material
-// elevation 的 2px spread 环，浅色下它看起来像一圈描边）。
+// 卡片表面按 MD3 cards：outlined / filled card 都是 elevation level 0——用
+// surface-container 色阶 + 1dp outline-variant 描边表达，不投阴影（阴影只给菜单、
+// 弹层这类真正浮起的层）；纯黑模式下描边换成 --outline 保证 3:1 可辨。
 async function cardSurface(page) {
   return page.evaluate(() => {
     const card = document.querySelector('#page_overview md-outlined-card.hero');
     const outline = card.shadowRoot.querySelector('.outline');
+    const style = getComputedStyle(card);
     return {
-      shadow: getComputedStyle(card).boxShadow,
+      shadow: style.boxShadow,
       outlined: getComputedStyle(outline).borderTopColor !== 'rgba(0, 0, 0, 0)',
+      scheme: document.documentElement.getAttribute('data-scheme'),
+      bg: getComputedStyle(document.documentElement).getPropertyValue('--bg').trim(),
+      card: getComputedStyle(document.documentElement).getPropertyValue('--card').trim(),
     };
   });
 }
@@ -1115,10 +1120,17 @@ try {
     '历史：切换、时间范围、类型排成一行且完整可见',
     JSON.stringify(toolbarLayout)
   );
+  // 按钮的可读名称必须带上当前值（读屏只读名称，紧凑写法本身没有语义）；
+  // 值随语言变化，所以断言「以标签开头、包含当前值」。
+  const daysName = await page.locator('#hist_days_select').getAttribute('aria-label');
+  const filterName = await page.locator('#hist_filter_select').getAttribute('aria-label');
   check(
-    (await page.locator('#hist_days_select').getAttribute('aria-label')) === 'Time range' &&
-      (await page.locator('#hist_filter_select').getAttribute('aria-label')) === 'Record type',
-    '历史：筛选按钮 aria-label'
+    daysName.startsWith('Time range') &&
+      daysName.includes('30') &&
+      filterName.startsWith('Record type') &&
+      filterName.includes('All'),
+    '历史：筛选按钮 aria-label 带当前值',
+    JSON.stringify({ daysName, filterName })
   );
   check(
     (await page.locator('#hist_days_select').innerText()).includes('30') &&
@@ -1137,6 +1149,8 @@ try {
   );
   // 触控目标按布局高度（offsetHeight）量：getBoundingClientRect 会被 :active 的
   // scale(0.97) 与切页淡入 transform 影响，不能用测量值断言实际布局尺寸。
+  // 紧凑下拉的视觉高度是 40dp（M3 轮廓按钮），命中区由 ::before 补到 48dp，
+  // 所以这里量「视觉盒 + 伪元素命中盒」取较大者。
   const targets = await page.evaluate(
     () =>
       new Promise((resolve) => {
@@ -1144,9 +1158,11 @@ try {
         requestAnimationFrame(() =>
           requestAnimationFrame(() => {
             const select = document.querySelector('#hist_days_select');
+            const hit = select ? parseFloat(getComputedStyle(select, '::before').height) : 0;
             const seg = document.querySelector('#hist_mode_seg md-outlined-segmented-button');
             resolve({
-              select: select?.offsetHeight ?? 0,
+              select: Math.max(select?.offsetHeight ?? 0, hit || 0),
+              visual: select?.offsetHeight ?? 0,
               seg: seg ? seg.offsetHeight : 0,
             });
           })
@@ -1154,8 +1170,8 @@ try {
       })
   );
   check(
-    targets.select >= 44 && targets.seg >= 40,
-    '历史：下拉与分段触控目标 ≥40px',
+    targets.select >= 44 && targets.seg >= 40 && targets.visual === 40,
+    '历史：下拉命中区 48dp、分段触控目标 ≥40px',
     JSON.stringify(targets)
   );
   const historyToggles = page.locator('#page_history .tl-toggle');
@@ -2116,8 +2132,8 @@ try {
   check(true, '设置：切换浅色主题');
   const lightSurface = await cardSurface(page);
   check(
-    lightSurface.shadow !== 'none' && !lightSurface.outlined,
-    '卡片：浅色主题用一级阴影承托，不画描边',
+    lightSurface.shadow === 'none' && lightSurface.outlined && lightSurface.scheme === 'light',
+    '卡片：elevation 0，描边勾勒、无阴影（MD3 cards）',
     JSON.stringify(lightSurface)
   );
   await selectOption(page, 'theme_seg', 'dark');
@@ -2125,8 +2141,12 @@ try {
   check(true, '设置：切换深色主题');
   const darkSurface = await cardSurface(page);
   check(
-    darkSurface.shadow === 'none' && !darkSurface.outlined,
-    '卡片：深色主题靠表面色阶区分，不画阴影与描边',
+    darkSurface.shadow === 'none' &&
+      darkSurface.outlined &&
+      darkSurface.scheme === 'dark' &&
+      darkSurface.card !== lightSurface.card &&
+      darkSurface.bg !== lightSurface.bg,
+    '卡片：深色主题靠表面色阶与描边区分，不投阴影',
     JSON.stringify(darkSurface)
   );
   // 卡片阴影画在内部 md-elevation 子元素上：卡片自身或任一祖先的 paint containment
@@ -2285,7 +2305,7 @@ try {
     custom['--accent'] !== '#ffffff' &&
       contrastRatio(custom['--accent'], custom['--card']) >= 4.5 &&
       contrastRatio(custom['--btn-fg'], custom['--btn']) >= 4.5 &&
-      contrastRatio(custom['--chart-dim'], custom['--card']) >= 1.8,
+      contrastRatio(custom['--chart-dim'], custom['--card']) >= 3,
     '设置：自定义低对比色在浅色主题自动调整',
     JSON.stringify(custom)
   );

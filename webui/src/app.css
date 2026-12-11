@@ -45,6 +45,20 @@ button {
   -webkit-appearance: none;
   appearance: none;
 }
+/* 中文断行：允许在 CJK 之间折行，避免长串中文被当成一个「词」整体挤出容器。
+   word-break 用 normal，只有 URL/路径（带 `/`、`.`）才会被拆开。 */
+:lang(zh) {
+  line-break: strict;
+  overflow-wrap: break-word;
+}
+button,
+.navitem,
+.dock-inner {
+  /* MD3 导航元素不响应文字选择（长按出选择柄会打断翻页手势）。只放行这两个属性：
+     全站 user-select:none 会挡住设置页里路径/诊断文本的复制。 */
+  -webkit-user-select: none;
+  user-select: none;
+}
 /* 键盘焦点：自定义可交互节点也要有可见焦点环（Material Web 内部控件用
    md-focus-ring；这里覆盖图表、可滚动面板、自绘可点区域）。 */
 button:focus-visible,
@@ -53,6 +67,9 @@ button:focus-visible,
   outline: 2px solid var(--accent);
   outline-offset: -2px;
 }
+/* 状态色：--state-ok 与 --state-warn 是状态/数据语义色（实测、存疑），
+   与 --err-fg（错误）分开——MD3 里 error 角色只用于错误，不能用它标普通状态。
+   纯文本状态还要求 ≥4.5:1，原有橙/绿/蓝在浅色卡面上偏亮，这里按主题分别取值。 */
 :root {
   color-scheme: dark;
   --ui-font:
@@ -69,24 +86,27 @@ button:focus-visible,
   --radius-lg: 16px;
   --radius-xl: 24px;
   --radius-sheet: 32px;
-  /* 排版档位：对应 MD3 类型梯度，所有 font-size/font-weight 只引用档位，
-     不再写裸 px。新增文案先落到最接近的档位，确有必要才加档。 */
-  --text-micro: 11px; /* 图例、轴标签：极窄空间下的最小可读档 */
-  --text-label: 12px; /* label-medium：标签、时间、徽章、说明 */
-  --text-body: 14px; /* body-medium：正文、元信息、错误与空态 */
-  --text-body-lg: 16px; /* body-large：强调正文、卡片数值、分组标题 */
-  --text-title: 18px; /* title：卡片主数值、不可用提示 */
-  --text-value: 24px; /* headline-small：指标格与弹层主读数 */
+  /* 排版档位：逐项对齐 MD3 baseline type scale（size / line-height / weight /
+     tracking）。所有 font-size/font-weight 只引用档位，不再写裸 px；新增文案先落到
+     最接近的档位，确有必要才加档。档位与 M3 角色的对应写在每条注释里。 */
+  --text-micro: 11px; /* label-small 11/16 字面：图例、轴标签等极窄空间的辅助文字 */
+  --text-label: 12px; /* label-medium 12/16：标签、时间、徽章 */
+  --text-body: 14px; /* body-medium 14/20：正文、元信息 */
+  --text-body-lg: 16px; /* body-large 16/24：说明、错误与提示 */
+  --text-title: 16px; /* title-medium 16/24：行标题、弹层标题 */
+  --text-title-lg: 18px; /* title：内部次级标题 */
+  --text-value: 24px; /* headline-small 24/32：指标格与弹层主读数 */
   --text-hero-unit: 26px; /* 与 48px 主读数成对的单位 */
-  --text-headline: 28px; /* headline-medium：页面标题 */
-  --text-display-sm: 36px; /* 次读数：当前电量百分比 */
-  --text-display: 48px; /* 主读数：健康度百分比 */
+  --text-headline: 28px; /* headline-medium 28/36：页面标题 */
+  --text-display-sm: 36px; /* display-small 36/44：次读数（当前电量） */
+  --text-display: 48px; /* 介于 display-medium 45 与 display-large 57 之间的专用主读数 */
   --weight-regular: 400;
   --weight-medium: 500;
-  --weight-semibold: 600;
+  --weight-semibold: 600; /* 不在 M3 字重档内：只用于自绘数据读数（图表/指标数值） */
   --weight-bold: 700;
+  /* M3 行高是固定值（16/20/24/32/36/44），换成无单位倍数才能随字号缩放。 */
   --leading-tight: 1.2; /* 大数字与单行标题 */
-  --leading-snug: 1.35; /* 单行元信息 */
+  --leading-snug: 1.33; /* 16/24 撑满的 label-body 单行 */
   --leading-body: 1.5; /* 会换行的正文、说明、错误与提示 */
   /* 层级：底栏 > 错误横幅 > 顶栏 > 状态栏底色；页内局部层一律用 --z-local。 */
   --z-statusbar: 59;
@@ -94,12 +114,18 @@ button:focus-visible,
   --z-banner: 70;
   --z-dock: 80;
   --z-local: 1;
+  /* 页内浮层：遮罩在下、下拉菜单在上，都低于顶栏/底栏（浮层不得盖住导航）。 */
+  --z-scrim: 30;
+  --z-menu: 31;
   --touch-target: 48px;
   --motion-fast: 120ms;
   --motion-normal: 200ms;
   --motion-ease: cubic-bezier(0.2, 0, 0, 1);
   --motion-press-scale: 0.97;
   --motion-sheet-offset: 12px;
+  /* MD3 outline：1dp 的组件描边（下拉按钮、未填充输入框）。与 --border（分隔线 /
+     outline-variant）分开——描边是图形，要 3:1，分隔线只需可见。 */
+  --outline: #6e7681;
   /* 数据语义色与界面主题色分离：主题色可随宿主变化，数据含义保持稳定。 */
   --data-charge: var(--accent);
   --data-discharge: var(--orange);
@@ -144,6 +170,10 @@ button:focus-visible,
   --purple: #d2a8ff;
   --orange: #ffa657;
   --rest-dot: #e6edf3;
+  /* 状态文字色（≥4.5:1 对 --card / --chip）。 */
+  --state-ok: #56d364;
+  --state-warn: #ffb877;
+  --warn-soft-bg: rgba(255, 184, 119, 0.14);
 
   /* 选中态与底栏的角色 token：内置主题沿用原配色，Material You 下换成
      M3 规范角色（segmented selected = secondaryContainer，导航栏激活指示器 =
@@ -153,7 +183,7 @@ button:focus-visible,
   --chip-sel-bg: var(--accent-soft-bg);
   --chip-sel-bd: var(--accent-soft-bd);
   --chip-sel-fg: var(--accent);
-  --nav-bg: var(--card);
+  --nav-bg: var(--chip);
   --nav-ind-bg: var(--accent-soft-bg);
   --nav-ind-bd: var(--accent-soft-bd);
   --nav-ind-fg: var(--accent);
@@ -193,6 +223,7 @@ html[data-theme='light'] {
   --chip: #eef2f7;
   --border: #d0d7de;
   --border-soft: #eaeef2;
+  --outline: #6e7781;
   --hero-border: #cfe0d6;
   --accent: #1a7f37;
   --accent-soft-bg: rgba(26, 127, 55, 0.1);
@@ -212,6 +243,9 @@ html[data-theme='light'] {
   --purple: #8250df;
   --orange: #bc4c00;
   --rest-dot: #1f2328;
+  --state-ok: #116329;
+  --state-warn: #8a3d00;
+  --warn-soft-bg: rgba(138, 61, 0, 0.1);
 }
 /* AMOLED 纯黑：独立开关（cre_amoled）只在深色主题上叠底色，
    浅色与 auto 解析为浅色时保持原样；不重排档位、不新增主题常量。 */
@@ -241,10 +275,11 @@ html[data-theme='my'] {
   --dim: var(--onSurfaceVariant, #9fb3c8);
   --mute: var(--onSurfaceVariant, #8b949e);
   --faint: var(--onSurfaceVariant, #8b949e);
-  --card: var(--surfaceContainer, #151a23);
+  --card: var(--surfaceContainerLow, #11161d);
   --chip: var(--surfaceContainerHigh, #1b2230);
   --border: var(--outlineVariant, #232a36);
   --border-soft: var(--outlineVariant, #1d242f);
+  --outline: var(--outline, #6e7681);
   --hero-border: var(--outlineVariant, #23303c);
   --accent: var(--primary, #4ade80);
   --accent-soft-bg: rgba(74, 222, 128, 0.12);
@@ -264,6 +299,11 @@ html[data-theme='my'] {
   --purple: var(--tertiary, #d2a8ff);
   --orange: var(--secondary, #ffa657);
   --rest-dot: var(--onSurface, #e6edf3);
+  /* 状态色直接取宿主 M3 角色：primary 标「实测/已采信」，tertiary 标「存疑」，
+     都不借用 error。宿主下发的角色不保证对比度，由 applyPaletteContrast 纠偏。 */
+  --state-ok: var(--primary, #56d364);
+  --state-warn: var(--tertiary, #ffb877);
+  --warn-soft-bg: rgba(148, 108, 88, 0.14);
   /* M3 选中态：浅色调色板也是 secondaryContainer，避免用 surfaceContainer
      当选中底色时与背景太接近（视觉上像没选中）。 */
   --sel-bg: var(--secondaryContainer, #cce8ea);
@@ -286,6 +326,7 @@ html[data-theme='my'] {
     --blue-soft-bd: color-mix(in srgb, var(--tertiary, #79c0ff) 35%, transparent);
     --err-bg: color-mix(in srgb, var(--error, #f87171) 10%, transparent);
     --err-bd: color-mix(in srgb, var(--error, #f87171) 35%, transparent);
+    --warn-soft-bg: color-mix(in srgb, var(--tertiary, #ffb877) 16%, transparent);
     --btn-hover: color-mix(in srgb, var(--primary, #238636) 88%, var(--onPrimary, #fff));
   }
 }
@@ -338,6 +379,15 @@ body {
   background: var(--bg);
   scroll-snap-type: x mandatory;
   scrollbar-width: none;
+  /* 横向翻页由原生滚动承担；组件内部的横向手势（采样时间滑块的拖动、底栏拖动、
+     已选图表上的 seekbar 式拖动）要优先于翻页，否则拖滑块会连带翻页。touch-action
+     只能在滚动容器自己身上生效，写在 md-slider 上是无效的。 */
+  touch-action: pan-y;
+}
+#app.is-single {
+  overflow-x: hidden;
+  scroll-snap-type: none;
+  touch-action: auto;
 }
 #app::-webkit-scrollbar {
   width: 0;
@@ -428,19 +478,22 @@ html[data-scrolled='1'] .topbar-bg {
   align-items: center;
   min-width: 0;
   padding: 0 calc(16px + var(--inset-right)) 0 calc(16px + var(--inset-left));
+  /* headline-medium 28/36。 */
   font-size: var(--text-headline);
-  line-height: 1.2;
-  font-weight: var(--weight-bold);
-  letter-spacing: 0.2px;
+  line-height: 36px;
+  font-weight: var(--weight-regular);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
   transform-origin: left center;
 }
+/* 图标一律按 MD3 iconography 的 24dp 标准尺寸渲染（图标在 SVG 内已带 24dp
+   keyline 留白，缩放只改外框，不改笔画）。列表/按钮里的行内图标由各自规则降档
+   （M3 按钮默认 20dp）。 */
 .icon {
   display: block;
-  width: 19px;
-  height: 19px;
+  width: 24px;
+  height: 24px;
   flex: none;
   background-color: currentColor;
   -webkit-mask-position: center;
@@ -525,18 +578,19 @@ html[data-scrolled='1'] .topbar-bg {
 /* 概览主卡徽章：实测估算 / 内核满充两种口径 */
 .badge {
   font-size: var(--text-label);
-  font-weight: var(--weight-semibold);
+  font-weight: var(--weight-medium);
   color: var(--mute);
 }
+/* 状态徽章用 primary/tertiary 语义色，不用 error 也不用图表系列色。 */
 .badge.meas {
-  color: var(--accent);
+  color: var(--state-ok);
 }
 .badge.kernel {
-  color: var(--blue);
+  color: var(--mute);
 }
-/* 存疑用橙色提示但不报警：数据仍可读，只是互检不一致 */
+/* 存疑用 tertiary 提示但不报警：数据仍可读，只是互检不一致 */
 .badge.warn {
-  color: var(--orange);
+  color: var(--state-warn);
 }
 /* 不可用/已过期：中性灰，不制造红色告警 */
 .badge.muted {
@@ -589,12 +643,18 @@ html[data-scrolled='1'] .topbar-bg {
   justify-content: space-between;
   align-items: center;
   gap: var(--space-sm);
-  color: var(--mute);
+  color: var(--fg);
   font-size: var(--text-body);
+  line-height: 20px;
 }
+/* 主卡标题与其它卡片标题同一档（title-medium 16/24 Medium），颜色用 on-surface。 */
 .overview-cards h2 {
   margin-right: auto;
   font: inherit;
+  font-size: var(--text-title);
+  font-weight: var(--weight-medium);
+  line-height: 24px;
+  color: var(--fg);
 }
 .hero dl {
   grid-template-columns: 1fr;
@@ -620,31 +680,34 @@ html[data-scrolled='1'] .topbar-bg {
 }
 .hero-line {
   font-size: var(--text-display);
-  font-weight: var(--weight-bold);
-  line-height: 1.05;
+  font-weight: var(--weight-regular);
+  line-height: var(--leading-tight);
   color: var(--accent);
 }
 .hero-line .unit {
   font-size: var(--text-hero-unit);
-  font-weight: var(--weight-semibold);
+  font-weight: var(--weight-medium);
   margin-left: 4px;
 }
 .sub {
   margin-top: 8px;
   font-size: var(--text-body);
+  line-height: 20px;
   color: var(--dim);
 }
-/* 主卡内、容量行下方的估算解释行（样本/来源/更新时间/质量）；缺失时不渲染 */
+/* 主卡内、容量行下方的估算解释行（样本/来源/更新时间/质量）；缺失时不渲染。
+   11px 的 label-small 行高只有 16px，正文语义的说明文字要按 8 的倍数放大。 */
 .hero-meta {
   margin-top: 4px;
   font-size: var(--text-micro);
-  line-height: 1.45;
+  line-height: 16px;
   color: var(--mute);
 }
 /* 主卡内、容量行下方的紧凑温度行；缺失时整行不渲染 */
 .hero-temp {
   margin-top: 6px;
   font-size: var(--text-label);
+  line-height: 16px;
   color: var(--mute);
 }
 
@@ -659,9 +722,10 @@ html[data-scrolled='1'] .topbar-bg {
 .health-card .ptitle {
   padding: 0;
   color: var(--fg);
-  font-size: var(--text-body-lg);
-  font-weight: var(--weight-semibold);
-  line-height: 1.35;
+  /* title-medium 16/24。 */
+  font-size: var(--text-title);
+  font-weight: var(--weight-medium);
+  line-height: 24px;
 }
 .health-card-head {
   display: flex;
@@ -676,8 +740,11 @@ html[data-scrolled='1'] .topbar-bg {
 .health-sparkline {
   margin-top: var(--space-lg);
 }
+/* 蓝色（= host --tertiary）只用于图形与数据系列。这里的 strong 是数据读数，
+   用数据系列色，不用主强调色（主色留给「当前值/选中的那一条」）。 */
 .health-sparkline strong {
-  color: var(--accent);
+  color: var(--data-capacity);
+  font-weight: var(--weight-medium);
 }
 .health-sparkline .chart svg {
   height: 72px;
@@ -742,7 +809,8 @@ html[data-scrolled='1'] .topbar-bg {
 .health-archive-value {
   color: var(--fg);
   font-size: var(--text-value);
-  font-weight: var(--weight-semibold);
+  font-weight: var(--weight-medium);
+  line-height: 32px;
   font-variant-numeric: tabular-nums;
 }
 .health-archive-plot {
@@ -761,7 +829,8 @@ html[data-scrolled='1'] .topbar-bg {
   padding-block: 1px;
   color: var(--mute);
   text-align: end;
-  font-size: var(--text-micro);
+  font-size: var(--text-label); /* Material data viz：轴标签 12px */
+  line-height: 16px;
   font-variant-numeric: tabular-nums;
 }
 .health-archive-caption,
@@ -935,15 +1004,18 @@ html[data-theme='my']:not([data-black='1']) .health-evidence {
   display: flex;
   align-items: center;
   gap: var(--space-lg);
+  /* display-small 36/44。 */
   font-size: var(--text-display-sm);
-  font-weight: var(--weight-bold);
+  font-weight: var(--weight-regular);
+  line-height: 44px;
 }
 .charge-level {
   margin-top: var(--space-sm);
 }
 .hero-unavailable {
   font-size: var(--text-title);
-  font-weight: var(--weight-semibold);
+  font-weight: var(--weight-medium);
+  line-height: 24px;
 }
 .charge-metrics {
   display: grid;
@@ -951,14 +1023,18 @@ html[data-theme='my']:not([data-black='1']) .health-evidence {
   gap: var(--space-sm);
   margin-top: 10px;
 }
+/* label-medium 12/16；测量数值用 title-medium 16/24。 */
 .charge-metric .label {
   font-size: var(--text-label);
+  line-height: 16px;
   color: var(--mute);
   margin-bottom: 4px;
 }
 .charge-metric .val {
-  font-size: var(--text-body-lg);
-  font-weight: var(--weight-semibold);
+  font-size: var(--text-title);
+  font-weight: var(--weight-medium);
+  line-height: 24px;
+  font-variant-numeric: tabular-nums;
 }
 /* 会话进度与预计充满共用一段，窄屏可换行，保留预计时间。 */
 .charge-meta {
@@ -966,7 +1042,7 @@ html[data-theme='my']:not([data-black='1']) .health-evidence {
   padding-top: 9px;
   border-top: 1px solid var(--border-soft);
   font-size: var(--text-label);
-  line-height: 1.5;
+  line-height: 20px;
   color: var(--dim);
 }
 
@@ -980,14 +1056,17 @@ html[data-theme='my']:not([data-black='1']) .health-evidence {
   padding: var(--space-md) var(--space-lg);
   min-width: 0;
 }
+/* 指标格：label-medium 标签 + title-medium 数值（指标格是紧凑读数，不用 headline）。 */
 .cell .label {
   font-size: var(--text-label);
+  line-height: 16px;
   color: var(--mute);
   margin-bottom: 5px;
 }
 .cell .val {
-  font-size: var(--text-body-lg);
-  font-weight: var(--weight-semibold);
+  font-size: var(--text-title);
+  font-weight: var(--weight-medium);
+  line-height: 24px;
   overflow-wrap: anywhere;
   font-variant-numeric: tabular-nums;
 }
@@ -1004,10 +1083,13 @@ html[data-theme='my']:not([data-black='1']) .health-evidence {
 .panel {
   padding: var(--space-xs) var(--space-lg) var(--space-sm);
 }
+/* 卡片标题：title-medium（16/24，Medium），颜色用 on-surface，不再用弱化色——
+   标题是内容的层级起点，弱化色会让每张卡先读到读数再读标题。 */
 .ptitle {
-  font-size: var(--text-body);
-  font-weight: var(--weight-regular);
-  color: var(--mute);
+  font-size: var(--text-title);
+  font-weight: var(--weight-medium);
+  line-height: 24px;
+  color: var(--fg);
   padding: 8px 0 4px;
 }
 .row {
@@ -1106,15 +1188,27 @@ html[data-theme='my']:not([data-black='1']) .health-evidence {
 .hist-stat + .hist-stat {
   border-inline-start: 1px solid var(--border-soft);
 }
+/* 摘要卡单位写在标签里（既定例外），数值列只放数字；用容器查询按卡片实际宽度
+   自适应字号，窄列降到 title-medium，避免「12,345」这种数值被压成两行。 */
+.hist-strip {
+  container-type: inline-size;
+}
 .hist-stat .n {
-  font-size: clamp(var(--text-body-lg), 5vw, var(--text-value));
-  line-height: 1.2;
-  font-weight: var(--weight-bold);
+  font-size: var(--text-value);
+  line-height: 32px;
+  font-weight: var(--weight-medium);
   font-variant-numeric: tabular-nums;
   overflow-wrap: anywhere;
 }
+@container (max-width: 380px) {
+  .hist-stat .n {
+    font-size: var(--text-title);
+    line-height: 24px;
+  }
+}
 .hist-stat .l {
-  font-size: var(--text-micro);
+  font-size: var(--text-label);
+  line-height: 16px;
   color: var(--mute);
 }
 .hist-stat .n {
@@ -1133,7 +1227,6 @@ html[data-theme='my']:not([data-black='1']) .health-evidence {
   .hist-toolbar {
     grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
   }
-  .hist-toolbar .seg,
   .hist-toolbar #hist_mode_seg {
     grid-column: 1 / -1;
   }
@@ -1144,26 +1237,41 @@ html[data-theme='my']:not([data-black='1']) .health-evidence {
 .about-hero {
   border-radius: var(--radius-md) var(--radius-md) 0 0;
 }
-/* 紧凑下拉：按钮显示当前值，菜单浮在按钮下方；48px 仍满足触控目标。 */
+/* 紧凑下拉：按钮显示当前值，菜单浮在按钮下方。视觉按 M3 轮廓按钮做
+   （40dp 高、outline 描边、label-large 文字）；命中区由不可见的 absolute
+   ::before 补到 48dp（MD3 最小触控目标），不改变工具条的行高对齐。
+   菜单是 menu 角色：surface-container、8dp 圆角、24dp 内边距、3dp 阴影（elevation 3）。 */
 .cselect {
   position: relative;
   min-width: 0;
 }
 .cselect-btn {
+  position: relative;
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 4px;
+  gap: 2px;
   width: 100%;
-  min-height: 44px;
-  padding: 0 8px 0 12px;
-  border: 1px solid var(--border);
-  border-radius: 12px;
+  min-height: 40px;
+  padding: 0 4px 0 12px;
+  border: 1px solid var(--outline);
+  border-radius: 999px;
   background: var(--card);
   color: var(--fg);
   font: inherit;
   font-size: var(--text-body);
+  line-height: 20px;
+  font-weight: var(--weight-medium);
   font-variant-numeric: tabular-nums;
+}
+.cselect-btn::before {
+  content: '';
+  position: absolute;
+  inset-block: 50%;
+  left: 0;
+  right: 0;
+  translate: 0 -50%;
+  height: var(--touch-target);
 }
 .cselect-value {
   min-width: 0;
@@ -1172,6 +1280,7 @@ html[data-theme='my']:not([data-black='1']) .health-evidence {
   white-space: nowrap;
 }
 .cselect-btn .icon {
+  /* M3 按钮的 leading/trailing 图标默认 20dp。 */
   width: 20px;
   height: 20px;
   color: var(--mute);
@@ -1179,39 +1288,41 @@ html[data-theme='my']:not([data-black='1']) .health-evidence {
 .cselect-scrim {
   position: fixed;
   inset: 0;
-  z-index: 30;
+  z-index: var(--z-scrim);
 }
 .cselect-menu {
   position: absolute;
-  z-index: 31;
+  z-index: var(--z-menu);
   top: calc(100% + 4px);
   left: 0;
   min-width: 100%;
   margin: 0;
-  padding: 4px;
+  padding: 8px 0;
   list-style: none;
-  background: var(--card);
-  border: 1px solid var(--border);
-  border-radius: 12px;
-  box-shadow: 0 8px 24px rgba(15, 23, 42, 0.16);
+  background: var(--chip);
+  border-radius: var(--radius-sm);
+  box-shadow: 0 4px 8px 3px rgba(0, 0, 0, 0.15);
 }
+/* 菜单项：M3 menu item，单行 48dp、左右 12dp、label-large；选中项用
+   secondary-container / on-secondary-container，不用纯 accent 文字。 */
 .cselect-menu button {
   display: block;
   width: 100%;
-  min-height: 44px;
+  min-height: 48px;
   padding: 0 12px;
   border: 0;
-  border-radius: 8px;
+  border-radius: 0;
   background: none;
   color: var(--fg);
   text-align: start;
   font: inherit;
   font-size: var(--text-body);
+  line-height: 20px;
   white-space: nowrap;
 }
 .cselect-menu button[aria-selected='true'] {
   background: var(--chip-sel-bg);
-  color: var(--accent);
+  color: var(--chip-sel-fg);
   font-weight: var(--weight-medium);
 }
 
@@ -1225,18 +1336,22 @@ html[data-theme='my']:not([data-black='1']) .health-evidence {
   flex-direction: column;
   gap: 8px;
 }
+/* 历史日期标题行（h2）是标题树的一级：title-small 14/20 Medium，用 on-surface 色。 */
 .tl-date {
   display: flex;
   justify-content: space-between;
   align-items: baseline;
   padding: 7px 2px 1px;
-  font-size: var(--text-label);
-  font-weight: var(--weight-bold);
-  color: var(--mute);
+  font-size: var(--text-body);
+  line-height: 20px;
+  font-weight: var(--weight-medium);
+  color: var(--fg);
 }
 .tl-count {
-  font-weight: var(--weight-medium);
-  color: var(--faint);
+  font-size: var(--text-label);
+  line-height: 16px;
+  font-weight: var(--weight-regular);
+  color: var(--mute);
 }
 .tl-item {
   display: grid;
@@ -1291,7 +1406,8 @@ html[data-theme='my']:not([data-black='1']) .health-evidence {
 }
 .tl-kind {
   font-size: var(--text-body);
-  font-weight: var(--weight-semibold);
+  line-height: 20px;
+  font-weight: var(--weight-medium);
   color: var(--fg);
 }
 .tl-time {
@@ -1311,22 +1427,20 @@ html[data-theme='my']:not([data-black='1']) .health-evidence {
   white-space: nowrap;
 }
 .pill.ok {
-  color: var(--accent);
+  color: var(--state-ok);
   background: var(--accent-soft-bg);
 }
 .pill.warn {
-  color: var(--orange);
-  background: rgba(255, 166, 87, 0.13);
+  color: var(--state-warn);
+  background: var(--warn-soft-bg);
 }
-html[data-theme='light'] .pill.warn {
-  background: rgba(188, 76, 0, 0.1);
-}
+/* 记录主读数：title-medium 16/24 Medium（加粗留给大号读数，避免小字号糊成一团）。 */
 .tl-value {
   display: block;
   margin-top: 3px;
-  font-size: var(--text-body-lg);
-  font-weight: var(--weight-bold);
-  letter-spacing: -0.01em;
+  font-size: var(--text-title);
+  font-weight: var(--weight-medium);
+  line-height: 24px;
   font-variant-numeric: tabular-nums;
 }
 /* 记录里的 SOC 条：淡色当前电量 + 本次变化段。充电=实心绿（新增）、放电=空心
@@ -1340,7 +1454,9 @@ html[data-theme='light'] .pill.warn {
   display: block;
   height: 6px;
   border-radius: 999px;
-  background: var(--border);
+  /* 轨道要达到 3:1 才算图形：用 outline-variant + 描边，border 对卡片底不足。 */
+  background: var(--border-soft);
+  border: 1px solid var(--border);
   overflow: hidden;
 }
 .tl-soc-level {
@@ -1488,9 +1604,10 @@ md-dialog.sd-sheet {
   gap: var(--space-sm);
 }
 .sd-title {
-  font-size: var(--text-title);
-  font-weight: var(--weight-semibold);
-  line-height: 1.2;
+  /* title-large 22/28：弹层标题。 */
+  font-size: var(--text-title-lg);
+  font-weight: var(--weight-regular);
+  line-height: 28px;
 }
 
 .sd-scroll {
@@ -1513,7 +1630,8 @@ md-dialog.sd-sheet {
 }
 .sd-primary {
   font-size: var(--text-value);
-  font-weight: var(--weight-semibold);
+  font-weight: var(--weight-medium);
+  line-height: 32px;
   font-variant-numeric: tabular-nums;
 }
 .sd-status {
@@ -1570,9 +1688,12 @@ md-dialog.sd-sheet {
   color: var(--fg);
   font-size: var(--text-body);
 }
+/* 采样时间滑块：MD3 slider 是「拖动把手」组件，horizontal 拖动归它自己。
+   --touch-target 负边距把 20px 的把手命中区补到 48dp（同 .sd-grip 的约定）。 */
 md-slider.sd-scrubber {
   grid-column: 1 / -1;
   width: 100%;
+  touch-action: none;
 }
 .sd-time-range {
   margin: var(--space-xs) 0 var(--space-sm);
@@ -1649,7 +1770,8 @@ md-slider.sd-scrubber {
 }
 .hist-empty .t {
   font-size: var(--text-body);
-  font-weight: var(--weight-semibold);
+  line-height: 20px;
+  font-weight: var(--weight-medium);
   color: var(--dim);
 }
 .hist-foot {
@@ -1697,13 +1819,16 @@ md-slider.sd-scrubber {
   gap: var(--space-sm);
 }
 .trend-title {
-  font-size: var(--text-label);
-  font-weight: var(--weight-semibold);
-  color: var(--mute);
+  /* title-small 14/20 Medium：卡片标题。 */
+  font-size: var(--text-body);
+  line-height: 20px;
+  font-weight: var(--weight-medium);
+  color: var(--fg);
 }
 .trend-value {
   font-size: var(--text-body-lg);
-  font-weight: var(--weight-bold);
+  font-weight: var(--weight-medium);
+  line-height: 24px;
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
 }
@@ -1712,6 +1837,8 @@ md-slider.sd-scrubber {
   font-size: var(--text-micro);
   color: var(--mute);
   font-variant-numeric: tabular-nums;
+  /* 「N 个点 · 起 – 止」这类整行说明不要从中间折断，宁可整段换到下一行。 */
+  text-wrap: pretty;
 }
 .trend-list {
   display: flex;
@@ -1856,38 +1983,28 @@ md-slider.sd-scrubber {
   width: min(65%, 120px);
   height: 12px;
 }
+/* 首次读取的静态占位：按真实内容块的高度钉死（标题 24 + 读数 44 + 副标题 20 +
+   容量行 ≈ 51 + 合计 ≈ 20 + 卡片上下内边距），数据到达时不产生布局位移。 */
 .hero-loading {
-  min-height: 184px;
+  min-height: 195px;
   align-content: space-between;
   grid-template-columns: minmax(92px, auto) 1fr;
   align-items: center;
 }
 .hero-loading .skeleton-value {
   font-size: var(--text-display);
-}
-.charge-loading {
-  min-height: 159px;
-}
-.charge-loading .skeleton-track {
-  height: 4px;
-  margin-block: var(--space-lg);
-}
-.charge-loading .charge-metrics .skeleton {
-  width: 80%;
-  height: 30px;
-}
-.hero-loading {
-  min-height: 176px;
-}
-.hero-loading .skeleton-value {
   margin-block: var(--space-md);
 }
 .charge-loading {
-  min-height: 194px;
+  min-height: 189px;
 }
 .charge-loading .skeleton-track {
   height: 10px;
   margin-block: 34px var(--space-lg);
+}
+.charge-loading .charge-metrics .skeleton {
+  width: 80%;
+  height: 30px;
 }
 .sparkline-loading,
 .archive-loading,
@@ -1986,14 +2103,15 @@ md-slider.sd-scrubber {
   display: block;
 }
 .set-title {
-  font-size: var(--text-body-lg);
-  font-weight: var(--settings-weight);
+  font-size: var(--text-title);
+  font-weight: var(--weight-medium);
+  line-height: 24px;
   color: var(--fg);
 }
 .set-desc {
   font-size: var(--text-body);
   color: var(--mute);
-  line-height: 1.5;
+  line-height: 20px;
 }
 /* 设置项写盘失败的提示：整组下方一行，语气中性（不是错误弹窗）。 */
 .set-notice {
@@ -2028,6 +2146,10 @@ md-slider.sd-scrubber {
   bottom: 0;
   background: var(--nav-bg);
   padding: 0 var(--inset-right) var(--inset-bottom) var(--inset-left);
+  /* MD3 navigation bar 是 elevation level 2（3dp 阴影），用来把它和滚动内容分开。
+     只向上投影：shadow 不能画进下方留给系统手势条的 padding 区，否则会出现
+     「导航栏 + 一条灰渐变 + 系统白条」的分层。 */
+  box-shadow: 0 -1px 3px rgba(0, 0, 0, 0.16);
   /* 底栏滑动手势期间不应出现按压层：Material 的 touch 波纹依赖浏览器在滚动时
      自动发 pointercancel，而 `.dock-inner` 是 touch-action:none，浏览器不会取消，
      所以滑动会误触发按下效果。关掉按压状态层，悬停层与激活指示器保留。 */
@@ -2059,14 +2181,15 @@ md-slider.sd-scrubber {
   text-align: center;
 }
 .gate .gate-title {
-  font-size: var(--text-body-lg);
-  font-weight: var(--weight-bold);
+  font-size: var(--text-value);
+  font-weight: var(--weight-regular);
+  line-height: 32px;
   color: var(--fg);
 }
 .gate .gate-desc {
   font-size: var(--text-body-lg);
   color: var(--mute);
-  line-height: 1.6;
+  line-height: 24px;
 }
 
 /* 设置页“诊断信息”：复制按钮 + 结果提示 + 复制失败时的只读文本框 */
@@ -2094,13 +2217,14 @@ md-slider.sd-scrubber {
 .diag-msg {
   font-size: var(--text-label);
   color: var(--mute);
-  line-height: 1.5;
+  line-height: 16px;
 }
 .diag-msg.is-err {
   color: var(--err-fg);
 }
 
-/* 设置页“关于”：品牌卡（图标/名称/说明/胶囊）+ 下方版本与许可信息行 */
+/* 设置页「关于」：品牌卡（图标/名称/说明）+ 下方版本与许可信息行。
+   品牌名按 title-large 22/28。 */
 .about-hero {
   display: flex;
   flex-direction: column;
@@ -2118,15 +2242,15 @@ md-slider.sd-scrubber {
   mask: url('./assets/icons/logo.svg') center / contain no-repeat;
 }
 .about-name {
-  font-size: var(--text-title);
-  font-weight: var(--weight-bold);
-  letter-spacing: 0.2px;
+  font-size: var(--text-title-lg);
+  font-weight: var(--weight-regular);
+  line-height: 28px;
   color: var(--fg);
 }
 .about-tagline {
   max-width: 280px;
-  font-size: var(--text-label);
-  line-height: 1.55;
+  font-size: var(--text-body);
+  line-height: 20px;
   color: var(--mute);
 }
 .about-chips {
@@ -2138,8 +2262,8 @@ md-slider.sd-scrubber {
 }
 .about-chip {
   color: var(--mute);
-  font-size: var(--text-micro);
-  font-weight: var(--weight-semibold);
+  font-size: var(--text-label);
+  font-weight: var(--weight-medium);
 }
 .about-chip.is-accent {
   color: var(--accent);
@@ -2286,23 +2410,22 @@ md-outlined-card.cell.pt {
   padding: 0;
 }
 
-/* 卡片层级按 Material 3 的 elevation 语义：浅色用一级阴影把卡片托在页面上，深色靠表面色阶
-   与页面区分（阴影在深色里不可见）。纯黑模式的卡片与背景几乎同色，保留描边勾勒轮廓；
-   宿主调色板的卡片本身是 surfaceContainer，同样靠色阶区分。 */
+/* 卡片层级按 MD3 cards：outlined card / filled card 是 elevation level 0——用
+   surface-container-* 色阶 + 1dp outline-variant 描边表达，不投阴影（阴影只给
+   真正浮起来的层：菜单、弹层）。纯黑模式下卡片与背景几乎同色，描边用 --outline
+   保证 3:1 可辨；取色主题直接吃宿主 surface-container-low + outline-variant。
+   阴影仍保留变量口子，当前全部关掉。 */
 :root {
-  --card-outline: transparent;
+  --card-outline: var(--border);
   --card-elevation: 0;
   --card-shadow: none;
 }
 html[data-scheme='light'] {
-  --card-elevation: 1;
-  --card-shadow: 0 1px 2px rgba(15, 23, 42, 0.06), 0 3px 10px rgba(15, 23, 42, 0.05);
-}
-html[data-black='1'] {
   --card-outline: var(--border);
 }
-/* 卡片阴影：Material 的 elevation 用 2px spread 环形投影，浅色下看起来像一圈描边。
-   这里关掉内置阴影，改成柔和的两层投影（浅色）；深色/纯黑仍靠表面色阶与描边区分。 */
+html[data-black='1'] {
+  --card-outline: var(--outline);
+}
 md-outlined-card {
   --md-outlined-card-outline-color: var(--card-outline);
   --md-outlined-card-container-elevation: 0;

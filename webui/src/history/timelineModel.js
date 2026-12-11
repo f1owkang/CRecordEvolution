@@ -76,9 +76,11 @@ function toTimelineRow(event, t, lang) {
     addDetail(t('hist_detail_time'), fmtRange(lang, charge.start_ts, charge.end_ts));
     if (charge.temp_avg != null) addDetail(t('hist_detail_temp'), fmtTemp(lang, charge.temp_avg));
     if (charge.temp_min != null && charge.temp_max != null)
+      // 温度区间是两条读数之间的「到」，中英统一用留空的 en dash；~（摇量程）
+      // 在温度这种两个观测值之间是错的写法，也和模块描述的「% - mAh」不一致。
       addDetail(
         t('hist_detail_temp_range'),
-        fmtInt(charge.temp_min) + (lang === 'en' ? '–' : '~') + fmtTemp(lang, charge.temp_max)
+        fmtInt(charge.temp_min) + ' – ' + fmtTemp(lang, charge.temp_max)
       );
     if (charge.c_rate != null)
       addDetail(t('hist_detail_rate'), Number(charge.c_rate).toFixed(2) + ' C');

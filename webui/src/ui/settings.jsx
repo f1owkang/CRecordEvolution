@@ -238,19 +238,20 @@ function SettingsSection({ section }) {
   if (collapsible) {
     return (
       <section class="settings-section" data-section={key} aria-labelledby={titleId}>
-        {/* 折叠分组的标题在按钮里；补一个仅读屏可见的 heading，
-            保证设置页的标题树包含这些分组（视觉上不重复出现标题）。 */}
-        <h2 class="sr-only" id={titleId}>
-          {title}
-        </h2>
+        {/* 标题树：折叠分组必须有真实的 h2，而且不能是屏外文本——读屏按标题跳转会
+             落到不可见的位置。标题元素就放在列表项的 headline 槽里，视觉呈现仍是
+             原生列表项（h2 只做排版重置，见 app.css 的 .settings-expander-title）。 */}
         <md-outlined-card class="settings-details" data-section={key}>
           <md-list-item
+            class="settings-expander"
             type="button"
             aria-expanded={expanded}
             aria-controls={contentId}
             onClick={() => setExpanded(!expanded)}
           >
-            <span slot="headline">{title}</span>
+            <h2 id={titleId} slot="headline" class="settings-expander-title">
+              {title}
+            </h2>
             <span slot="end">
               <Icon name={expanded ? 'expand-less' : 'expand-more'} />
             </span>

@@ -1,4 +1,4 @@
-import { useState } from 'preact/hooks';
+import { useEffect, useRef, useState } from 'preact/hooks';
 import { Icon, Seg, useTr } from '../ui/index.js';
 
 const RANGE_DAYS = [7, 30, 90];
@@ -10,36 +10,103 @@ const RECORD_FILTERS = [
 
 // 紧凑下拉：按钮显示当前值，点开是同一列的选项列表。
 // 不用 md-outlined-select：它在 ~90px 宽度下会把「30 天」拆成两行。
+// 读屏与键盘：按钮带 accessible name（「时间范围，30 天」），菜单是真正的 listbox，
+// 打开后焦点落到当前项，↑↓/Home/End 移动、Enter/Space 选择、Esc 关闭并交还焦点。
 function CompactSelect({ id, label, value, options, onChange }) {
+  const { t } = useTr();
   const [open, setOpen] = useState(false);
+  const rootRef = useRef(null);
+  const buttonRef = useRef(null);
+  const menuRef = useRef(null);
   const current = options.find((option) => option.value === value) || options[0];
+  const currentIndex = Math.max(
+    0,
+    options.findIndex((option) => option.value === value)
+  );
+
+  function close(restoreFocus) {
+    setOpen(false);
+    if (restoreFocus) buttonRef.current?.focus();
+  }
+
+  // 打开时把焦点交给当前项；关闭时（含点遮罩）把焦点还给按钮。
+  useEffect(() => {
+    if (!open) return;
+    const items = menuRef.current?.querySelectorAll('[role="option"]');
+    items?.[currentIndex]?.focus();
+  }, [open]);
+
+  function onMenuKeyDown(event) {
+    const items = Array.from(menuRef.current?.querySelectorAll('[role="option"]') || []);
+    const at = items.indexOf(document.activeElement);
+    let next;
+    if (event.key === 'ArrowDown') next = Math.min(items.length - 1, at + 1);
+    else if (event.key === 'ArrowUp') next = Math.max(0, at - 1);
+    else if (event.key === 'Home') next = 0;
+    else if (event.key === 'End') next = items.length - 1;
+    else if (event.key === 'Escape') {
+      event.preventDefault();
+      event.stopPropagation();
+      close(true);
+      return;
+    } else return;
+    event.preventDefault();
+    items[next]?.focus();
+  }
+
+  function onButtonKeyDown(event) {
+    if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+      event.preventDefault();
+      setOpen(true);
+    }
+  }
+
   return (
-    <div class="cselect">
+    <div
+      class="cselect"
+      ref={rootRef}
+      onKeyDown={(event) => {
+        if (event.key !== 'Escape' || !open) return;
+        event.preventDefault();
+        close(true);
+      }}
+    >
       <button
+        ref={buttonRef}
         id={id}
         type="button"
         class="cselect-btn"
         aria-haspopup="listbox"
         aria-expanded={open}
-        aria-label={label}
-        onClick={() => setOpen((value) => !value)}
+        aria-label={t('select_current', { label, value: current.label })}
+        onClick={() => setOpen((wasOpen) => !wasOpen)}
+        onKeyDown={onButtonKeyDown}
       >
-        <span class="cselect-value">{current.short || current.label}</span>
+        <span class="cselect-value" aria-hidden="true">
+          {current.short || current.label}
+        </span>
         <Icon name="expand-more" />
       </button>
       {open && (
         <>
-          <div class="cselect-scrim" onClick={() => setOpen(false)} />
-          <ul class="cselect-menu" role="listbox" aria-label={label}>
+          <div class="cselect-scrim" onClick={() => close(true)} />
+          <ul
+            ref={menuRef}
+            class="cselect-menu"
+            role="listbox"
+            aria-label={label}
+            onKeyDown={onMenuKeyDown}
+          >
             {options.map((option) => (
-              <li key={option.value}>
+              <li key={option.value} role="presentation">
                 <button
                   type="button"
                   role="option"
                   aria-selected={option.value === value}
+                  tabIndex={-1}
                   onClick={() => {
                     onChange(option.value);
-                    setOpen(false);
+                    close(true);
                   }}
                 >
                   {option.label}

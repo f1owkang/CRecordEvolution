@@ -88,6 +88,18 @@ function svgOpen(w, h) {
   );
 }
 
+// 纵轴刻度文本：按数据键决定精度（单位由卡片标题/读数行承担，轴只给量级）。
+// 未知键退化为整数。电流/电压在 JSON 里是 µA/µV，先换算成 A/V 再格式化。
+function axisValue(v, key) {
+  const n = Number(v);
+  if (!isFinite(n)) return '';
+  const value = key === 'current_ua' || key === 'voltage_uv' ? n / 1e6 : n;
+  const abs = Math.abs(value);
+  if (abs >= 1000) return Math.round(value).toString();
+  if (abs >= 10 || key === 'temp_c' || key === 'power_w') return value.toFixed(abs >= 100 ? 0 : 1);
+  return value.toFixed(1);
+}
+
 function chartBase(w, h) {
   return (
     '<line x1="0" y1="' +
@@ -185,6 +197,35 @@ function minMax(vals) {
     if (vals[i] > mx) mx = vals[i];
   }
   return { min: mn, max: mx };
+}
+
+// 坐标轴文本按 Material data visualization 的排版：轴标签 12px / 图例 12px，
+// 颜色用 on-surface-variant（即 --mute）。图表本身仍是 aria-hidden 的装饰层，
+// 文字不新增读屏负担；但能看到量程，用户不必再把鼠标悬到点上猜单位。
+const AXIS_LABEL_PX = 12;
+const AXIS_VIEWPORT_PX = 320;
+
+// 图内文字随画布缩放：viewBox 宽度 w 在真机上约缩到 320px，viewport width 写死
+// 等于宽度的 svg 不缩放，缩略图按各自宽度等比。
+function axisFontSize(w) {
+  return Math.round(AXIS_LABEL_PX * (w / AXIS_VIEWPORT_PX) * 10) / 10;
+}
+
+// 图内文字（轴标签 / 数值刻度），右对齐到 x，基线对齐到 y。
+function axisText(text, x, y, anchor, size) {
+  return (
+    '<text x="' +
+    Number(x).toFixed(1) +
+    '" y="' +
+    Number(y).toFixed(1) +
+    '" text-anchor="' +
+    anchor +
+    '" font-size="' +
+    size +
+    '" fill="var(--mute)">' +
+    text +
+    '</text>'
+  );
 }
 
 function normPt(v, mn, mx) {
@@ -491,7 +532,7 @@ function svgBars(data, w, h, color, sel, dimColor) {
 // domain 给出时强制使用同一时间横轴（会话详情的统一时间轴：某条序列缺采样点时，
 // 游标仍与其它图对齐）；仅 1 点渲染单点（含参考线）。
 // 缺值与 gaps_before 将折线和填充同时分段。sel 有效时绘制垂直游标，compact 只保留轮廓线和单点。
-function svgTsLine(data, w, h, color, key, refY, sel, domain, compact) {
+function svgTsLine(data, w, h, color, key, refY, sel, domain, compact, noAxis) {
   const rows = (Array.isArray(data) ? data : [])
     .filter((row) => row?.ts != null && row.ts !== '' && Number.isFinite(Number(row.ts)))
     .sort((a, b) => Number(a.ts) - Number(b.ts));
@@ -599,6 +640,16 @@ function svgTsLine(data, w, h, color, key, refY, sel, domain, compact) {
       color +
       '" pointer-events="none"/>';
   }
+  // 纵轴刻度：量程上限贴着折线最高点、下限贴着基线，右对齐到图右边缘。
+  // 取「最高点的 y 抬半行，不低于基线 + 1 行」；单点时上下行都落在该点。
+  const size = axisFontSize(w);
+  const maxY = 1 - spanPad(1);
+  const minY = 1 - spanPad(0);
+  const topY = Math.max(maxY * h + Number(size) / 2, minY * h - 2 * Number(size));
+  const axes = noAxis
+    ? ''
+    : axisText(axisValue(ty.max, key), w - 1, topY, 'end', size) +
+      axisText(axisValue(ty.min, key), w - 1, h - 1, 'end', size);
   return (
     svgOpen(w, h) +
     chartBase(w, h) +
@@ -609,6 +660,7 @@ function svgTsLine(data, w, h, color, key, refY, sel, domain, compact) {
     cursor +
     marks +
     ring +
+    axes +
     '</svg>'
   );
 }

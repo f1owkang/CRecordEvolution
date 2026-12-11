@@ -287,6 +287,7 @@ const LANGS = {
     gate_desc: '此页面需在 KernelSU、APatch 或 MMRL 管理器内运行，请在模块页点「WebUI」打开。',
     tap_hint: '点按图上数据点查看详情',
     chart_controls: '图表：{name}。用左右方向键逐点查看，Home/End 到首尾，Esc 取消选中。',
+    select_current: '{label}：当前 {value}',
 
     // 概览页：健康度徽章与容量副标题
     health_title: '电池健康度',
@@ -706,6 +707,7 @@ const LANGS = {
     tap_hint: 'Tap a data point for details',
     chart_controls:
       'Chart: {name}. Use the left and right arrow keys to step through points, Home/End for the ends, Escape to clear.',
+    select_current: '{label}: current {value}',
 
     // 概览页：健康度状态与容量副标题
     health_title: 'Battery health',
