@@ -1,10 +1,14 @@
-import { toChildArray } from 'preact';
 import { useEffect, useRef } from 'preact/hooks';
 import { translate } from '../i18n.js';
 import { useTr } from './context.js';
+import { Card } from './material.jsx';
+import '@material/web/labs/navigationbar/navigation-bar.js';
+import '@material/web/labs/navigationtab/navigation-tab.js';
+import '@material/web/labs/segmentedbutton/outlined-segmented-button.js';
+import '@material/web/labs/segmentedbuttonset/outlined-segmented-button-set.js';
 
-function Icon({ name }) {
-  return <span class={'icon icon-' + name} aria-hidden="true" />;
+function Icon({ name, slot }) {
+  return <span class={'icon icon-' + name} slot={slot} aria-hidden="true" />;
 }
 
 function ErrorBanner(props) {
@@ -84,6 +88,7 @@ function Dock(props) {
         drag.moved = true;
         suppressClick.current = true;
       }
+      // 一个 tab 的宽度对应一页：拖过一个 tab 的距离就翻一页，和原生的手感一致。
       drag.progress = drag.startProgress + dx / (slot.offsetWidth || 1);
       pager.dragTo(drag.progress);
       return true;
@@ -162,6 +167,9 @@ function Dock(props) {
       event.stopPropagation();
     }
 
+    const bar = inner.querySelector('md-navigation-bar');
+    const followPager = (event) => event.stopPropagation();
+    bar?.addEventListener('navigation-tab-interaction', followPager, true);
     inner.addEventListener('pointerdown', onPointerDown);
     window.addEventListener('pointermove', onPointerMove, { passive: false });
     window.addEventListener('pointerup', onPointerUp);
@@ -173,6 +181,7 @@ function Dock(props) {
     inner.addEventListener('touchcancel', onTouchCancel, { passive: true });
     inner.addEventListener('click', onClickCapture, true);
     return function () {
+      bar?.removeEventListener('navigation-tab-interaction', followPager, true);
       inner.removeEventListener('pointerdown', onPointerDown);
       window.removeEventListener('pointermove', onPointerMove);
       window.removeEventListener('pointerup', onPointerUp);
@@ -213,35 +222,34 @@ function Dock(props) {
         return;
     }
     event.preventDefault();
+    event.stopPropagation();
     innerRef.current.querySelectorAll('.navitem')[next].focus();
     navigation.current?.goTo(next);
   }
+  // Selection follows pager progress, including swipe and interrupted spring motion.
   return (
-    <nav class="dock" aria-label={t('nav_aria')}>
-      <div class="dock-inner" role="tablist" ref={innerRef}>
-        <span id="dockInd" class="dock-ind" aria-hidden="true" />
-        {items.map(function (item, i) {
-          return (
-            <button
+    <nav class="dock md-dock" aria-label={t('nav_aria')}>
+      <div class="dock-inner" ref={innerRef}>
+        <md-navigation-bar activeIndex={props.page} aria-label={t('nav_aria')}>
+          {items.map((item, i) => (
+            <md-navigation-tab
               key={item.id}
               id={'nav_' + item.id}
-              data-page={i}
               class="navitem"
-              type="button"
-              role="tab"
-              aria-selected={props.page === i ? 'true' : 'false'}
+              label={translate(lang, item.label)}
               aria-controls={'page_' + item.id}
-              tabIndex={props.page === i ? 0 : -1}
-              onKeyDown={(event) => onTabKeyDown(event, i)}
-              onClick={function () {
-                navigation.current?.goTo(i);
+              onKeyDown={(event) => {
+                if (event.key === 'Enter' || event.key === ' ') event.stopPropagation();
+                else onTabKeyDown(event, i);
               }}
+              onClick={() => navigation.current?.goTo(i)}
             >
-              <Icon name={item.id} />
-              <span>{translate(lang, item.label)}</span>
-            </button>
-          );
-        })}
+              {/* 四个图标同一套字形：选中态由指示器 + 字重表达，避免两实心两空心。 */}
+              <Icon name={item.id} slot="inactive-icon" />
+              <Icon name={item.id} slot="active-icon" />
+            </md-navigation-tab>
+          ))}
+        </md-navigation-bar>
       </div>
     </nav>
   );
@@ -249,77 +257,27 @@ function Dock(props) {
 
 function Seg(props) {
   return (
-    <div class="seg" id={props.id || null} role="group" aria-label={props.label || null}>
-      {props.options.map(function (o) {
-        return (
-          <button
-            key={o.value}
-            type="button"
-            class={'seg-btn' + (o.value === props.value ? ' is-active' : '')}
-            aria-pressed={o.value === props.value ? 'true' : 'false'}
-            onClick={function () {
-              props.onChange(o.value);
-            }}
-          >
-            {o.label}
-          </button>
-        );
-      })}
-    </div>
+    <md-outlined-segmented-button-set id={props.id} aria-label={props.label}>
+      {props.options.map((option) => (
+        <md-outlined-segmented-button
+          key={option.value}
+          label={option.label}
+          selected={option.value === props.value}
+          onClick={() => props.onChange(option.value)}
+        />
+      ))}
+    </md-outlined-segmented-button-set>
   );
-}
-
-function SetStack(props) {
-  return (
-    <div class={'set-item ' + (props.inline ? 'set-item--inline' : 'set-item--stack')}>
-      <div class="set-text">
-        <div class="set-title">{props.title}</div>
-        {props.desc ? <div class="set-desc">{props.desc}</div> : null}
-      </div>
-      {props.control}
-    </div>
-  );
-}
-
-function SetRow(props) {
-  return (
-    <div class="set-item">
-      <span class="set-title">{props.label}</span>
-      <span
-        class={'set-value' + (props.cls ? ' ' + props.cls : '')}
-        data-field={props.field || null}
-      >
-        {props.value}
-      </span>
-    </div>
-  );
-}
-
-function Divider() {
-  return <div class="set-divider" />;
-}
-
-// SetGroup：设置页的卡片容器。子项之间自动插入 Divider，调用方不再手写 <Divider />。
-// 选择数据驱动而不是 CSS .set-item:not(:last-child) 边框：.set-item 自带 14px/16px 内边距，
-// 边框会横贯整个卡片，而现有 .set-divider 是左右各留 16px 的缩进分隔线，视觉不等价；
-// 补新选择器需要改 app.css，因此仍在 DOM 里保留 .set-divider 节点。
-function SetGroup(props) {
-  const rows = [];
-  toChildArray(props.children).forEach(function (child, i) {
-    if (i > 0) rows.push(<Divider key={'divider-' + i} />);
-    rows.push(child);
-  });
-  return <div class="set-group">{rows}</div>;
 }
 
 function Gate() {
   const { t, lang } = useTr();
   return (
-    <section class="gate">
-      <div class="gate-title">{t('gate_title')}</div>
+    <Card class="gate">
+      <h2 class="gate-title">{t('gate_title')}</h2>
       <div class="gate-desc">{t('gate_desc')}</div>
-    </section>
+    </Card>
   );
 }
 
-export { ErrorBanner, TopBar, Dock, Seg, SetStack, SetRow, SetGroup, Divider, Gate };
+export { Icon, ErrorBanner, TopBar, Dock, Seg, Gate };

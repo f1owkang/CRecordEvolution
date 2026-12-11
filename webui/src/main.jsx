@@ -1,5 +1,5 @@
 import { render } from 'preact';
-import { useEffect } from 'preact/hooks';
+import { useEffect, useState } from 'preact/hooks';
 import { translate } from './i18n.js';
 import { hasExec, requestEdgeToEdge } from './core.js';
 import {
@@ -20,70 +20,73 @@ import './app.css';
 
 const HAS_HOST_EXEC = hasExec();
 
-function AppShell({ value, topbar, dock, children, single }) {
+function AppShell({ topbar, dock, children, single }) {
   return (
-    <LangCtx.Provider value={value}>
+    <>
       <div id="app" class={'app-scroll' + (single ? ' is-single' : '')}>
         {topbar}
-        <div id="pager-track">{children}</div>
+        <main id="pager-track">{children}</main>
       </div>
       {dock}
-    </LangCtx.Provider>
+    </>
   );
 }
 
 function App() {
-  const {
-    lang,
-    themeMode,
-    amoled,
-    barMode,
-    dynamicColor,
-    accent,
-    fontMode,
-    setLang,
-    setThemeMode,
-    setAmoled,
-    setBarMode,
-    setAccentMode,
-    setAccentColor,
-    setFontMode,
-  } = useUiPrefs();
-  const { doc, err, busy, histReload, refreshNow } = useDocPolling();
-  const initialPending = !doc && !err;
-  const { page, navigation } = usePagerNavigation();
+  const prefs = useUiPrefs();
+  const data = useDocPolling();
+  const [page, setPage] = useState(0);
+  const { lang } = prefs;
+  const tr = (key, vars) => translate(lang, key, vars);
 
-  const tr = function (key, vars) {
-    return translate(lang, key, vars);
+  useEffect(() => {
+    const titleKey = ['', 'page_health', 'page_history', 'page_settings'][page];
+    document.title = titleKey
+      ? translate(lang, titleKey) + ' · CRecord Evolution'
+      : 'CRecord Evolution';
+  }, [lang, page]);
+
+  const settings = {
+    doc: data.doc,
+    themeMode: prefs.themeMode,
+    amoled: prefs.amoled,
+    dynamicColor: prefs.dynamicColor,
+    accent: prefs.accent,
+    fontMode: prefs.fontMode,
+    onAccentModeChange: prefs.setAccentMode,
+    onAccentColorChange: prefs.setAccentColor,
+    onFontChange: prefs.setFontMode,
+    busy: data.busy,
+    onThemeChange: prefs.setThemeMode,
+    onAmoledChange: prefs.setAmoled,
+    onLangChange: prefs.setLang,
+    langError: prefs.langError,
+    prefError: prefs.prefError,
+    onRefresh: data.refreshNow,
+    refresh: data.refresh,
   };
-  const ctx = { lang, t: tr };
-
-  useEffect(
-    function () {
-      const titleKey = ['', 'page_health', 'page_history', 'page_settings'][page];
-      document.title = titleKey
-        ? translate(lang, titleKey) + ' · CRecord Evolution'
-        : 'CRecord Evolution';
-    },
-    [lang, page]
-  );
-
-  if (!HAS_HOST_EXEC) {
-    return (
-      <AppShell value={ctx} topbar={<TopBar page={0} />} single>
-        <section class="page is-active">
-          <Gate />
-        </section>
-      </AppShell>
-    );
-  }
 
   return (
-    <AppShell
-      value={ctx}
-      topbar={<TopBar page={page} />}
-      dock={<Dock page={page} navigation={navigation} />}
-    >
+    <LangCtx.Provider value={{ lang, t: tr }}>
+      {!HAS_HOST_EXEC ? (
+        <AppShell topbar={<TopBar page={0} />} single>
+          <section class="page is-active">
+            <Gate />
+          </section>
+        </AppShell>
+      ) : (
+        <Md3Shell initialPage={page} onPageChange={setPage} data={data} settings={settings} />
+      )}
+    </LangCtx.Provider>
+  );
+}
+
+function Md3Shell({ initialPage, onPageChange, data, settings }) {
+  const { doc, err, histReload } = data;
+  const initialPending = !doc && !err;
+  const { page, navigation } = usePagerNavigation(initialPage, onPageChange);
+  return (
+    <AppShell topbar={<TopBar page={page} />} dock={<Dock page={page} navigation={navigation} />}>
       <ErrorBanner err={err} />
       <Overview doc={doc} active={page === 0} initialPending={initialPending} />
       <Health
@@ -93,25 +96,7 @@ function App() {
         initialPending={initialPending}
       />
       <History active={page === 2} reloadKey={histReload} />
-      <Settings
-        doc={doc}
-        active={page === 3}
-        themeMode={themeMode}
-        amoled={amoled}
-        dynamicColor={dynamicColor}
-        barMode={barMode}
-        accent={accent}
-        fontMode={fontMode}
-        onAccentModeChange={setAccentMode}
-        onAccentColorChange={setAccentColor}
-        onFontChange={setFontMode}
-        busy={busy}
-        onThemeChange={setThemeMode}
-        onAmoledChange={setAmoled}
-        onLangChange={setLang}
-        onBarChange={setBarMode}
-        onRefresh={refreshNow}
-      />
+      <Settings {...settings} active={page === 3} />
     </AppShell>
   );
 }

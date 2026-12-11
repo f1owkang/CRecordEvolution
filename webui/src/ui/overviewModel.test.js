@@ -28,7 +28,7 @@ describe('buildOverviewModel 健康度主卡', () => {
   it('有实测估算时健康度与副标题取估算/设计', () => {
     const m = buildOverviewModel(doc(), 'zh', zh);
     expect(m.pctText).toBe('92');
-    expect(m.subText).toBe('4600 / 5000 mAh');
+    expect(m.subText).toBe('4,600 / 5,000 mAh');
     expect(m.tempText).toBe('温度 31.5 ℃');
   });
 

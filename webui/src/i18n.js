@@ -5,12 +5,11 @@ const LANGS = {
     refresh: '刷新',
     refresh_now: '立即刷新',
     refreshing: '刷新中…',
-    // 底栏样式（悬浮胶囊 / 传统贴底）
-    settings_bar_mode: '界面风格',
-    bar_floating: 'Miuix',
-    bar_classic: 'Material 3',
+    // 外观：强调色
+    accent_apply: '应用',
     // 历史页：摘要统计
-    history_summary_valid: '有效会话',
+    history_summary_valid: '采信会话',
+    history_summary_label: '历史摘要',
     history_summary_charge: '总充入（mAh）',
     history_summary_avg: '平均每次（mAh）',
     // 历史页：记录 / 趋势视图切换与范围筛选
@@ -20,6 +19,8 @@ const LANGS = {
     hist_range_30: '30 天',
     hist_range_90: '90 天',
     hist_range_aria: '时间范围与记录类型',
+    hist_range_label: '时间范围',
+    hist_record_type_label: '记录类型',
     hist_filter_all: '全部',
     hist_filter_charge: '充电',
     hist_filter_discharge: '放电',
@@ -29,17 +30,23 @@ const LANGS = {
     hist_load_more: '加载更早记录',
     hist_all_loaded: '已显示全部记录',
     hist_empty_records: '还没有充电或放电记录',
+    hist_empty_sessions_chart: '该范围内没有有效充电会话',
+    hist_empty_discharge_chart: '该范围内没有放电记录',
     hist_empty_filter: '该筛选下暂无记录',
     hist_empty_trends: '趋势数据还不够，继续使用后会出现',
     hist_trend_capacity: '容量趋势',
     hist_trend_archive: '长期容量档案',
     hist_archive_note: '每日汇总，永久保留',
     hist_trend_sessions: '充电会话',
+    hist_trend_more: '放电与观测',
     hist_trend_discharge: '放电记录',
     hist_trend_rest: '静置电压',
     hist_trend_ccct: '恒流时长',
     hist_trend_ica: '容量主峰',
     hist_point_zero: '暂无数据点',
+    // 会话柱图按「次充电」计数，不沿用容量图的「个点」
+    hist_session_count_one: '{n} 次充电',
+    hist_session_count_many: '{n} 次充电',
     hist_point_one: '{n} 个点',
     hist_point_many: '{n} 个点',
     // 历史页：记录行与详情字段
@@ -59,10 +66,11 @@ const LANGS = {
     hist_detail_curves: '查看曲线',
     hist_preview_power: '电池侧功率',
     hist_preview_empty: '没有可用采样',
-    hist_preview_error: '预览加载失败',
+    hist_preview_error: '预览加载失败，点「查看曲线」重试',
     hist_open_evidence: '查看对应会话',
     // 历史页：单次会话详情弹层
-    sd_title: '会话曲线',
+    sd_title: '采样曲线',
+    unit_celsius: '℃',
     sd_screen_unknown: '状态未知',
     sd_range_start: '起始采样',
     sd_range_end: '末次采样',
@@ -88,12 +96,13 @@ const LANGS = {
     sd_power_basis: '由同一采样点的电流幅值与电压计算',
     sd_close: '关闭',
     sd_samples: '采样点 {n}',
+    sd_samples_one: '采样点 {n}',
     sd_empty: '该会话没有可用采样',
     sd_error: '详情加载失败',
     // 历史页：记录详情与趋势卡片副标题
     hist_est_delta: '较上次 {n} mAh',
     // 历史趋势：容量证据散点（有效 / 未采信 / 采信基线）
-    hist_evidence_valid: '有效 {n}',
+    hist_evidence_valid: '采信 {n}',
     hist_evidence_rejected: '未采信 {n}',
     hist_evidence_rejected_tag: '未采信',
     hist_evidence_reason_unknown: '原因未记录',
@@ -147,6 +156,8 @@ const LANGS = {
     overview_battery_model: '电池型号',
     settings_language: '语言',
     settings_language_desc: '同时应用于模块描述',
+    settings_lang_write_fail: '语言已切换，但没能写入模块描述（data/lang），模块卡片可能仍是旧语言',
+    settings_pref_write_fail: '设置无法保存到本机（存储不可用），重启界面后可能恢复默认',
     lang_zh: '中文',
     lang_en: 'English',
     // 设置页：手动刷新
@@ -163,7 +174,7 @@ const LANGS = {
     settings_retention_value: '最近 90 天',
     settings_storage: '存储目录',
     settings_daemon: '运行状态',
-    settings_daemon_stale: '已升级，重启后生效',
+    settings_daemon_stale: '模块已升级，重启手机后生效',
     // 设置页：电流刻度校准诊断
     settings_current_node: '采样节点',
     settings_current_calib: '电流刻度',
@@ -214,12 +225,16 @@ const LANGS = {
     power_desc: '在支持的 Pixel 设备上测量当前短时间内的电源轨能耗。读数只用于排查当前负载。',
     power_sample: '测量能耗',
     power_busy: '测量中…',
-    power_unavailable: '未读到电源轨数据',
+    power_unavailable: '未读到电源轨数据（需要 Android 15+ 且支持 ODPM 的 Pixel）',
+    power_rail_value: '{d} 秒内 {e} mJ',
     diag_copy: '复制诊断',
     diag_busy: '收集中…',
     diag_copied: '已复制，可直接粘贴到 issue',
     diag_copy_fail: '复制失败，请长按下方文本手动复制',
-    diag_error: '收集失败，请稍后重试',
+    diag_error: '诊断信息收集失败，请重试',
+    refresh_done: '已刷新',
+    refresh_fail: '刷新失败，请稍后重试；仍失败可复制诊断反馈',
+    refresh_unconfirmed: '刷新结果未确认，数据会自动更新',
     // 设置页：关于
     settings_about: '关于',
     settings_about_desc: '通过 root 读取电量计，结合充电会话估算电池健康度与容量。',
@@ -229,7 +244,7 @@ const LANGS = {
     about_license: '开源许可',
     about_license_value: 'GPL-2.0-only',
     about_third_party: '第三方组件',
-    about_third_party_value: 'Preact（MIT）',
+    about_third_party_value: 'Preact、Material Web',
     settings_webui: '界面',
     settings_webui_value: '管理器内置 WebUI',
 
@@ -253,8 +268,11 @@ const LANGS = {
     label_temp: '温度',
     label_design: '设计容量',
     label_full: '满充容量',
-    label_cycles: '循环次数',
+    label_cycles: '循环',
     label_cyceq: '循环当量',
+    // 数值格式放进 i18n：中文量词紧跟数字，英文用「数字 + 单位」
+    cycles_value: '{n}次',
+    cyceq_value: '{n} 倍',
     label_rmoh: '内阻',
     label_trend: '容量趋势',
     label_qual: '数据可信度',
@@ -265,14 +283,15 @@ const LANGS = {
     panel_dis: '放电记录',
 
     // 无宿主时的 gate 页
-    gate_title: '无法连接管理器',
-    gate_desc: '需要 KernelSU/APatch/MMRL 管理器',
+    gate_title: '需在管理器内打开',
+    gate_desc: '此页面需在 KernelSU、APatch 或 MMRL 管理器内运行，请在模块页点「WebUI」打开。',
     tap_hint: '点按图上数据点查看详情',
+    chart_controls: '图表：{name}。用左右方向键逐点查看，Home/End 到首尾，Esc 取消选中。',
 
     // 概览页：健康度徽章与容量副标题
     health_title: '电池健康度',
     health_design_missing: '设计容量未知，暂无法计算健康度',
-    health_unavailable: '暂无健康度读数',
+    health_unavailable: '暂无健康度读数，完整充电一次后再看',
     // 健康度状态：正常 / 学习中 / 缺失 / 存疑 / 过期（数据来源另由解释行承载）
     health_status_ready: '实测',
     health_status_learning: '学习中',
@@ -285,6 +304,7 @@ const LANGS = {
     // 概览页：估算解释行（样本/来源/更新时间/质量）
     overview_meta_evidence: '依据 {list}',
     overview_meta_samples: '有效样本 {n}',
+    overview_meta_samples_one: '有效样本 {n}',
     overview_meta_updated: '更新于 {age}',
     overview_age_min: '{n} 分钟前',
     overview_age_hour: '{n} 小时前',
@@ -322,8 +342,9 @@ const LANGS = {
     health_archive_caption: '每日汇总 · {n} 个点',
     health_archive_caption_one: '每日汇总 · {n} 个点',
     health_loading: '加载中…',
-    health_archive_empty: '还没有长期档案',
+    health_archive_empty: '还没有长期容量档案',
     health_archive_error: '长期档案加载失败',
+    health_archive_stale: '档案刷新失败，下方可能是旧数据',
     health_retry: '重试',
     health_advanced_title: '高级观测',
     health_ica_voltage: '峰位 {n} V',
@@ -342,6 +363,7 @@ const LANGS = {
       '放电进入低负载后，电压会逐步回稳。软件记录低负载时的电压和当时电量，供相近电量下比较。V-Health 用松弛电压时间序列和指纹映射来估算健康度。本软件记录的是低负载时的单次观测。',
     health_reference_rest: '参考：He 与 Shin（ACM e-Energy 2023）',
     health_pending: '数据积累中',
+    health_ccct_value: '{n} 分钟',
     health_discharge_note: '隐含容量 {n} mAh',
     // 概览页：容量趋势文案
     trend_stable: '无显著变化',
@@ -363,15 +385,15 @@ const LANGS = {
     ch_full: '内核',
 
     // 会话结算状态与不计入原因
-    session_counted: '参与估算',
-    session_not_counted: '未参与估算',
+    session_counted: '采信',
+    session_not_counted: '未采信',
     reason_temp: '温度出界',
     reason_delta: '电量提升不足 20%',
     reason_window: '估算超界',
     reason_outlier: '离群丢弃',
 
     // 估算学习进度与采样计数
-    est_empty: '等待首次有效结算',
+    est_empty: '等待首次有效估算',
     est_cap_latest: '最新 {mah} mAh',
     samples_one: '累计采样 1 次',
     samples_many: '累计采样 {n} 次',
@@ -381,13 +403,13 @@ const LANGS = {
     channel_stable: '稳定版',
     channel_ml: 'ML 实验版',
 
-    // 错误提示
-    err_run: '执行失败：{detail}',
-    err_noout: '无输出：batteryd 未返回数据',
-    err_json: '数据解析失败：输出不是有效 JSON',
-    err_struct: '数据解析失败：意外的数据结构',
-    err_protocol: '数据协议版本过新，请升级 WebUI',
-    err_render: '渲染失败：{msg}',
+    // 错误提示：说明发生了什么 + 下一步，不要把 stderr 原样丢给用户
+    err_run: '读取电池数据失败（{detail}）。仍失败时到设置页点「立即刷新」或复制诊断反馈。',
+    err_noout: '后台服务没有返回数据。到设置页点「立即刷新」；仍失败请复制诊断信息反馈。',
+    err_json: '模块返回的数据无法识别，请更新或重装模块后刷新。',
+    err_struct: '模块返回的数据格式不符合预期，请更新或重装模块后刷新。',
+    err_protocol: '模块数据格式比当前界面新，请更新或重装模块。',
+    err_render: '数据显示失败（{msg}）。请刷新；仍失败请复制诊断信息反馈。',
   },
   en: {
     // 首屏加载与刷新按钮
@@ -395,12 +417,11 @@ const LANGS = {
     refresh: 'Refresh',
     refresh_now: 'Refresh now',
     refreshing: 'Refreshing…',
-    // 底栏样式（悬浮胶囊 / 传统贴底）
-    settings_bar_mode: 'Interface style',
-    bar_floating: 'Miuix',
-    bar_classic: 'Material 3',
+    // 外观：强调色
+    accent_apply: 'Apply',
     // 历史页：摘要统计
-    history_summary_valid: 'Valid sessions',
+    history_summary_valid: 'Counted sessions',
+    history_summary_label: 'History summary',
     history_summary_charge: 'Charged (mAh)',
     history_summary_avg: 'Avg charge (mAh)',
     // 历史页：记录 / 趋势视图切换与范围筛选
@@ -410,6 +431,8 @@ const LANGS = {
     hist_range_30: '30 d',
     hist_range_90: '90 d',
     hist_range_aria: 'Time range and record type',
+    hist_range_label: 'Time range',
+    hist_record_type_label: 'Record type',
     hist_filter_all: 'All',
     hist_filter_charge: 'Charge',
     hist_filter_discharge: 'Discharge',
@@ -419,17 +442,22 @@ const LANGS = {
     hist_load_more: 'Load earlier records',
     hist_all_loaded: 'All records loaded',
     hist_empty_records: 'No charge or discharge records yet',
+    hist_empty_sessions_chart: 'No valid charge sessions in this range',
+    hist_empty_discharge_chart: 'No discharge records in this range',
     hist_empty_filter: 'No records for this filter',
     hist_empty_trends: 'Not enough trend data yet; keep using the module',
     hist_trend_capacity: 'Capacity trend',
     hist_trend_archive: 'Capacity archive',
     hist_archive_note: 'daily summary, kept forever',
     hist_trend_sessions: 'Sessions',
+    hist_trend_more: 'More trends',
     hist_trend_discharge: 'Discharge',
     hist_trend_rest: 'Resting V',
     hist_trend_ccct: 'CCCT',
     hist_trend_ica: 'ICA peak',
     hist_point_zero: 'No points',
+    hist_session_count_one: '1 session',
+    hist_session_count_many: '{n} sessions',
     hist_point_one: '{n} point',
     hist_point_many: '{n} points',
     // 历史页：记录行与详情字段
@@ -449,10 +477,11 @@ const LANGS = {
     hist_detail_curves: 'View curves',
     hist_preview_power: 'Battery power',
     hist_preview_empty: 'No usable samples',
-    hist_preview_error: 'Preview failed to load',
+    hist_preview_error: 'Preview unavailable — tap View curves to retry',
     hist_open_evidence: 'View session',
     // History: session detail sheet
-    sd_title: 'Session curves',
+    sd_title: 'Sample curves',
+    unit_celsius: '°C',
     sd_screen_unknown: 'Unknown',
     sd_range_start: 'First sample',
     sd_range_end: 'Last sample',
@@ -479,23 +508,24 @@ const LANGS = {
     sd_power_basis: 'Calculated from current magnitude and voltage at this sample',
     sd_close: 'Close',
     sd_samples: '{n} samples',
-    sd_empty: 'No samples for this session',
-    sd_error: 'Failed to load details',
+    sd_samples_one: '1 sample',
+    sd_empty: 'No samples for this record',
+    sd_error: 'Could not load this record. Close it and reopen to retry.',
     // 历史页：记录详情与趋势卡片副标题
     hist_est_delta: '{n} mAh vs previous',
     // History trends: capacity evidence scatter (accepted / rejected / baseline)
-    hist_evidence_valid: 'Accepted {n}',
-    hist_evidence_rejected: 'Rejected {n}',
-    hist_evidence_rejected_tag: 'Rejected',
-    hist_evidence_reason_unknown: 'Reason unavailable',
-    hist_evidence_baseline: 'Accepted baseline',
+    hist_evidence_valid: 'Counted {n}',
+    hist_evidence_rejected: 'Not counted {n}',
+    hist_evidence_rejected_tag: 'Not counted',
+    hist_evidence_reason_unknown: 'Reason not recorded',
+    hist_evidence_baseline: 'Counted baseline',
     hist_cap_baseline_value: 'Baseline {v}',
     hist_cap_range: '{lo}–{hi} mAh',
     hist_session_gain: 'SOC +{n}%',
     hist_session_soc: 'SOC {a}% → {b}%',
     hist_sessions_note: 'Bar height is the SOC gain in percentage points, not capacity growth',
     hist_session_est: 'Estimate {n} mAh',
-    hist_session_temp: 'Temp {n}°C',
+    hist_session_temp: 'Temp {n} °C',
     hist_duration: '{n} min',
     hist_implied: 'Implied {n} mAh',
 
@@ -538,6 +568,10 @@ const LANGS = {
     overview_battery_model: 'Battery model',
     settings_language: 'Language',
     settings_language_desc: 'Also applies to module description',
+    settings_lang_write_fail:
+      'Language switched, but data/lang could not be written, so the module card may still show the old language',
+    settings_pref_write_fail:
+      'Settings could not be saved on this device (storage unavailable); they may reset after restarting the interface',
     lang_zh: '中文',
     lang_en: 'English',
     // 设置页：手动刷新
@@ -555,7 +589,7 @@ const LANGS = {
     settings_retention_value: 'Last 90 days',
     settings_storage: 'Data directory',
     settings_daemon: 'Daemon status',
-    settings_daemon_stale: 'Updated — restart to apply',
+    settings_daemon_stale: 'Module updated — reboot the phone to apply',
     // 设置页：电流刻度校准诊断
     settings_current_node: 'Current node',
     settings_current_calib: 'Current scaling',
@@ -608,12 +642,16 @@ const LANGS = {
       'Measure power rail energy over a short interval on supported Pixel devices to check the current load.',
     power_sample: 'Measure energy',
     power_busy: 'Measuring…',
-    power_unavailable: 'No power rail data available',
+    power_unavailable: 'No power rail data — this needs a Pixel on Android 15+ with ODPM support',
+    power_rail_value: '{e} mJ over {d} s',
     diag_copy: 'Copy diagnostics',
     diag_busy: 'Collecting…',
     diag_copied: 'Copied — paste it into the issue',
     diag_copy_fail: 'Copy failed — long-press the text below to copy',
-    diag_error: 'Collection failed, try again later',
+    diag_error: "Couldn't collect diagnostics — try again",
+    refresh_done: 'Refreshed',
+    refresh_fail: 'Refresh failed — try again, or copy diagnostics if it keeps failing',
+    refresh_unconfirmed: 'Refresh unconfirmed — data keeps updating automatically',
     // 设置页：关于
     settings_about: 'About',
     settings_about_desc:
@@ -624,7 +662,7 @@ const LANGS = {
     about_license: 'License',
     about_license_value: 'GPL-2.0-only',
     about_third_party: 'Third-party',
-    about_third_party_value: 'Preact (MIT)',
+    about_third_party_value: 'Preact, Material Web',
     settings_webui: 'Interface',
     settings_webui_value: 'Built-in manager WebUI',
 
@@ -648,26 +686,31 @@ const LANGS = {
     label_temp: 'Temp',
     label_design: 'Design capacity',
     label_full: 'Full charge capacity',
-    label_cycles: 'Cycle count',
+    label_cycles: 'Cycles',
     label_cyceq: 'Cycle equivalent',
+    cycles_value: '{n}',
+    cyceq_value: '{n}×',
     label_rmoh: 'Internal resistance',
     label_trend: 'Capacity trend',
     label_qual: 'Data confidence',
 
     // 概览页：面板标题
     panel_est: 'Estimate trend',
-    panel_ses: 'Charge sessions',
-    panel_dis: 'Discharge records',
+    panel_ses: 'Charge session',
+    panel_dis: 'Discharge record',
 
     // 无宿主时的 gate 页
-    gate_title: 'Manager not connected',
-    gate_desc: 'Requires a KernelSU, APatch, or MMRL manager',
+    gate_title: 'Only works inside a manager',
+    gate_desc:
+      'This page runs inside a KernelSU, APatch, or MMRL manager. Open it from the module WebUI button.',
     tap_hint: 'Tap a data point for details',
+    chart_controls:
+      'Chart: {name}. Use the left and right arrow keys to step through points, Home/End for the ends, Escape to clear.',
 
     // 概览页：健康度状态与容量副标题
     health_title: 'Battery health',
-    health_design_missing: 'Battery health requires a design capacity',
-    health_unavailable: 'Battery health reading unavailable',
+    health_design_missing: "Design capacity unknown, so health can't be calculated yet",
+    health_unavailable: 'No health estimate yet — charge once to collect data',
     // Health states: ready / learning / unavailable / uncertain / stale
     health_status_ready: 'Measured',
     health_status_learning: 'Learning',
@@ -680,6 +723,7 @@ const LANGS = {
     // Overview: estimate explanation (samples/source/updated/quality)
     overview_meta_evidence: 'Based on {list}',
     overview_meta_samples: '{n} samples',
+    overview_meta_samples_one: '1 sample',
     overview_meta_updated: 'Updated {age}',
     overview_age_min: '{n} min ago',
     overview_age_hour: '{n} h ago',
@@ -699,7 +743,7 @@ const LANGS = {
     health_capacity_design: 'Design capacity',
     health_meta_samples: 'Accepted samples',
     health_evidence_title: 'Estimate evidence',
-    health_evidence_source: 'Latest accepted session',
+    health_evidence_source: 'Latest counted session',
     health_evidence_counter:
       'Charge added comes from the change in the fuel gauge’s charge counter.',
     health_evidence_integral: 'Charge added is calculated by integrating current over the session.',
@@ -720,6 +764,7 @@ const LANGS = {
     health_loading: 'Loading…',
     health_archive_empty: 'No long-term archive yet',
     health_archive_error: 'Failed to load the long-term archive',
+    health_archive_stale: 'Refresh failed — the chart below may show older data',
     health_retry: 'Retry',
     health_advanced_title: 'Advanced observations',
     health_ica_voltage: 'Peak at {n} V',
@@ -739,6 +784,7 @@ const LANGS = {
       'After the load falls, battery voltage gradually settles. The app records low-load voltage alongside the displayed charge level for comparison at similar levels. V-Health estimates health from relaxation traces and fingerprint maps. This app records individual low-load readings.',
     health_reference_rest: 'Source: He & Shin (ACM e-Energy 2023)',
     health_pending: 'Collecting',
+    health_ccct_value: '{n} min',
     health_discharge_note: 'Implied capacity {n} mAh',
     // 概览页：容量趋势文案
     trend_stable: 'No significant change',
@@ -778,13 +824,18 @@ const LANGS = {
     channel_stable: 'Stable',
     channel_ml: 'ML experimental',
 
-    // 错误提示
-    err_run: 'Command failed: {detail}',
-    err_noout: 'No output: batteryd returned no data',
-    err_json: 'Parse error: output is not valid JSON',
-    err_struct: 'Parse error: unexpected data structure',
-    err_protocol: 'Data protocol is newer than this WebUI; please update',
-    err_render: 'Render error: {msg}',
+    // 错误提示：说明发生了什么 + 下一步，不要把 stderr 原样丢给用户
+    err_run:
+      "Couldn't read battery data ({detail}). Retry from Settings → Refresh now, or copy diagnostics if it keeps failing.",
+    err_noout:
+      'The background service returned no data. Tap Refresh now in Settings; if it persists, copy diagnostics.',
+    err_json: 'The module returned unreadable data. Update or reinstall the module, then refresh.',
+    err_struct:
+      'The module returned an unexpected data shape. Update or reinstall it, then refresh.',
+    err_protocol:
+      'The module data format is newer than this interface. Update or reinstall the module.',
+    err_render:
+      "Couldn't display the data ({msg}). Refresh; if it persists, copy diagnostics to report it.",
   },
 };
 

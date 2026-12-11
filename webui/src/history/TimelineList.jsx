@@ -1,23 +1,9 @@
 import { useTr } from '../ui/index.js';
+import { Button } from '../ui/material.jsx';
 import { plural } from '../i18n.js';
-import { dayStart, fmtDayLabel } from '../core.js';
+import { fmtDayLabel } from '../core.js';
 import { TimelineEvent } from './timeline.jsx';
-
-// 事件按「显示日」分组；同一秒的多条事件用 kind:ts:序号 作为展开状态 key。
-function groupEventsByDay(events) {
-  const groups = [];
-  const groupMap = new Map();
-  events.forEach((event, index) => {
-    const day = dayStart(event.ts);
-    if (!groupMap.has(day)) {
-      const group = { day: day, events: [] };
-      groupMap.set(day, group);
-      groups.push(group);
-    }
-    groupMap.get(day).events.push({ event: event, key: event.kind + ':' + event.ts + ':' + index });
-  });
-  return groups;
-}
+import { groupEventsByDay } from './timelineModel.js';
 
 // 记录视图：按日期分组的时间轴 + 底部「加载更早 / 重试 / 已全部加载」。
 // error 只在已有数据（分页失败）时由调用方传入：底部给一行错误 + 重试，
@@ -41,15 +27,15 @@ function TimelineList({
 
   return (
     <div>
-      <div class="timeline">
+      <div class="timeline" aria-busy={loadingMore || busy ? 'true' : 'false'}>
         {groups.map((group) => (
-          <section class="tl-group" key={group.day}>
-            <div class="tl-date">
+          <section class="tl-group" key={group.day} aria-labelledby={'tl-day-' + group.day}>
+            <h2 class="tl-date" id={'tl-day-' + group.day}>
               <span>{fmtDayLabel(lang, group.events[0].event.ts)}</span>
               <span class="tl-count">
                 {plural(lang, group.events.length, 'hist_records_count_one', 'hist_records_count')}
               </span>
-            </div>
+            </h2>
             {group.events.map((item) => (
               <TimelineEvent
                 key={item.key}
@@ -72,24 +58,24 @@ function TimelineList({
         {error ? (
           <div class="hist-more-err" role="alert">
             <div class="t">{t(error.key, error.vars)}</div>
-            <button
-              type="button"
+            <Button
+              variant="outline"
               class="load-more"
               disabled={loadingMore || busy}
               onClick={onRetry}
             >
               {t('hist_retry')}
-            </button>
+            </Button>
           </div>
         ) : hasMore ? (
-          <button
-            type="button"
+          <Button
+            variant="outline"
             class="load-more"
             disabled={loadingMore || busy}
             onClick={onLoadMore}
           >
             {loadingMore ? t('loading') : t('hist_load_more')}
-          </button>
+          </Button>
         ) : (
           <div class="note">{t('hist_all_loaded')}</div>
         )}

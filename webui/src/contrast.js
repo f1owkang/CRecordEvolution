@@ -129,4 +129,4 @@ function dimToContrast(fg, bg, minRatio) {
   return rgbToHex(f);
 }
 
-export { parseCssColor, relativeLuminance, contrastRatio, ensureContrast, dimToContrast };
+export { parseCssColor, rgbToHex, relativeLuminance, contrastRatio, ensureContrast, dimToContrast };

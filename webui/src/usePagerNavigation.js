@@ -2,22 +2,24 @@ import { useLayoutEffect, useRef, useState } from 'preact/hooks';
 import { createCollapsingTopbar } from './ui/collapsingTopbar.js';
 import { createSnapRestore } from './ui/snapRestore.js';
 
-function usePagerNavigation() {
-  const [page, setPage] = useState(0);
+function usePagerNavigation(initialPage, onPageChange) {
+  const [page, setPage] = useState(initialPage);
   const navigation = useRef(null);
+  const onChange = useRef(onPageChange);
+  onChange.current = onPageChange;
 
   useLayoutEffect(function () {
     const app = document.getElementById('app');
     const pages = Array.from(app.querySelectorAll('#pager-track > .page'));
     const lastPage = pages.length - 1;
     const tabs = document.querySelectorAll('.dock .navitem');
-    const indicator = document.getElementById('dockInd');
+    const navigationBar = document.querySelector('.dock md-navigation-bar');
     const titles = document.getElementById('titleTrack');
     const titleItems = titles.children;
     const motion = window.matchMedia?.('(prefers-reduced-motion: reduce)') || {};
     const topbar = createCollapsingTopbar(app, pages, motion);
     const snap = createSnapRestore(app);
-    let active = 0;
+    let active = Math.min(lastPage, initialPage);
     let shown;
     let lastProgress;
     let settle = 0;
@@ -48,7 +50,6 @@ function usePagerNavigation() {
       if (progress === lastProgress) return;
       lastProgress = progress;
       topbar.sync(progress);
-      if (indicator) indicator.style.transform = 'translateX(' + progress * 100 + '%)';
       titles.style.transform = 'translate3d(' + -progress * 25 + '%,0,0)';
       for (let i = 0; i < titleItems.length; i++) {
         titleItems[i].style.opacity = String(Math.max(0, 1 - Math.abs(progress - i)));
@@ -57,6 +58,7 @@ function usePagerNavigation() {
       if (nearest !== shown) {
         tabs[shown]?.classList.remove('is-active');
         tabs[nearest]?.classList.add('is-active');
+        if (navigationBar) navigationBar.activeIndex = nearest;
         shown = nearest;
       }
     }
@@ -65,6 +67,7 @@ function usePagerNavigation() {
       if (next === active) return;
       active = next;
       setPage(next);
+      onChange.current(next);
     }
 
     function clearSettle() {
@@ -104,7 +107,7 @@ function usePagerNavigation() {
         commit(next);
       }
 
-      // Miuix PagerNavigationSpringSpec，stiffness 322.2、damping 32.31、mass 1。
+      // 翻页弹簧：stiffness 322.2、damping 32.31、mass 1。
       function step(now) {
         const target = next * width();
         let dt = Math.min(0.032, Math.max(0, (now - last) / 1000));
@@ -177,6 +180,11 @@ function usePagerNavigation() {
     }
 
     navigation.current = { goTo, startDrag, dragTo, endDrag };
+    if (active > 0) {
+      snap.suspend();
+      app.scrollLeft = active * width();
+      snap.restore();
+    }
     onScroll();
     app.addEventListener('scroll', onScroll, { passive: true });
     app.addEventListener('pointerdown', interruptSpring, { passive: true });

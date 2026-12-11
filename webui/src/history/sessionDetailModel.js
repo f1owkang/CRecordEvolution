@@ -1,4 +1,5 @@
 import { ascByTs, pickPairs, svgTsLine } from '../charts.js';
+import { fmtFix, fmtInt } from '../core.js';
 
 const SESSION_SERIES = [
   {
@@ -33,7 +34,8 @@ const SESSION_SERIES = [
     label: 'sd_temp',
     color: 'var(--data-temp)',
     divisor: 1,
-    unit: ' °C',
+    // 温度单位随语言：英文 °C、中文 ℃（与 fmtTemp 同一约定）。
+    unitKey: 'unit_celsius',
     digits: 0,
   },
   { field: 'cap', label: 'sd_soc', color: 'var(--data-soc)', divisor: 1, unit: '%', digits: 0 },
@@ -120,7 +122,25 @@ function sessionDetailChart(rows, config, selected, domain) {
   return svgTsLine(rows, 600, 150, config.color, config.field, config.ref, selected, domain);
 }
 
+// 序列读数统一走这里：SOC 用整数，电流/电压/功率保留各自小数位。
+// unitKey 的单位随语言（如温度 °C/℃），其余单位是国际符号。
+function seriesValue(point, config, t) {
+  if (!point) return '—';
+  const value = point.y / config.divisor;
+  const unit = config.unitKey ? ' ' + t(config.unitKey) : config.unit;
+  return (config.digits === 0 ? fmtInt(value) : fmtFix(value, config.digits)) + unit;
+}
+
+function fmtScreenDuration(seconds, t) {
+  if (seconds < 60) return t('sd_screen_secs', { n: seconds });
+  const minutes = Math.round(seconds / 60);
+  if (minutes < 60) return t('sd_dur_min', { n: minutes });
+  return t('sd_dur_hm', { h: Math.floor(minutes / 60), m: minutes % 60 });
+}
+
 export {
+  fmtScreenDuration,
+  seriesValue,
   SESSION_SERIES,
   sessionChartRows,
   sessionDetailSeries,

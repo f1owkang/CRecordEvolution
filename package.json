@@ -21,6 +21,7 @@
     "format:check": "prettier --check \"webui/**/*.{js,jsx,css,html}\" \"scripts/**/*.mjs\" \"vite.config.js\""
   },
   "dependencies": {
+    "@material/web": "2.5.0",
     "preact": "10.29.8"
   },
   "devDependencies": {

@@ -107,7 +107,7 @@ describe('容量证据散点', () => {
     expect(model.capSvg).not.toContain('data-rej');
     expect(model.capSvg).toContain('stroke-opacity=".55"');
     expect(model.capCaption).toContain('2 个点');
-    expect(model.capCaption).toContain('4500–4600 mAh');
+    expect(model.capCaption).toContain('4,500–4,600 mAh');
     // 计数只在胶囊/图例出现一次，caption 不重复
     expect(model.capCaption).not.toContain('未采信');
   });
@@ -121,7 +121,7 @@ describe('容量证据散点', () => {
     ).toEqual([1000, 2000, 3000]);
     expect(model.capSvg).toContain('data-rej="1"');
     expect(model.capCaption).toContain('3 个点');
-    expect(model.capCaption).toContain('4500–9800 mAh');
+    expect(model.capCaption).toContain('4,500–9,800 mAh');
   });
 
   it('缺少估算值的会话不画点，未采信原因未知时不编造', () => {
@@ -162,7 +162,7 @@ describe('buildTrendModel 长期容量档案', () => {
         return row.ts;
       })
     ).toEqual([1000, 2000]);
-    expect(model.archiveVal).toBe('4500 mAh');
+    expect(model.archiveVal).toBe('4,500 mAh');
     expect(model.archiveSvg).toContain('<svg');
     expect(model.archiveCap).toContain('2 个点');
     expect(model.archiveCap).toContain('每日汇总，永久保留');
@@ -174,14 +174,14 @@ describe('buildTrendModel 长期容量档案', () => {
     const archive = [{ ts: 2000, mah: 4500, average_days: 2 }];
     const archive_latest = { ts: 2000, mah: 4000 };
     const model = buildTrendModel({ archive, archive_latest }, t, 'zh', {});
-    expect(model.archiveVal).toBe('4000 mAh');
-    expect(model.archiveFormat(model.archiveRows[0])).toContain('4500 mAh · 区间均值');
+    expect(model.archiveVal).toBe('4,000 mAh');
+    expect(model.archiveFormat(model.archiveRows[0])).toContain('4,500 mAh · 区间均值');
   });
 
   it('单个档案点只给点数和说明，不拼日期区间', () => {
     const model = buildTrendModel({ archive: [{ ts: 1000, mah: 4600 }] }, t, 'zh', {});
     expect(model.archiveCap).toBe('1 个点 · 每日汇总，永久保留');
-    expect(model.archiveVal).toBe('4600 mAh');
+    expect(model.archiveVal).toBe('4,600 mAh');
   });
 
   it('无档案时不出图，空文档返回 hasAnyData=false', () => {
@@ -194,7 +194,7 @@ describe('buildTrendModel 长期容量档案', () => {
   it('档案点按读数复用容量格式（时间 · mAh）', () => {
     const model = buildTrendModel({ archive: [{ ts: 1000, mah: 4600 }] }, t, 'zh', {});
     const text = model.archiveFormat(model.archiveRows[0]);
-    expect(text).toContain('4600 mAh');
+    expect(text).toContain('4,600 mAh');
     expect(text).toContain('·');
   });
 });

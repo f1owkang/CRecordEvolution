@@ -13,7 +13,7 @@ import { chromium } from 'playwright-core';
 import { ROOT } from './lib/root.mjs';
 
 const WEBROOT = join(ROOT, 'webroot');
-const OUT = join(ROOT, '.github', 'images');
+const OUT = process.env.CRE_SCREENSHOTS_DIR || join(ROOT, '.github', 'images');
 
 if (!existsSync(join(WEBROOT, 'index.html'))) {
   console.error('webroot/index.html 不存在，请先运行 pnpm build');
@@ -444,7 +444,6 @@ try {
       try {
         localStorage.setItem('cre_theme', 'dark');
         localStorage.setItem('cre_lang', l);
-        localStorage.setItem('cre_barmode', 'floating');
       } catch (e) {
         /* 老浏览器忽略 */
       }
@@ -468,7 +467,7 @@ try {
     await page.waitForSelector('#page_history .tl-preview[data-preview-state="ready"]');
     await shoot(page, `history-${lang}.png`);
 
-    await page.locator('#hist_mode_seg .seg-btn').nth(1).click();
+    await page.locator('#hist_mode_seg md-outlined-segmented-button').nth(1).click();
     await page.waitForSelector('#page_history .trend-wrap', { timeout: 15000 });
     await sleep(400);
     // 长期容量档案是新增主卡：稍微下滚让「容量趋势 + 长期档案」两张主卡都完整入镜。

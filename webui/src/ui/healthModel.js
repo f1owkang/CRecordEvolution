@@ -1,4 +1,4 @@
-import { CHART_W, fmtFix, fmtGroup, fmtInt, fmtShortDate, fmtTs } from '../core.js';
+import { CHART_W, fmtFix, fmtGroup, fmtInt, fmtMah, fmtShortDate, fmtTs } from '../core.js';
 import { ascByTs, svgLine } from '../charts.js';
 import { plural } from '../i18n.js';
 import { buildOverviewModel, overviewAgeText } from './overviewModel.js';
@@ -129,7 +129,9 @@ function advancedModel(trends, t) {
       key: 'ccct',
       label: t('hist_trend_ccct'),
       pending: !ccct,
-      value: ccct ? fmtFix(Number(ccct.secs) / 60, 1) + ' min' : t('health_pending'),
+      value: ccct
+        ? t('health_ccct_value', { n: fmtFix(Number(ccct.secs) / 60, 1) })
+        : t('health_pending'),
       note:
         ccct && Number(ccct.vw_lo) > 0 && Number(ccct.vw_hi) > Number(ccct.vw_lo)
           ? fmtFix(Number(ccct.vw_lo) / 1e6, 3) + ' → ' + fmtFix(Number(ccct.vw_hi) / 1e6, 3) + ' V'
@@ -139,10 +141,10 @@ function advancedModel(trends, t) {
       key: 'discharge',
       label: t('hist_trend_discharge'),
       pending: !discharge,
-      value: discharge ? fmtInt(discharge.uah_mah) + ' mAh' : t('health_pending'),
+      value: discharge ? fmtMah(discharge.uah_mah) : t('health_pending'),
       note:
         discharge && discharge.implied_mah != null
-          ? t('health_discharge_note', { n: fmtInt(discharge.implied_mah) })
+          ? t('health_discharge_note', { n: fmtGroup(discharge.implied_mah) })
           : '',
     },
     {

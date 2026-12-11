@@ -1,8 +1,16 @@
 import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
 import { useTr } from '../ui/index.js';
+import { Icon } from '../ui/components.jsx';
+import { Card } from '../ui/material.jsx';
 import { ChartSurface } from '../ui/ChartSurface.jsx';
-import { fmtFix, fmtInt, fmtTs } from '../core.js';
+import '@material/web/slider/slider.js';
+import '@material/web/iconbutton/icon-button.js';
+import '@material/web/dialog/dialog.js';
+import { fmtFix, fmtTs } from '../core.js';
+import { plural } from '../i18n.js';
 import {
+  fmtScreenDuration,
+  seriesValue,
   sessionChartRows,
   sessionDetailSeries,
   sessionDetailChart,
@@ -10,21 +18,7 @@ import {
   sessionScreenSegments,
   sessionScreenTotals,
 } from './sessionDetailModel.js';
-import { toTimelineRow } from './timeline.jsx';
-
-// 序列读数统一走这里：SOC 用整数，电流/电压/功率保留各自小数位。
-function seriesValue(point, config) {
-  if (!point) return '—';
-  const value = point.y / config.divisor;
-  return (config.digits === 0 ? fmtInt(value) : fmtFix(value, config.digits)) + config.unit;
-}
-
-function fmtScreenDuration(seconds, t) {
-  if (seconds < 60) return t('sd_screen_secs', { n: seconds });
-  const minutes = Math.round(seconds / 60);
-  if (minutes < 60) return t('sd_dur_min', { n: minutes });
-  return t('sd_dur_hm', { h: Math.floor(minutes / 60), m: minutes % 60 });
-}
+import { toTimelineRow } from './timelineModel.js';
 
 function SessionScreen({ summary, timeDomain, selectedTs, t }) {
   const segments = useMemo(() => sessionScreenSegments(summary, timeDomain), [summary, timeDomain]);
@@ -41,7 +35,7 @@ function SessionScreen({ summary, timeDomain, selectedTs, t }) {
     )
     .join(' · ');
   return (
-    <section class="sd-screen-panel" aria-label={t('sd_screen_section')}>
+    <Card class="sd-screen-panel" aria-label={t('sd_screen_section')}>
       <h3>{t('sd_screen_section')}</h3>
       <div class="sd-screen-strip" aria-hidden="true">
         {segments.map(({ state, width }, index) => (
@@ -63,7 +57,7 @@ function SessionScreen({ summary, timeDomain, selectedTs, t }) {
           <div class="sd-energy-note">{t('sd_energy_note')}</div>
         </>
       )}
-    </section>
+    </Card>
   );
 }
 
@@ -93,13 +87,11 @@ function SessionCharts({ samples, screenSummary, screenDomain, lang, t }) {
           <span>{t('sd_time')}</span>
           <strong>{time}</strong>
           {samples.length > 1 && (
-            <input
-              type="range"
+            <md-slider
               min="0"
               max={samples.length - 1}
               value={index}
               class="sd-scrubber"
-              style={{ '--sample-progress': index / (samples.length - 1) }}
               aria-label={t('sd_time')}
               aria-valuetext={time}
               onInput={(e) => setIndex(Number(e.currentTarget.value))}
@@ -134,10 +126,10 @@ function SessionCharts({ samples, screenSummary, screenDomain, lang, t }) {
           if (target) setIndex(samples.findIndex((sample) => sample.ts === target.x));
         }
         return (
-          <div class="sd-chart" key={config.field} data-series={config.field}>
+          <Card class="sd-chart" key={config.field} data-series={config.field}>
             <div class="sd-chart-head">
               <h3>{t(config.label)}</h3>
-              <span class="sd-last">{seriesValue(point, config)}</span>
+              <span class="sd-last">{seriesValue(point, config, t)}</span>
             </div>
             <ChartSurface
               className="chart"
@@ -146,9 +138,11 @@ function SessionCharts({ samples, screenSummary, screenDomain, lang, t }) {
               scrubbable={config.points.length > 1}
               onSelect={selectPoint}
               onScrub={selectPoint}
+              selected={pointIndex >= 0 ? pointIndex : null}
+              label={t('chart_controls', { name: t(config.label) })}
             />
             {config.note ? <div class="sd-note">{t(config.note)}</div> : null}
-          </div>
+          </Card>
         );
       })}
       <SessionScreen
@@ -171,20 +165,22 @@ function SessionDetail(props) {
   const rawSamples = detail?.doc?.samples;
   const samples = useMemo(() => sessionChartRows(rawSamples), [rawSamples]);
   const dialogRef = useRef(null);
-  const closeButton = useRef(null);
   const drag = useRef(null);
   const isOpen = detail != null;
   useEffect(() => {
     if (!isOpen) return;
     const opener = document.activeElement;
     const dialog = dialogRef.current;
-    if (!dialog.open) dialog.showModal();
-    closeButton.current?.focus({ preventScroll: true });
-    return () => {
-      dialog.close();
-      drag.current = null;
+    function closed() {
+      props.onClose();
       opener?.focus({ preventScroll: true });
-    };
+    }
+    dialog.addEventListener('closed', closed);
+    // Material 的 show() 内部走原生 showModal()（top layer + 遮罩 + 焦点陷阱）；
+    // 定位由 app.css 给宿主补的 auto 外边距决定（全局 reset 会把宿主 margin 清 0，
+    // 原生 dialog 的 margin:inherit 就把它贴到左上角）。
+    dialog.show();
+    return () => dialog.removeEventListener('closed', closed);
   }, [isOpen]);
   if (!detail) return null;
   const doc = detail.doc || {};
@@ -204,62 +200,47 @@ function SessionDetail(props) {
     e.currentTarget.setPointerCapture(e.pointerId);
   }
 
-  function moveDrag(e) {
-    if (drag.current?.id !== e.pointerId) return;
-    const offset = Math.max(0, e.clientY - drag.current.y);
-    dialogRef.current.style.setProperty('--sd-drag', offset + 'px');
-  }
-
   function endDrag(e) {
     if (drag.current?.id !== e.pointerId) return;
     const shouldClose = e.type === 'pointerup' && e.clientY - drag.current.y >= 80;
     drag.current = null;
-    dialogRef.current.style.removeProperty('--sd-drag');
-    if (shouldClose) props.onClose();
+    if (shouldClose) dialogRef.current.close();
   }
 
   return (
-    <dialog
+    <md-dialog
       ref={dialogRef}
       class="sd-sheet"
-      aria-labelledby="sd-title"
-      onCancel={(e) => {
-        e.preventDefault();
-        props.onClose();
-      }}
-      onClick={(e) => {
-        if (e.target === e.currentTarget) props.onClose();
-      }}
+      quick={window.matchMedia('(prefers-reduced-motion: reduce)').matches}
     >
-      <header class="sd-toolbar">
+      <div slot="headline" class="sd-toolbar">
         <div
           class="sd-grip"
           aria-hidden="true"
           onPointerDown={startDrag}
-          onPointerMove={moveDrag}
           onPointerUp={endDrag}
           onPointerCancel={endDrag}
           onLostPointerCapture={endDrag}
-        />
+        >
+          <Icon name="drag-handle" />
+        </div>
         <div class="sd-head">
           <div class="sd-heading">
-            <h2 id="sd-title" class="sd-title">
+            <span id="sd-title" class="sd-title">
               {t('sd_title')}
-            </h2>
-            {row && <div class="sd-subtitle">{row.title}</div>}
+            </span>
           </div>
-          <button
-            ref={closeButton}
-            type="button"
+          <md-icon-button
+            autoFocus
             class="sd-close"
-            onClick={props.onClose}
+            onClick={() => dialogRef.current.close()}
             aria-label={t('sd_close')}
           >
-            ×
-          </button>
+            <Icon name="close" />
+          </md-icon-button>
         </div>
-      </header>
-      <div class="sd-scroll" tabindex="0">
+      </div>
+      <div slot="content" class="sd-scroll" tabindex="0">
         {detail.busy ? (
           <div class="sd-state" role="status">
             {t('loading')}
@@ -270,7 +251,7 @@ function SessionDetail(props) {
           </div>
         ) : row ? (
           <div class="sd-body">
-            <div class="sd-overview">
+            <Card class="sd-overview">
               <div class="sd-summary">
                 <span class="sd-primary">{row.primary}</span>
                 <span class={'sd-status' + (row.statusOk ? ' is-ok' : '')}>{row.status}</span>
@@ -285,7 +266,7 @@ function SessionDetail(props) {
                   ))}
                 </dl>
               )}
-            </div>
+            </Card>
             {samples.length ? (
               <SessionCharts
                 key={(charge?.end_ts || discharge?.ts || 'detail') + ':' + samples.length}
@@ -301,13 +282,19 @@ function SessionDetail(props) {
                 <SessionScreen summary={screenSummary} timeDomain={screenDomain} t={t} />
               </>
             )}
-            <div class="sd-note">{t('sd_samples', { n: samples.length })}</div>
+            <div class="sd-note">
+              {plural(lang, samples.length, 'sd_samples_one', 'sd_samples', {
+                n: samples.length,
+              })}
+            </div>
           </div>
         ) : (
-          <div class="sd-state is-err">{t('sd_error')}</div>
+          <div class="sd-state is-err" role="alert">
+            {t('sd_error')}
+          </div>
         )}
       </div>
-    </dialog>
+    </md-dialog>
   );
 }
 

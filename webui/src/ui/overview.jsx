@@ -1,7 +1,9 @@
 import { useState, useEffect } from 'preact/hooks';
-import { fmtInt, fmtTs } from '../core.js';
+import { fmtMah, fmtTs } from '../core.js';
 import { ChartSurface } from './ChartSurface.jsx';
 import { useTr } from './context.js';
+import { Card, RowButton } from './material.jsx';
+import '@material/web/progress/linear-progress.js';
 import { buildOverviewModel } from './overviewModel.js';
 
 function ChartCard(props) {
@@ -22,8 +24,8 @@ function ChartCard(props) {
   const hasSvg = typeof props.svg === 'function' && points.length > 0;
   const selected = idx == null || idx >= points.length ? null : idx;
   return (
-    <section class="panel">
-      <div class="ptitle">{props.title}</div>
+    <Card class="panel">
+      <h2 class="ptitle">{props.title}</h2>
       {hasSvg ? (
         <ChartSurface
           className="chart"
@@ -32,12 +34,14 @@ function ChartCard(props) {
           scrubbable={selected != null}
           onSelect={setIdx}
           onScrub={setIdx}
+          selected={selected}
+          label={t('chart_controls', { name: props.title })}
         />
       ) : (
         <div class="row empty">{props.empty}</div>
       )}
       {hasSvg ? (
-        <div class="det">
+        <div class="det" aria-live="polite">
           {selected == null ? (
             <span class="hint">{t('tap_hint')}</span>
           ) : (
@@ -46,25 +50,19 @@ function ChartCard(props) {
         </div>
       ) : null}
       {props.cap ? <div class="cap">{props.cap}</div> : null}
-    </section>
+    </Card>
   );
 }
 function Cell(props) {
+  const Label = props.onClick ? RowButton : 'div';
   return (
-    <div
-      class={'cell' + (props.pt ? ' pt' : '')}
-      style={props.style}
-      title={props.title == null ? null : props.title}
-      role={props.role || null}
-      tabIndex={props.tabIndex == null ? null : props.tabIndex}
-      aria-expanded={props.expanded == null ? null : props.expanded ? 'true' : 'false'}
-      onClick={props.onClick}
-      onKeyDown={props.onKeyDown}
-    >
-      <div class="label">{props.label}</div>
-      <div class="val">{props.value}</div>
-      {props.detail || null}
-    </div>
+    <Card class={'cell' + (props.pt ? ' pt' : '')} style={props.style}>
+      <Label title={props.title} aria-expanded={props.expanded} onClick={props.onClick}>
+        <div class="label">{props.label}</div>
+        <div class="val">{props.value}</div>
+        {props.detail || null}
+      </Label>
+    </Card>
   );
 }
 
@@ -74,7 +72,7 @@ function ChargeCard(props) {
   const model = props.model;
   if (!model) return null;
   return (
-    <section class="charge-card" data-field="live">
+    <Card class="charge-card" data-field="live">
       <div class="charge-head">
         <h2>{model.title}</h2>
         {model.cap != null && <strong>{model.cap}%</strong>}
@@ -85,7 +83,7 @@ function ChargeCard(props) {
       {model.cap != null && (
         <div class="charge-level">
           <span>{model.cap}%</span>
-          <progress max="100" value={model.cap} aria-label={model.title} />
+          <md-linear-progress value={model.cap / 100} aria-label={model.title} />
         </div>
       )}
       {model.metrics.length ? (
@@ -101,13 +99,13 @@ function ChargeCard(props) {
         </div>
       ) : null}
       {model.metaText ? <div class="charge-meta">{model.metaText}</div> : null}
-    </section>
+    </Card>
   );
 }
 function OverviewLoading({ t }) {
   return (
     <>
-      <section class="hero hero-loading" aria-hidden="true">
+      <Card class="hero hero-loading" aria-hidden="true">
         <div class="hero-head">
           <h2>{t('health_title')}</h2>
         </div>
@@ -116,8 +114,8 @@ function OverviewLoading({ t }) {
         <div class="hero-footer">
           <div class="skeleton skeleton-wide" />
         </div>
-      </section>
-      <section class="charge-card charge-loading" aria-hidden="true">
+      </Card>
+      <Card class="charge-card charge-loading" aria-hidden="true">
         <div class="charge-head">
           <h2>{t('charge_title')}</h2>
         </div>
@@ -127,7 +125,7 @@ function OverviewLoading({ t }) {
           <div class="skeleton" />
           <div class="skeleton" />
         </div>
-      </section>
+      </Card>
     </>
   );
 }
@@ -135,8 +133,8 @@ function OverviewLoading({ t }) {
 function DeviceCard({ model }) {
   if (!model) return null;
   return (
-    <section class="panel overview-device" data-field="device">
-      <div class="ptitle">{model.title}</div>
+    <Card class="panel overview-device" data-field="device">
+      <h2 class="ptitle">{model.title}</h2>
       <dl class="overview-device-list">
         {model.rows.map(({ key, label, value }) => (
           <div key={key} class="overview-device-row" data-field={key}>
@@ -145,13 +143,13 @@ function DeviceCard({ model }) {
           </div>
         ))}
       </dl>
-    </section>
+    </Card>
   );
 }
 
 function OverviewHero({ m, t }) {
   return (
-    <section class="hero">
+    <Card class="hero">
       <div class="hero-head">
         <h2>{t('health_title')}</h2>
         {m.badgeText ? <span class={m.badgeClass}>{m.badgeText}</span> : null}
@@ -181,7 +179,7 @@ function OverviewHero({ m, t }) {
           {m.tempText ? <div class="hero-temp">{m.tempText}</div> : null}
         </div>
       )}
-    </section>
+    </Card>
   );
 }
 
@@ -218,15 +216,7 @@ function Overview(props) {
         <Cell label={t('label_cycles')} value={m.cyclesText} />
         <Cell label={t('label_cyceq')} value={m.cyceqText} />
         <Cell label={t('label_rmoh')} value={m.rmohText} />
-        <div
-          class="cell"
-          style={{
-            gridColumn: 'span 2',
-          }}
-        >
-          <div class="label">{t('label_trend')}</div>
-          <div class="val">{m.trendText}</div>
-        </div>
+        <Cell label={t('label_trend')} value={m.trendText} style={{ gridColumn: 'span 2' }} />
         <Cell
           label={t('label_qual')}
           value={m.qualityText}
@@ -235,23 +225,11 @@ function Overview(props) {
           }}
           pt={m.qualityOk}
           title={m.qualityOk ? m.qualityDetailText : null}
-          role={m.qualityOk ? 'button' : null}
-          tabIndex={m.qualityOk ? 0 : null}
           expanded={m.qualityOk ? qualOpen : null}
           onClick={
             m.qualityOk
               ? function () {
                   setQualOpen(!qualOpen);
-                }
-              : null
-          }
-          onKeyDown={
-            m.qualityOk
-              ? function (e) {
-                  if (e.key === 'Enter' || e.key === ' ') {
-                    e.preventDefault();
-                    setQualOpen(!qualOpen);
-                  }
                 }
               : null
           }
@@ -277,7 +255,7 @@ function Overview(props) {
         empty={t('est_empty')}
         cap={m.estCap}
         format={function (r) {
-          return fmtTs(lang, r.ts) + ' · ' + fmtInt(r.mah) + ' mAh';
+          return fmtTs(lang, r.ts) + ' · ' + fmtMah(r.mah);
         }}
       />
     </section>

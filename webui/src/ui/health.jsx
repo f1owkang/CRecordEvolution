@@ -3,6 +3,8 @@ import { runJsonDoc } from '../core.js';
 import { buildHistoryCmd } from '../history/historyCommand.js';
 import { useTr } from './context.js';
 import { ChartSurface } from './ChartSurface.jsx';
+import { Button, Card, RowButton } from './material.jsx';
+import { Icon } from './components.jsx';
 import { buildHealthModel, healthTrendRevision } from './healthModel.js';
 
 // 健康页激活时按采信时间和各类观测的最近记录刷新，概览的其他轮询变化不触发历史查询。
@@ -48,7 +50,7 @@ function HealthHero({ model, t, pending, archivePending }) {
   const preview = model.pctText != null && model.archive?.preview;
   const showArchiveLoading = archivePending && (pending || model.pctText != null);
   return (
-    <section class="health-hero" aria-labelledby="health-title">
+    <Card class="health-hero" aria-labelledby="health-title">
       <div class="health-card-head">
         <h2 id="health-title">{t('health_title')}</h2>
         {model.badgeText ? <span class={model.badgeClass}>{model.badgeText}</span> : null}
@@ -104,7 +106,7 @@ function HealthHero({ model, t, pending, archivePending }) {
           </div>
         ))}
       </dl>
-    </section>
+    </Card>
   );
 }
 
@@ -176,10 +178,19 @@ function ArchiveChart({ archive, t }) {
 
 function HealthArchive({ archive, batterySince, loading, err, retry, t }) {
   return (
-    <section class="panel health-card health-archive" aria-labelledby="health-archive-title">
+    <Card class="panel health-card health-archive" aria-labelledby="health-archive-title">
       <h2 class="ptitle" id="health-archive-title">
         {t('health_archive_title')}
       </h2>
+      {/* 有旧数据但刷新失败：保留图表同时明确提示，不要静默展示过期数据。 */}
+      {archive && err ? (
+        <div class="health-empty is-err health-archive-stale" role="alert">
+          <div>{t('health_archive_stale')}</div>
+          <Button variant="outline" class="health-retry" onClick={retry}>
+            {t('health_retry')}
+          </Button>
+        </div>
+      ) : null}
       {archive ? (
         <ArchiveChart key={batterySince} archive={archive} t={t} />
       ) : loading ? (
@@ -192,21 +203,21 @@ function HealthArchive({ archive, batterySince, loading, err, retry, t }) {
       ) : err ? (
         <div class="health-empty is-err" role="alert">
           <div>{t('health_archive_error')}</div>
-          <button type="button" class="health-retry" onClick={retry}>
+          <Button variant="outline" class="health-retry" onClick={retry}>
             {t('health_retry')}
-          </button>
+          </Button>
         </div>
       ) : (
         <div class="health-empty">{t('health_archive_empty')}</div>
       )}
-    </section>
+    </Card>
   );
 }
 
 function HealthQuality({ quality, t }) {
   const meta = [quality?.spread, quality?.calibration].filter(Boolean).join(' · ');
   return (
-    <section class="panel health-card health-quality" aria-labelledby="health-quality-title">
+    <Card class="panel health-card health-quality" aria-labelledby="health-quality-title">
       <div class="health-card-head">
         <h2 class="ptitle" id="health-quality-title">
           {t('health_quality_title')}
@@ -222,9 +233,11 @@ function HealthQuality({ quality, t }) {
               <div class="health-channel" data-channel={row.key} key={row.key}>
                 <dt>{row.label}</dt>
                 <dd>
-                  <span class="health-channel-track" aria-hidden="true">
-                    <span class="health-channel-fill" style={{ width: row.pct + '%' }} />
-                  </span>
+                  <md-linear-progress
+                    class="health-channel-track"
+                    value={row.pct / 100}
+                    aria-hidden="true"
+                  />
                   <span class="health-channel-value">{row.text}</span>
                 </dd>
               </div>
@@ -235,7 +248,22 @@ function HealthQuality({ quality, t }) {
       ) : (
         <div class="health-empty">{t('health_quality_empty')}</div>
       )}
-    </section>
+    </Card>
+  );
+}
+
+function HealthDisclosure({ className, label, children }) {
+  const [expanded, setExpanded] = useState(false);
+  return (
+    <div class={className} data-expanded={expanded ? 'true' : undefined}>
+      <RowButton aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>
+        {label}
+        <span slot="end">
+          <Icon name={expanded ? 'expand-less' : 'expand-more'} />
+        </span>
+      </RowButton>
+      {expanded && children}
+    </div>
   );
 }
 
@@ -243,7 +271,7 @@ function HealthEvidence({ evidence, t }) {
   const { source, note, samples, updated, versions } = evidence;
   if (!source && !note && !samples && !updated && !versions.length) return null;
   return (
-    <section class="panel health-card health-evidence" aria-labelledby="health-evidence-title">
+    <Card class="panel health-card health-evidence" aria-labelledby="health-evidence-title">
       <h2 class="ptitle" id="health-evidence-title">
         {t('health_evidence_title')}
       </h2>
@@ -271,45 +299,49 @@ function HealthEvidence({ evidence, t }) {
         </dl>
       )}
       {versions.length ? (
-        <details class="health-versions">
-          <summary class="health-disclosure">{t('health_versions_title')}</summary>
+        <HealthDisclosure className="health-versions" label={t('health_versions_title')}>
           <ul class="health-version-list">
             {versions.map((version) => (
               <li key={version}>{version}</li>
             ))}
           </ul>
-        </details>
+        </HealthDisclosure>
       ) : null}
-    </section>
+    </Card>
   );
 }
 
 function HealthAdvanced({ rows, t }) {
   return (
-    <section class="panel health-card health-advanced" aria-labelledby="health-advanced-title">
+    <Card class="panel health-card health-advanced" aria-labelledby="health-advanced-title">
       <h2 class="ptitle" id="health-advanced-title">
         {t('health_advanced_title')}
       </h2>
       <div class="health-adv-list">
         {rows.map((row) => (
-          <details class="health-adv-row" key={row.key}>
-            <summary class="health-adv-summary health-disclosure">
-              <span class="health-adv-label">{row.label}</span>
-              <span class="health-adv-result">
-                <span class={'health-adv-value' + (row.pending ? ' is-pending' : '')}>
-                  {row.value}
+          <HealthDisclosure
+            className="health-adv-row"
+            key={row.key}
+            label={
+              <span class="health-adv-summary">
+                <span class="health-adv-label">{row.label}</span>
+                <span class="health-adv-result">
+                  <span class={'health-adv-value' + (row.pending ? ' is-pending' : '')}>
+                    {row.value}
+                  </span>
+                  {row.note ? <span class="health-adv-note">{row.note}</span> : null}
                 </span>
-                {row.note ? <span class="health-adv-note">{row.note}</span> : null}
               </span>
-            </summary>
+            }
+          >
             <div class="health-adv-explainer">
               <p>{t('health_explain_' + row.key)}</p>
               <p class="health-adv-reference">{t('health_reference_' + row.key)}</p>
             </div>
-          </details>
+          </HealthDisclosure>
         ))}
       </div>
-    </section>
+    </Card>
   );
 }
 
@@ -339,7 +371,7 @@ function Health({ active, doc, reloadKey, initialPending }) {
         archive={model.archive}
         batterySince={batterySince}
         loading={archivePending}
-        err={data == null && err}
+        err={err}
         retry={retry}
         t={t}
       />

@@ -1,5 +1,14 @@
 import { plural } from '../i18n.js';
-import { CHART_W, CHART_H, chargeActive, fmtGroup, fmtInt, fmtFix } from '../core.js';
+import {
+  CHART_W,
+  CHART_H,
+  chargeActive,
+  fmtGroup,
+  fmtInt,
+  fmtFix,
+  fmtMah,
+  fmtTemp,
+} from '../core.js';
 import { ascByTs, pickPairs, svgLine } from '../charts.js';
 
 // 质量哨兵的四路容量口径，数组顺序即详情里的展示顺序
@@ -129,8 +138,8 @@ function buildDeviceModel(device, t) {
 // 主卡副标题：优先「估算 / 设计」，其次内核满充容量，最后用一个不换行空格占位
 function overviewSubText(doc, hasEst, est, design, t) {
   if (!doc) return t('loading');
-  if (hasEst) return est + ' / ' + design + ' mAh';
-  if (doc.full_mah != null) return t('sub_full', { mah: doc.full_mah });
+  if (hasEst) return fmtGroup(est) + ' / ' + fmtGroup(design) + ' mAh';
+  if (doc.full_mah != null) return t('sub_full', { mah: fmtGroup(doc.full_mah) });
   return '\u00a0';
 }
 
@@ -152,7 +161,7 @@ function overviewQualDetail(quality, t) {
   return QUAL_CHANNELS.filter(function (channelKey) {
     return quality[channelKey + '_mah'] != null;
   }).map(function (channelKey) {
-    return t('ch_' + channelKey) + ' ' + quality[channelKey + '_mah'] + ' mAh';
+    return t('ch_' + channelKey) + ' ' + fmtMah(quality[channelKey + '_mah']);
   });
 }
 
@@ -165,11 +174,15 @@ function overviewAgeText(sec, t) {
   return t('overview_age_day', { n: Math.round(sec / 86400) });
 }
 
-function overviewEstMeta(doc, t) {
+function overviewEstMeta(doc, lang, t) {
   if (!doc) return '';
   const parts = [];
   if (doc.samples != null && isFinite(Number(doc.samples))) {
-    parts.push(t('overview_meta_samples', { n: fmtInt(doc.samples) }));
+    parts.push(
+      plural(lang, doc.samples, 'overview_meta_samples_one', 'overview_meta_samples', {
+        n: fmtInt(doc.samples),
+      })
+    );
   }
   if (doc.est_age_sec != null) {
     const age = overviewAgeText(Number(doc.est_age_sec), t);
@@ -247,7 +260,7 @@ function buildOverviewModel(doc, lang, t) {
   const tempC = doc ? Number(doc.temp_c) : NaN;
   const tempText =
     doc != null && doc.temp_c != null && isFinite(tempC)
-      ? t('label_temp') + ' ' + fmtFix(tempC, 1) + ' ℃'
+      ? t('label_temp') + ' ' + fmtTemp(lang, tempC, 1)
       : null;
   const recent = doc && Array.isArray(doc.recent) ? doc.recent : [];
   const recentAsc = ascByTs(recent);
@@ -263,7 +276,7 @@ function buildOverviewModel(doc, lang, t) {
       : '';
   };
   const capParts = [];
-  if (latest != null) capParts.push(t('est_cap_latest', { mah: fmtInt(latest.mah) }));
+  if (latest != null) capParts.push(t('est_cap_latest', { mah: fmtGroup(latest.mah) }));
   if (doc && doc.samples_n != null)
     capParts.push(
       plural(
@@ -271,7 +284,7 @@ function buildOverviewModel(doc, lang, t) {
         doc.samples_n,
         'samples_one',
         'samples_many',
-        { n: fmtInt(doc.samples_n) },
+        { n: fmtGroup(doc.samples_n) },
         'samples_zero'
       )
     );
@@ -283,9 +296,10 @@ function buildOverviewModel(doc, lang, t) {
     pctText,
     subText,
     capacities: hasEst ? { estimate: fmtGroup(est), design: fmtGroup(design) } : null,
-    fullText: full > 0 ? fmtGroup(full) + ' mAh' : '—',
-    cyclesText: fmtInt(doc ? doc.cycles : null),
-    cyceqText: fmtFix(doc ? doc.cycle_equiv : null, 2),
+    fullText: full > 0 ? fmtMah(full) : '—',
+    cyclesText: doc && doc.cycles != null ? t('cycles_value', { n: fmtGroup(doc.cycles) }) : '—',
+    cyceqText:
+      doc && doc.cycle_equiv != null ? t('cyceq_value', { n: fmtFix(doc.cycle_equiv, 2) }) : '—',
     rmohText: doc && doc.r_moh != null ? fmtFix(doc.r_moh, 1) + ' mΩ' : t('rmoh_collecting'),
     trendText,
     qualityOk,
@@ -293,7 +307,7 @@ function buildOverviewModel(doc, lang, t) {
     qualityDetailText,
     showEst,
     tempText,
-    estMetaText: hasEst ? overviewEstMeta(doc, t) : '',
+    estMetaText: hasEst ? overviewEstMeta(doc, lang, t) : '',
     unavailableText: doc ? t(design > 0 ? 'health_unavailable' : 'health_design_missing') : null,
     estSvg,
     estPoints,

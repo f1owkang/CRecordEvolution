@@ -1,126 +1,11 @@
 import { useMemo } from 'preact/hooks';
 import { useTr } from '../ui/index.js';
-import { REASON_KEY, fmtClock, fmtInt, fmtRange, fmtTs } from '../core.js';
+import { fmtClock } from '../core.js';
+import { Card, RowButton } from '../ui/material.jsx';
+import { Icon } from '../ui/components.jsx';
 import { sessionScreenDomain } from './sessionDetailModel.js';
 import { sessionPreviewCharts } from './sessionPreviewModel.js';
-
-// 记录里的 SOC 用「0~100% 轴上的区间条」表示：充放电都只占其中一段，既看得出
-// 本次移动了多少个百分点，也看得出发生在电池的哪一段（顶部 80~100% 的读数本来
-// 就更不可信）。条本身不带刻度，数值由上方「电量 52% → 88%」文字承担——图形是
-// 文本的冗余编码，既满足不靠颜色/位置传达信息的要求，也避免窄区间标签互相挤压。
-function clampPct(value) {
-  return Math.max(0, Math.min(100, value));
-}
-
-function socRange(fromCap, toCap) {
-  if (fromCap == null || toCap == null) return null;
-  const from = Number(fromCap);
-  const to = Number(toCap);
-  if (!isFinite(from) || !isFinite(to)) return null;
-  const cf = clampPct(from);
-  const ct = clampPct(to);
-  return { from: cf, to: ct, lo: Math.min(cf, ct), hi: Math.max(cf, ct) };
-}
-
-// 把一条 history 事件（charge / discharge）转换成时间轴一行的视图模型：
-// { title, primary, status, statusOk, invalid, sub, detail, soc, socText }。
-// t / lang 由调用方从 LangCtx 传入；event 为 history 接口返回的单条事件。
-function toTimelineRow(event, t, lang) {
-  const charge = event && event.charge;
-  const discharge = event && event.discharge;
-  let invalid = false;
-  let title, primary, status, socText;
-  let soc = null;
-  let statusOk = false;
-  const sub = [],
-    detail = [];
-
-  function addDetail(label, value) {
-    if (value != null && value !== '') detail.push([label, value]);
-  }
-
-  if (charge) {
-    title = t('panel_ses');
-    primary =
-      charge.start_cap != null && charge.end_cap != null
-        ? t('hist_session_soc', {
-            a: fmtInt(charge.start_cap),
-            b: fmtInt(charge.end_cap),
-          })
-        : charge.delta_pct != null
-          ? t('hist_session_gain', { n: fmtInt(charge.delta_pct) })
-          : t('panel_ses');
-    if (charge.start_cap != null && charge.end_cap != null) {
-      soc = socRange(charge.start_cap, charge.end_cap);
-      socText = t('hist_session_soc', { a: fmtInt(charge.start_cap), b: fmtInt(charge.end_cap) });
-    }
-    invalid = charge.valid === false;
-    if (invalid) {
-      status =
-        charge.invalid_reason && REASON_KEY[charge.invalid_reason]
-          ? t(REASON_KEY[charge.invalid_reason])
-          : t('session_not_counted');
-    } else {
-      status = t('session_counted');
-      statusOk = true;
-    }
-    if (charge.est_mah != null) sub.push(t('hist_session_est', { n: fmtInt(charge.est_mah) }));
-    if (charge.temp_avg != null) sub.push(t('hist_session_temp', { n: fmtInt(charge.temp_avg) }));
-    const minutes = Math.round((Number(charge.end_ts) - Number(charge.start_ts)) / 60);
-    if (isFinite(minutes) && minutes > 0) sub.push(t('hist_duration', { n: minutes }));
-    addDetail(t('hist_detail_time'), fmtRange(lang, charge.start_ts, charge.end_ts));
-    if (charge.temp_avg != null) addDetail(t('hist_detail_temp'), fmtInt(charge.temp_avg) + ' ℃');
-    if (charge.temp_min != null && charge.temp_max != null)
-      addDetail(
-        t('hist_detail_temp_range'),
-        fmtInt(charge.temp_min) + '~' + fmtInt(charge.temp_max) + ' ℃'
-      );
-    if (charge.c_rate != null)
-      addDetail(t('hist_detail_rate'), Number(charge.c_rate).toFixed(2) + ' C');
-    if (charge.est_mah != null)
-      addDetail(t('hist_detail_estimate'), fmtInt(charge.est_mah) + ' mAh');
-  } else if (discharge) {
-    title = t('panel_dis');
-    primary = fmtInt(discharge.uah_mah) + ' mAh';
-    if (discharge.start_cap != null && discharge.end_cap != null) {
-      soc = socRange(discharge.start_cap, discharge.end_cap);
-      socText = t('hist_session_soc', {
-        a: fmtInt(discharge.start_cap),
-        b: fmtInt(discharge.end_cap),
-      });
-    }
-    if (discharge.invalid_reason && REASON_KEY[discharge.invalid_reason]) {
-      status = t(REASON_KEY[discharge.invalid_reason]);
-      invalid = true;
-    } else {
-      status = t('hist_status_recorded');
-      statusOk = true;
-    }
-    if (discharge.start_cap != null && discharge.end_cap != null)
-      sub.push(fmtInt(discharge.start_cap) + '→' + fmtInt(discharge.end_cap) + '%');
-    // 时长：secs 缺失/非数字/非正时不渲染（Number(null)=0 也不能造出 "0/NaN 分钟"）；
-    // 副指标与详情共用同一个 minutes 判定，避免一边省略一边显示 "NaN min"。
-    const seconds = Number(discharge.secs);
-    const minutes = Number.isFinite(seconds) && seconds > 0 ? Math.round(seconds / 60) : 0;
-    if (minutes > 0) sub.push(t('hist_duration', { n: minutes }));
-    if (discharge.implied_mah != null)
-      sub.push(t('hist_implied', { n: fmtInt(discharge.implied_mah) }));
-    addDetail(t('hist_detail_time'), fmtTs(lang, discharge.ts));
-    if (minutes > 0) addDetail(t('hist_detail_duration'), t('hist_duration', { n: minutes }));
-    if (discharge.start_cap != null && discharge.end_cap != null)
-      addDetail(
-        t('hist_detail_soc'),
-        fmtInt(discharge.start_cap) + '→' + fmtInt(discharge.end_cap) + '%'
-      );
-    addDetail(t('hist_detail_released'), fmtInt(discharge.uah_mah) + ' mAh');
-    if (discharge.implied_mah != null)
-      addDetail(t('hist_detail_implied'), fmtInt(discharge.implied_mah) + ' mAh');
-  } else {
-    return null;
-  }
-
-  return { title, primary, status, statusOk, invalid, sub, detail, soc, socText };
-}
+import { toTimelineRow } from './timelineModel.js';
 
 // SOC 区间条：淡色「当前电量」0~to% + 本次变化段。充电用实心绿（新增电量），
 // 放电用空心橙（已消耗，不再存在于当前电量里），所以两条不只靠颜色区分，也能
@@ -158,35 +43,44 @@ function SessionPreview({ preview, onOpen, t }) {
   const status = statusKeys[state] ? t(statusKeys[state]) : '';
   const action = t('hist_detail_curves');
   return (
-    <button
-      type="button"
-      class="tl-preview"
-      data-preview-state={state}
-      aria-haspopup="dialog"
-      aria-label={status ? `${action} · ${status}` : action}
-      onClick={onOpen}
-    >
-      <span class="tl-preview-head">
-        <strong>{t('sd_title')}</strong>
-        <span class="tl-preview-chevron" aria-hidden="true" />
-      </span>
-      {state === 'ready' ? (
-        <span class="tl-preview-series">
-          {charts.map(({ field, label, svg }) => (
-            <span class="tl-preview-row" key={field} data-series={field}>
-              <span>{t(label)}</span>
-              {svg ? (
-                <span class="tl-preview-graph" dangerouslySetInnerHTML={{ __html: svg }} />
-              ) : (
-                <span>—</span>
-              )}
-            </span>
-          ))}
+    <>
+      <RowButton
+        class="tl-preview"
+        data-preview-state={state}
+        aria-haspopup="dialog"
+        aria-label={status ? `${action} · ${status}` : action}
+        aria-busy={state === 'loading' ? 'true' : undefined}
+        onClick={onOpen}
+      >
+        <span class="tl-preview-head">
+          <strong>{t('sd_title')}</strong>
+          <Icon name="chevron-right" />
         </span>
-      ) : (
-        <span class="tl-preview-status">{status}</span>
-      )}
-    </button>
+        {state === 'ready' ? (
+          <span class="tl-preview-series">
+            {charts.map(({ field, label, svg }) => (
+              <span class="tl-preview-row" key={field} data-series={field}>
+                <span>{t(label)}</span>
+                {svg ? (
+                  <span class="tl-preview-graph" dangerouslySetInnerHTML={{ __html: svg }} />
+                ) : (
+                  <span>—</span>
+                )}
+              </span>
+            ))}
+          </span>
+        ) : (
+          <span class="tl-preview-status" aria-hidden="true">
+            {status}
+          </span>
+        )}
+      </RowButton>
+      {/* 预览加载/失败由独立区域播报：状态文本放进按钮里既不会被读屏单独发现，
+          也会混进按钮的无障碍名称。 */}
+      <span class="sr-only" role={state === 'error' ? 'alert' : 'status'} aria-atomic="true">
+        {state === 'ready' ? '' : status}
+      </span>
+    </>
   );
 }
 
@@ -218,9 +112,8 @@ function TimelineEvent({ event, kind, open, preview, onToggle, onOpenDetail }) {
       <div class="tl-rail">
         <span class="tl-dot" />
       </div>
-      <div class={'tl-card' + (open ? ' is-open' : '') + (row.invalid ? ' is-invalid' : '')}>
-        <button
-          type="button"
+      <Card class={'tl-card' + (open ? ' is-open' : '') + (row.invalid ? ' is-invalid' : '')}>
+        <RowButton
           class="tl-toggle"
           aria-expanded={open}
           aria-label={
@@ -236,7 +129,9 @@ function TimelineEvent({ event, kind, open, preview, onToggle, onOpenDetail }) {
             {row.status ? (
               <span class={'pill ' + (row.statusOk ? 'ok' : 'warn')}>{row.status}</span>
             ) : null}
-            <span class="tl-chev" aria-hidden="true" />
+            <span class="tl-row-chevron">
+              <Icon name={open ? 'expand-less' : 'expand-more'} />
+            </span>
           </span>
           <span class="tl-value">{row.primary}</span>
           {row.soc ? <SocBar soc={row.soc} kind={kind} /> : null}
@@ -247,7 +142,7 @@ function TimelineEvent({ event, kind, open, preview, onToggle, onOpenDetail }) {
               ))}
             </span>
           ) : null}
-        </button>
+        </RowButton>
         {open ? (
           <div class="tl-det">
             {detailEls}
@@ -256,7 +151,7 @@ function TimelineEvent({ event, kind, open, preview, onToggle, onOpenDetail }) {
             ) : null}
           </div>
         ) : null}
-      </div>
+      </Card>
     </div>
   );
 }

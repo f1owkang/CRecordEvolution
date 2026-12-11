@@ -129,12 +129,18 @@ function useDocPolling() {
 
   const [busy, setBusy] = useState(false);
   const [histReload, setHistReload] = useState(0);
+  // 手动刷新的结果：成功/失败/未确认都要给用户一个交代，不能只把按钮标签翻回去。
+  const [refresh, setRefresh] = useState(null);
 
   // 手动刷新：先跑一次 batteryd once，800ms 后强制取数、重置轮询并让历史页重载。
   function refreshNow() {
     if (busy) return;
     setBusy(true);
-    run(CMD_ONCE, { sideEffect: true }).then(function () {
+    setRefresh(null);
+    run(CMD_ONCE, { sideEffect: true }).then(function (result) {
+      const errno = Number(result && result.errno);
+      const failed = !isFinite(errno) || errno !== 0;
+      const unconfirmed = !!(result && result.unconfirmed);
       setTimeout(function () {
         fetchDoc(true).then(function () {
           if (resetRef.current) resetRef.current();
@@ -142,12 +148,19 @@ function useDocPolling() {
             return n + 1;
           });
           setBusy(false);
+          setRefresh(
+            unconfirmed
+              ? { key: 'refresh_unconfirmed', error: false }
+              : failed
+                ? { key: 'refresh_fail', error: true }
+                : { key: 'refresh_done', error: false }
+          );
         });
       }, 800);
     });
   }
 
-  return { doc, err, busy, histReload, refreshNow };
+  return { doc, err, busy, histReload, refresh, refreshNow };
 }
 
 export { useDocPolling };

@@ -1,5 +1,6 @@
 import { useState } from 'preact/hooks';
 import { useTr } from '../ui/index.js';
+import { Button } from '../ui/material.jsx';
 import { useSessionDetail } from './useSessionDetail.js';
 import { useHistoryData } from './useHistoryData.js';
 import { useHistoryFilters } from './useHistoryFilters.js';
@@ -18,9 +19,9 @@ function HistoryErrorRow(props) {
   return (
     <div class="hist-empty" role="alert">
       <div class="t">{t(err.key, err.vars)}</div>
-      <button type="button" class="load-more" disabled={disabled} onClick={onRetry}>
+      <Button variant="outline" class="load-more" disabled={disabled} onClick={onRetry}>
         {t('hist_retry')}
-      </button>
+      </Button>
     </div>
   );
 }
@@ -62,12 +63,7 @@ function HistoryBody(props) {
     return (
       <div key="trends" class="history-reveal">
         {errorRow}
-        <TrendsView
-          trends={trends}
-          openTile={props.openTile}
-          onToggleTile={props.onToggleTile}
-          onOpenDetail={props.onOpenDetail}
-        />
+        <TrendsView trends={trends} onOpenDetail={props.onOpenDetail} />
       </div>
     );
   }
@@ -78,9 +74,9 @@ function HistoryBody(props) {
         <div class="hist-empty">
           <div class="t">{filter === 'all' ? t('hist_empty_records') : t('hist_empty_filter')}</div>
           {filter !== 'all' ? (
-            <button type="button" class="load-more" onClick={() => props.onFilter('all')}>
+            <Button variant="outline" class="load-more" onClick={() => props.onFilter('all')}>
               {t('hist_filter_all')}
-            </button>
+            </Button>
           ) : null}
         </div>
       </div>
@@ -111,7 +107,6 @@ function History({ active, reloadKey }) {
   const { t } = useTr();
   const { mode, filter, days, changeMode, changeFilter, changeDays } = useHistoryFilters();
   const [openKey, setOpenKey] = useState(null);
-  const [openTile, setOpenTile] = useState(null);
   const { detail, preview, showPreview, openDetail, closeDetail } = useSessionDetail(reloadKey);
   function toggleEvent(key, event) {
     setOpenKey(key);
@@ -156,13 +151,11 @@ function History({ active, reloadKey }) {
         mode={mode}
         filter={filter}
         openKey={openKey}
-        openTile={openTile}
         preview={preview}
         load={load}
         onFilter={changeFilter}
         onToggleEvent={toggleEvent}
         onOpenDetail={openDetail}
-        onToggleTile={setOpenTile}
       />
       <SessionDetail detail={detail} onClose={closeDetail} />
     </section>

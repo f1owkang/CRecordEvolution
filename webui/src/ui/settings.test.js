@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { deviceItems, diagOutcome, exportOutcome } from './settings.jsx';
+import { deviceItems, diagOutcome, exportOutcome } from './settingsModel.js';
 
 // 导出结果：成功显示后端路径原文，失败只保留错误 key（切语言生效）。
 describe('exportOutcome 数据导出结果', () => {

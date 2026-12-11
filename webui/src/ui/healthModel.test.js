@@ -203,8 +203,8 @@ describe('buildHealthModel 健康页', () => {
   it('高级观测保留最新特征及计算口径', () => {
     const model = buildHealthModel(doc(), trends, 'zh', t);
     expect(model.advanced[0]).toMatchObject({ value: '1.12×', note: '峰位 4.210 V' });
-    expect(model.advanced[1]).toMatchObject({ value: '13.0 min', note: '4.201 → 4.303 V' });
-    expect(model.advanced[2]).toMatchObject({ value: '2350 mAh', note: '隐含容量 4480 mAh' });
+    expect(model.advanced[1]).toMatchObject({ value: '13.0 分钟', note: '4.201 → 4.303 V' });
+    expect(model.advanced[2]).toMatchObject({ value: '2,350 mAh', note: '隐含容量 4,480 mAh' });
     expect(model.advanced[3]).toMatchObject({ value: '3.951 V', note: '当时电量 62%' });
   });
 

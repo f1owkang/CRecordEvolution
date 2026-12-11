@@ -3,64 +3,55 @@ import { selectedText } from '../chartTap.js';
 import { fmtInt } from '../core.js';
 import { ChartSurface } from '../ui/ChartSurface.jsx';
 import { useTr } from '../ui/index.js';
+import { Button, Card, FilterChip } from '../ui/material.jsx';
 import { buildTrendModel } from './trendsModel.js';
 
 // 读数行：未选中显示点按提示，选中后显示该点的「时间 · 数值」。
+// aria-live 让键盘逐点查看时读屏能跟着读出新读数（普通轮询不会改这一行）。
 function TrendDet({ text, hint }) {
-  return <div class="trend-det">{text == null ? <span class="hint">{hint}</span> : text}</div>;
+  return (
+    <div class="trend-det" aria-live="polite">
+      {text == null ? <span class="hint">{hint}</span> : text}
+    </div>
+  );
 }
 
-// 小多图卡片：标题 + 最新值 + 迷你图；只有 small 存在时才是可点开大图的入口。
-// 展开后的大图内点按只更新读数/高亮，不冒泡到卡片（否则会顺手把卡片收起）。
+// 小多图卡片：标题 + 最新值 + 可交互大图 + 读数行。默认就是展开的大图，
+// 不再做折叠：四张图都在首屏可点按、可拖动、可用键盘选点。
 function TrendTile(props) {
-  const clickable = !!props.small;
-  function onKey(e) {
-    if (e.key === 'Enter' || e.key === ' ') {
-      e.preventDefault();
-      if (clickable) props.onToggle();
-    }
-  }
+  const interactive = !!props.big && props.bigCount > 0;
   return (
-    <div
-      class={'trend-tile' + (props.open ? ' is-open' : '')}
-      role={clickable ? 'button' : null}
-      tabIndex={clickable ? 0 : null}
-      aria-expanded={clickable ? (props.open ? 'true' : 'false') : null}
-      onClick={clickable ? props.onToggle : null}
-      onKeyDown={clickable ? onKey : null}
-    >
+    <Card class="trend-tile">
       <div class="trend-head">
         <span class="trend-title">{props.title}</span>
         <span class="trend-value">{props.value}</span>
       </div>
-      {clickable ? (
-        <div class="trend-spark" dangerouslySetInnerHTML={{ __html: props.small }} />
-      ) : (
-        <div class="trend-empty">{props.empty || '—'}</div>
-      )}
-      {clickable && props.open && props.big ? (
-        <div>
+      {interactive ? (
+        <>
           <ChartSurface
             className="trend-big"
             html={props.big}
             count={props.bigCount}
-            scrubbable={props.det != null}
+            scrubbable={props.det != null || !!props.onSelect}
             onSelect={props.onSelect}
             onScrub={props.onSelect}
-            stopPropagation
+            selected={props.selected}
+            label={props.label}
           />
           <TrendDet text={props.det} hint={props.hint} />
-        </div>
-      ) : null}
+        </>
+      ) : (
+        <div class="trend-empty">{props.empty || '—'}</div>
+      )}
       {props.cap ? <div class="trend-cap">{props.cap}</div> : null}
-    </div>
+    </Card>
   );
 }
 
 // 大图卡片：容量与充电会话共用；extra 是容量卡独有的估算变化行。
 function TrendHero(props) {
   return (
-    <section class="trend-hero">
+    <Card class="trend-hero">
       <div class="trend-head">
         <span class="trend-title">{props.title}</span>
         <span class="trend-value">{props.value}</span>
@@ -73,6 +64,8 @@ function TrendHero(props) {
           scrubbable={props.det != null}
           onSelect={props.onSelect}
           onScrub={props.onScrub || props.onSelect}
+          selected={props.selected}
+          label={props.label}
         />
       ) : (
         <div class="trend-empty">{props.empty}</div>
@@ -80,14 +73,14 @@ function TrendHero(props) {
       {props.svg && props.evidenceLabel ? (
         <div class="trend-readout">
           <TrendDet text={props.det} hint={props.hint} />
-          <button
-            type="button"
+          <Button
+            variant="outline"
             class="load-more trend-evidence"
             disabled={!props.openEvidence}
             onClick={props.openEvidence}
           >
             {props.evidenceLabel}
-          </button>
+          </Button>
         </div>
       ) : props.svg ? (
         <TrendDet text={props.det} hint={props.hint} />
@@ -95,28 +88,27 @@ function TrendHero(props) {
       {props.controls || null}
       <div class="trend-cap">{props.caption}</div>
       {props.extra ? <div class="trend-cap">{props.extra}</div> : null}
-    </section>
+    </Card>
   );
 }
 
-// 四张小多图：点开同一时间只展开一张，再次点按收起。
-function TrendGrid({ tiles, openTile, onToggleTile }) {
+// 四张可交互大图：全部直接展开，按整行排列（不再有「点开才出现大图」的折叠态）。
+function TrendList({ tiles }) {
   return (
-    <div class="trend-grid">
+    <div class="trend-list">
       {tiles.map((tile) => (
         <TrendTile
           key={tile.key}
           title={tile.title}
           value={tile.value}
-          small={tile.small}
           big={tile.big}
-          open={openTile === tile.key}
-          onToggle={() => onToggleTile(openTile === tile.key ? null : tile.key)}
           cap={tile.cap}
           empty={tile.empty}
           bigCount={tile.rows.length}
           det={tile.det}
           hint={tile.hint}
+          selected={tile.selected}
+          label={tile.label}
           onSelect={tile.onSelect}
         />
       ))}
@@ -136,8 +128,8 @@ function TrendEmpty({ message }) {
 const NO_SEL = { cap: null, archive: null, ses: null, tileKey: null, tileIndex: null };
 
 // 趋势视图：派生数据全部在 buildTrendModel，这里只维护「哪张图的哪个点被选中」
-// 并把模型排成两张 hero + 四张小图。
-function TrendsView({ trends, openTile, onToggleTile, onOpenDetail }) {
+// 并把模型排成三张 hero + 四张可交互大图。
+function TrendsView({ trends, onOpenDetail }) {
   const { t, lang } = useTr();
   const [sel, setSel] = useState(NO_SEL);
   // 未采信样本默认收起：默认画面只留有效样本与基线，避免离群点压扁量程；
@@ -152,7 +144,7 @@ function TrendsView({ trends, openTile, onToggleTile, onOpenDetail }) {
     [trends]
   );
   const selMap = { cap: sel.cap, archive: sel.archive, ses: sel.ses, tiles: {} };
-  if (openTile != null && sel.tileKey === openTile) selMap.tiles[openTile] = sel.tileIndex;
+  if (sel.tileKey != null) selMap.tiles[sel.tileKey] = sel.tileIndex;
   const model = buildTrendModel(trends, t, lang, selMap, { showRejected });
   if (!model.hasAnyData) return <TrendEmpty message={t('hist_empty_trends')} />;
 
@@ -185,15 +177,14 @@ function TrendsView({ trends, openTile, onToggleTile, onOpenDetail }) {
         </div>
         {/* 未采信点既是图例也是开关：按压态=已显示，计数始终保留 */}
         {hasRejected && (
-          <button
-            type="button"
+          <FilterChip
             class="evidence-toggle"
-            aria-pressed={showRejected ? 'true' : 'false'}
+            active={showRejected}
             onClick={toggleRejected}
+            icon={<span class="evidence-dot is-rejected" aria-hidden="true" />}
           >
-            <span class="evidence-dot is-rejected" aria-hidden="true" />
             {t('hist_evidence_rejected', { n: fmtInt(counts.rejected) })}
-          </button>
+          </FilterChip>
         )}
       </div>
     ) : null;
@@ -208,17 +199,12 @@ function TrendsView({ trends, openTile, onToggleTile, onOpenDetail }) {
   function selectSes(index) {
     setSel((old) => ({ ...old, ses: old.ses === index ? null : index }));
   }
-  function selectTile(index) {
+  function selectTile(key, index) {
     setSel((old) =>
       index == null
         ? { ...old, tileKey: null, tileIndex: null }
-        : { ...old, tileKey: openTile, tileIndex: index }
+        : { ...old, tileKey: key, tileIndex: index }
     );
-  }
-  // 展开/收起/换一张小图都清空小图的选中，避免再打开时残留上一次的读数。
-  function toggleTile(key) {
-    setSel((old) => (old.tileKey == null ? old : { ...old, tileKey: null, tileIndex: null }));
-    onToggleTile(key);
   }
 
   const capacityHero = {
@@ -230,6 +216,8 @@ function TrendsView({ trends, openTile, onToggleTile, onOpenDetail }) {
     extra: model.estDelta,
     points: model.capRows,
     det: selectedText(model.capRows, model.capFormat, sel.cap),
+    selected: sel.cap,
+    label: t('chart_controls', { name: t('hist_trend_capacity') }),
     hint,
     controls: capacityControls,
     onSelect: selectCap,
@@ -245,6 +233,8 @@ function TrendsView({ trends, openTile, onToggleTile, onOpenDetail }) {
     caption: model.archiveCap,
     points: model.archiveRows,
     det: selectedText(model.archiveRows, model.archiveFormat, sel.archive),
+    selected: sel.archive,
+    label: t('chart_controls', { name: t('hist_trend_archive') }),
     hint,
     onSelect: selectArchive,
     onScrub: selectArchive,
@@ -253,11 +243,13 @@ function TrendsView({ trends, openTile, onToggleTile, onOpenDetail }) {
     title: t('hist_trend_sessions'),
     value: model.sesVal,
     svg: model.sesBig,
-    empty: t('hist_empty_records'),
+    empty: t('hist_empty_sessions_chart'),
     caption: model.sesCap,
     extra: model.sesNote,
     points: model.sesRows,
     det: selectedText(model.sesRows, model.sesFormat, sel.ses),
+    selected: sel.ses,
+    label: t('chart_controls', { name: t('hist_trend_sessions') }),
     hint,
     onSelect: selectSes,
     onScrub: setSes,
@@ -265,14 +257,14 @@ function TrendsView({ trends, openTile, onToggleTile, onOpenDetail }) {
     openEvidence: model.sesEvidence ? () => onOpenDetail(model.sesEvidence) : null,
   };
   const tiles = model.tiles.map(function (tile) {
-    const open = openTile === tile.key;
+    const selected = sel.tileKey === tile.key ? sel.tileIndex : null;
     return {
       ...tile,
       hint,
-      det: open
-        ? selectedText(tile.rows, tile.format, sel.tileKey === tile.key ? sel.tileIndex : null)
-        : null,
-      onSelect: selectTile,
+      selected,
+      label: t('chart_controls', { name: tile.title }),
+      det: selectedText(tile.rows, tile.format, selected),
+      onSelect: (index) => selectTile(tile.key, index),
     };
   });
   return (
@@ -280,7 +272,7 @@ function TrendsView({ trends, openTile, onToggleTile, onOpenDetail }) {
       <TrendHero {...capacityHero} />
       <TrendHero {...archiveHero} />
       <TrendHero {...sessionsHero} />
-      <TrendGrid tiles={tiles} openTile={openTile} onToggleTile={toggleTile} />
+      <TrendList tiles={tiles} />
     </div>
   );
 }

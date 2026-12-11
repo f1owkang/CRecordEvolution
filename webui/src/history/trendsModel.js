@@ -1,4 +1,14 @@
-import { CHART_H, CHART_W, REASON_KEY, fmtInt, fmtShortDate, fmtTs } from '../core.js';
+import {
+  CHART_H,
+  CHART_W,
+  REASON_KEY,
+  fmtGroup,
+  fmtFix,
+  fmtInt,
+  fmtMah,
+  fmtShortDate,
+  fmtTs,
+} from '../core.js';
 import { plural } from '../i18n.js';
 import {
   ascByTs,
@@ -31,7 +41,7 @@ function timeValue(lang, ts, value) {
 }
 
 function capacityReadout(lang, row) {
-  return timeValue(lang, row.ts, fmtInt(row.mah) + ' mAh');
+  return timeValue(lang, row.ts, fmtMah(row.mah));
 }
 
 // 未采信原因走 core.REASON_KEY 的机器码映射；未知/旧数据不编造原因。
@@ -44,7 +54,7 @@ function rejectedReasonText(t, reason) {
 // 已采信点不重复打印「已采信」，用户从图例与点形已能识别；未采信点显式标注，
 // 避免把灰色点误读成普通数据。
 function evidenceReadout(lang, t, row) {
-  const parts = [fmtTs(lang, row.end_ts), fmtInt(row.mah) + ' mAh'];
+  const parts = [fmtTs(lang, row.end_ts), fmtMah(row.mah)];
   if (row.rejected) {
     parts.push(t('hist_evidence_rejected_tag'));
     parts.push(rejectedReasonText(t, row.invalid_reason));
@@ -59,12 +69,12 @@ function sessionReadout(lang, t, row) {
   } else if (row.delta_pct != null) {
     parts.push(t('hist_session_gain', { n: fmtInt(row.delta_pct) }));
   }
-  if (row.est_mah != null) parts.push(t('hist_session_est', { n: fmtInt(row.est_mah) }));
+  if (row.est_mah != null) parts.push(t('hist_session_est', { n: fmtGroup(row.est_mah) }));
   return parts.join(' · ');
 }
 
 function dischargeReadout(lang, row) {
-  return timeValue(lang, row.ts, fmtInt(row.uah_mah) + ' mAh');
+  return timeValue(lang, row.ts, fmtMah(row.uah_mah));
 }
 
 function restReadout(lang, row) {
@@ -72,11 +82,15 @@ function restReadout(lang, row) {
 }
 
 function ccctReadout(lang, row) {
-  return timeValue(lang, row.ts, (Number(row.secs) / 60).toFixed(1) + ' min');
+  return timeValue(
+    lang,
+    row.ts,
+    fmtFix(Number(row.secs) / 60, 1) + (lang === 'en' ? ' min' : ' 分钟')
+  );
 }
 
 function icaReadout(lang, row) {
-  return timeValue(lang, row.ts, Number(row.peak_h_rel).toFixed(2));
+  return timeValue(lang, row.ts, Number(row.peak_h_rel).toFixed(2) + '×');
 }
 
 // 小多图/大图的选中下标；没选中时返回 null，由 charts 忽略。
@@ -92,7 +106,7 @@ function chargeEvidence(sessions, ts) {
   return matches.length === 1 ? { ts, kind: 'charge', charge: matches[0] } : null;
 }
 
-// 「N 个点 · 起–止日期」：容量 hero 与小多图共用；sessions 需要先映射成 { x: end_ts }。
+// 「N 个点 · 起–止日期」：容量 hero 与小多图共用；sessions 用 sessionsCaption。
 function pointsCaption(lang, points) {
   let text = plural(
     lang,
@@ -108,6 +122,21 @@ function pointsCaption(lang, points) {
       fmtShortDate(lang, points[0].x) +
       ' – ' +
       fmtShortDate(lang, points[points.length - 1].x);
+  }
+  return text;
+}
+
+// 会话柱图的 caption 按「次充电」计数，不沿用容量图的「个点」。
+function sessionsCaption(lang, rows) {
+  let text = plural(lang, rows.length, 'hist_session_count_one', 'hist_session_count_many', {
+    n: rows.length,
+  });
+  if (rows.length >= 2) {
+    text +=
+      ' · ' +
+      fmtShortDate(lang, rows[0].end_ts) +
+      ' – ' +
+      fmtShortDate(lang, rows[rows.length - 1].end_ts);
   }
   return text;
 }
@@ -183,11 +212,11 @@ function buildTrendModel(trends, t, lang, sel, opts) {
     color: 'var(--accent)',
     sel: sel.cap,
   });
-  const capVal = latestEst ? fmtInt(latestEst.mah) + ' mAh' : '—';
+  const capVal = latestEst ? fmtMah(latestEst.mah) : '—';
   let estDelta = null;
   if (latestEst && capRows.length >= 2) {
     const diff = latestEst.mah - capRows[capRows.length - 2].mah;
-    estDelta = t('hist_est_delta', { n: (diff >= 0 ? '+' : '') + fmtInt(diff) });
+    estDelta = t('hist_est_delta', { n: (diff >= 0 ? '+' : '') + fmtGroup(diff) });
   }
   // 容量读数行给「可见点数 + 日期 + 纵轴范围」，有效/未采信数量由图例与开关
   // 承载，避免同一行重复计数。范围用可见点 + 基线计算，和图上画出的量程一致。
@@ -197,8 +226,8 @@ function buildTrendModel(trends, t, lang, sel, opts) {
   if (baselineLevel != null) visibleY.push(baselineLevel);
   const yRange = visibleY.length
     ? t('hist_cap_range', {
-        lo: fmtInt(Math.round(Math.min.apply(null, visibleY))),
-        hi: fmtInt(Math.round(Math.max.apply(null, visibleY))),
+        lo: fmtGroup(Math.round(Math.min.apply(null, visibleY))),
+        hi: fmtGroup(Math.round(Math.max.apply(null, visibleY))),
       })
     : '';
   const capCaption = evidenceRows.length
@@ -215,7 +244,7 @@ function buildTrendModel(trends, t, lang, sel, opts) {
   const rawArchive = trendData.archive_latest;
   const latestArchive =
     rawArchive?.mah > 0 && rawArchive.ts >= archivedEnd?.ts ? rawArchive : archivedEnd;
-  const archiveVal = latestArchive ? fmtInt(latestArchive.mah) + ' mAh' : '—';
+  const archiveVal = latestArchive ? fmtMah(latestArchive.mah) : '—';
   const archiveCap = archiveRows.length
     ? pointsCaption(lang, pickPairs(archiveRows, 'ts', 'mah')) + ' · ' + t('hist_archive_note')
     : '';
@@ -232,16 +261,7 @@ function buildTrendModel(trends, t, lang, sel, opts) {
   const sesBig = sesRows.length
     ? svgBars(sesRows, CHART_W, CHART_H, 'var(--accent)', sel.ses, 'var(--chart-dim)')
     : '';
-  let sesVal = sesRows.length
-    ? plural(
-        lang,
-        sesRows.length,
-        'hist_point_one',
-        'hist_point_many',
-        { n: sesRows.length },
-        'hist_point_zero'
-      )
-    : '—';
+  let sesVal = '—';
   const latestSession = sesRows.length ? sesRows[sesRows.length - 1] : null;
   if (latestSession) {
     if (latestSession.start_cap != null && latestSession.end_cap != null) {
@@ -253,10 +273,7 @@ function buildTrendModel(trends, t, lang, sel, opts) {
       sesVal = t('hist_session_gain', { n: fmtInt(latestSession.delta_pct) });
     }
   }
-  const sesCap = pointsCaption(
-    lang,
-    sesRows.map((session) => ({ x: session.end_ts }))
-  );
+  const sesCap = sessionsCaption(lang, sesRows);
 
   // 放电：折线小图，值取区间内放电容量之和。
   const disRows = Array.isArray(trendData.discharge) ? trendData.discharge : [];
@@ -276,7 +293,7 @@ function buildTrendModel(trends, t, lang, sel, opts) {
     const value = Number(row && row.uah_mah);
     if (isFinite(value)) disSum += value;
   });
-  const disVal = disAsc.length ? fmtInt(Math.round(disSum)) + ' mAh' : '—';
+  const disVal = disAsc.length ? fmtMah(Math.round(disSum)) : '—';
 
   // 静置电压：散点小图，最新一点换算成 V。
   const restRows = Array.isArray(trendData.rest_points) ? trendData.rest_points : [];
@@ -308,7 +325,9 @@ function buildTrendModel(trends, t, lang, sel, opts) {
     tileSel(sel, 'ccct')
   );
   const latestCcct = ccctAsc.length ? ccctAsc[ccctAsc.length - 1] : null;
-  const ccctVal = latestCcct ? (Number(latestCcct.secs) / 60).toFixed(1) + ' min' : '—';
+  const ccctVal = latestCcct
+    ? fmtFix(Number(latestCcct.secs) / 60, 1) + (lang === 'en' ? ' min' : ' 分钟')
+    : '—';
 
   // ICA：峰值相对高度，参考线固定在 1。
   const icaRows = (Array.isArray(trendData.ica_peaks) ? trendData.ica_peaks : []).filter(
@@ -326,7 +345,7 @@ function buildTrendModel(trends, t, lang, sel, opts) {
     tileSel(sel, 'ica')
   );
   const latestIca = icaAsc.length ? icaAsc[icaAsc.length - 1] : null;
-  const icaVal = latestIca ? Number(latestIca.peak_h_rel).toFixed(2) : '—';
+  const icaVal = latestIca ? Number(latestIca.peak_h_rel).toFixed(2) + '×' : '—';
 
   const hasAnyData =
     capRows.length ||
@@ -350,7 +369,7 @@ function buildTrendModel(trends, t, lang, sel, opts) {
         return dischargeReadout(lang, row);
       },
       cap: pointsCaption(lang, disPoints),
-      empty: t('hist_empty_records'),
+      empty: t('hist_empty_discharge_chart'),
     },
     {
       key: 'rest',

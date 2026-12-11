@@ -18,7 +18,6 @@ const LANG_FILE = '/data/adb/modules/CRecordEvolution/data/lang';
 const THEME_KEY = 'cre_theme';
 const AMOLED_KEY = 'cre_amoled';
 const LANG_KEY = 'cre_lang';
-const BAR_KEY = 'cre_barmode';
 const HIST_MODE_KEY = 'cre_hist_mode';
 const HIST_DAYS_KEY = 'cre_hist_days';
 const HIST_PAGE_LIMIT = 20;
@@ -132,6 +131,20 @@ function fmtGroup(v) {
   const n = Number(v);
   if (!isFinite(n)) return '—';
   return String(Math.round(n)).replace(/\B(?=(\d{3})+(?!\d))/g, ',');
+}
+// mAh 读数的唯一格式：千分位 + 单位（12,345 mAh）。所有带单位的容量读数都走这里，
+// 避免同一块电池在概览/健康/历史/会话详情里出现三种写法。
+function fmtMah(v) {
+  return v == null ? '—' : fmtGroup(v) + ' mAh';
+}
+// 温度：英文 °C、中文 ℃，数字与单位之间留空格；digits=0 取整、1 保留一位小数。
+// 单位属于语言而不是数据，不要在各页模型里硬编码。
+function fmtTemp(lang, v, digits = 0) {
+  if (v == null) return '—';
+  const n = Number(v);
+  if (!isFinite(n)) return '—';
+  const text = digits > 0 ? n.toFixed(digits) : String(Math.round(n));
+  return text + ' ' + (lang === 'en' ? '°C' : '℃');
 }
 
 function dayStart(ts) {
@@ -455,34 +468,37 @@ function runJsonDoc(cmd, required, options) {
 
 let langSyncBusy = false;
 let langPending = null;
-function syncModuleLang(lang) {
+let langPendingResult = null;
+function syncModuleLang(lang, onResult) {
   // 入参必须先过白名单：这是拼进 root shell 的命令，任何非 zh/en 值（如 'en; id'）
   // 直接丢弃，命令保持常量模板。
   if (lang !== 'zh' && lang !== 'en') return;
   // 连续快速切换时排队最后一次，避免旧写请求先完成覆盖新选择
   if (langSyncBusy) {
     langPending = lang;
+    langPendingResult = onResult;
     return;
   }
   langSyncBusy = true;
   const cmd =
     "printf '%s\\n' " + lang + ' > ' + LANG_FILE + '.tmp && mv ' + LANG_FILE + '.tmp ' + LANG_FILE;
-  run(cmd, { sideEffect: true }).then(
-    function () {
-      langSyncBusy = false;
-      if (langPending) {
-        const next = langPending;
-        langPending = null;
-        syncModuleLang(next);
-        return;
-      }
-      run(CMD_ONCE, { sideEffect: true });
-    },
-    function () {
-      langSyncBusy = false;
+  // run() 总是 resolve，失败要看 errno/unconfirmed：写失败要能回执给设置页，
+  // 不能静默（语言已切换但模块描述还是旧语言）。
+  run(cmd, { sideEffect: true }).then(function (result) {
+    const errno = Number(result && result.errno);
+    const ok = !(result && result.unconfirmed) && isFinite(errno) && errno === 0;
+    if (typeof onResult === 'function') onResult(ok);
+    langSyncBusy = false;
+    if (langPending) {
+      const next = langPending;
+      const nextResult = langPendingResult;
       langPending = null;
+      langPendingResult = null;
+      syncModuleLang(next, nextResult);
+      return;
     }
-  );
+    if (ok) run(CMD_ONCE, { sideEffect: true });
+  });
 }
 
 // live.charging 存在或 status=Charging 视为处于充电会话：概览实时卡与 15s 轮询共用。
@@ -736,10 +752,6 @@ function applyThemeDocument(mode, amoled, accent = { mode: 'default' }) {
   }
 }
 
-function storedBarMode() {
-  return readPref(BAR_KEY, ['classic'], 'floating');
-}
-
 function storedHistMode() {
   return readPref(HIST_MODE_KEY, ['trends'], 'records');
 }
@@ -802,7 +814,6 @@ export {
   THEME_KEY,
   AMOLED_KEY,
   LANG_KEY,
-  BAR_KEY,
   HIST_MODE_KEY,
   HIST_DAYS_KEY,
   HIST_PAGE_LIMIT,
@@ -819,6 +830,8 @@ export {
   fmtInt,
   fmtFix,
   fmtGroup,
+  fmtMah,
+  fmtTemp,
   dayStart,
   fmtClock,
   fmtDayLabel,
@@ -829,7 +842,6 @@ export {
   storedAmoled,
   hostColorSupported,
   applyThemeDocument,
-  storedBarMode,
   storedHistMode,
   storedHistDays,
   initialLang,

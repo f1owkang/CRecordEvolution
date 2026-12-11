@@ -4,14 +4,14 @@
  * 依赖：webroot/ 构建产物 + 本机 Edge/Chrome（或用 CHROME_PATH 指定）。
  * 退出码：0 = 全部检查通过；1 = 有检查失败或找不到浏览器。
  */
-import { createServer } from 'node:http';
-import { readFileSync, mkdirSync, existsSync } from 'node:fs';
-import { extname, join, normalize } from 'node:path';
-import { chromium } from 'playwright-core';
+import { mkdirSync, existsSync } from 'node:fs';
+import { join } from 'node:path';
 import { contrastRatio } from '../webui/src/contrast.js';
 import { ROOT } from './lib/root.mjs';
+import { createSmokeServer, HOST_STUB, launch, SMOKE_DATA } from './lib/smoke-host.mjs';
 
 const WEBROOT = join(ROOT, 'webroot');
+const server = createSmokeServer(WEBROOT);
 const SHOTS = join(ROOT, 'artifacts', 'smoke');
 
 if (!existsSync(join(WEBROOT, 'index.html'))) {
@@ -19,507 +19,6 @@ if (!existsSync(join(WEBROOT, 'index.html'))) {
   process.exit(1);
 }
 mkdirSync(SHOTS, { recursive: true });
-
-const MIME = {
-  '.html': 'text/html; charset=utf-8',
-  '.js': 'text/javascript; charset=utf-8',
-  '.css': 'text/css; charset=utf-8',
-  '.svg': 'image/svg+xml',
-  '.png': 'image/png',
-  '.txt': 'text/plain; charset=utf-8',
-  '.json': 'application/json; charset=utf-8',
-};
-
-// Mock 宿主取色：MMRL/WebUI-X 会注入 /internal/colors.css（M3 调色板）。
-// 通过 /__colors/off|on 开关模拟「不支持取色的管理器」，用于验证优雅降级。
-let colorsMock = true;
-let paletteMode = 'light';
-const COLOR_PALETTE_LIGHT =
-  ':root{--primary:#00696d;--onPrimary:#ffffff;--primaryContainer:#6ff6ff;' +
-  '--onPrimaryContainer:#002022;--secondary:#4a6365;--onSecondary:#ffffff;' +
-  '--secondaryContainer:#cce8ea;--onSecondaryContainer:#051f21;--tertiary:#4f5f7c;' +
-  '--onTertiary:#ffffff;--tertiaryContainer:#d6e3ff;--onTertiaryContainer:#071b35;' +
-  '--error:#ba1a1a;--onError:#ffffff;--errorContainer:#ffdad6;--onErrorContainer:#410002;' +
-  '--background:#f4fbfb;--onBackground:#161d1d;--surface:#f4fbfb;--onSurface:#161d1d;' +
-  '--surfaceVariant:#dae4e5;--onSurfaceVariant:#3f4849;--surfaceContainerLowest:#ffffff;' +
-  '--surfaceContainerLow:#eef5f5;--surfaceContainer:#e8f0f0;--surfaceContainerHigh:#e2eaea;' +
-  '--surfaceContainerHighest:#dce4e5;--outline:#6f7979;--outlineVariant:#bec8c8;' +
-  '--shadow:#000000;--inverseSurface:#2b3232;--inverseOnSurface:#ecf2f2;' +
-  '--inversePrimary:#4cd9e1;--surfaceBright:#f4fbfb;--surfaceDim:#d4dcdc}';
-const COLOR_PALETTE_DARK =
-  ':root{--primary:#b3c5ff;--onPrimary:#002e69;--primaryContainer:#26427f;' +
-  '--onPrimaryContainer:#dae2ff;--secondary:#bfc6dc;--onSecondary:#293042;' +
-  '--secondaryContainer:#3f4759;--onSecondaryContainer:#dbe2f9;--tertiary:#a5cbe9;' +
-  '--onTertiary:#0a344c;--tertiaryContainer:#234b63;--onTertiaryContainer:#c1e7ff;' +
-  '--error:#ffb4ab;--onError:#690005;--errorContainer:#93000a;--onErrorContainer:#ffdad6;' +
-  '--background:#111318;--onBackground:#e2e2e9;--surface:#111318;--onSurface:#e2e2e9;' +
-  '--surfaceVariant:#44474f;--onSurfaceVariant:#c4c6d0;--surfaceContainerLowest:#0c0e13;' +
-  '--surfaceContainerLow:#191c20;--surfaceContainer:#1d2024;--surfaceContainerHigh:#282a2f;' +
-  '--surfaceContainerHighest:#33353a;--outline:#8e9099;--outlineVariant:#44474f;' +
-  '--shadow:#000000;--inverseSurface:#e2e2e9;--inverseOnSurface:#2f3034;' +
-  '--inversePrimary:#425e9a;--surfaceBright:#37393e;--surfaceDim:#111318}';
-// Monochrome（issue #13 真机截图取值）：primary 近白但 secondary/tertiary 是深灰/纯黑，
-// 后者按角色直接当图表颜色会融进卡片底（#0b0b0d）。用于验证取色主题的对比度纠偏。
-const COLOR_PALETTE_MONO =
-  ':root{--primary:#ffffff;--onPrimary:#000000;--primaryContainer:#000000;' +
-  '--onPrimaryContainer:#e6e6e6;--secondary:#474747;--onSecondary:#ffffff;' +
-  '--secondaryContainer:#474747;--onSecondaryContainer:#e6e6e6;--tertiary:#000000;' +
-  '--onTertiary:#ffffff;--tertiaryContainer:#000000;--onTertiaryContainer:#e6e6e6;' +
-  '--error:#ffb4ab;--onError:#690005;--errorContainer:#93000a;--onErrorContainer:#ffdad6;' +
-  '--background:#000000;--onBackground:#e6e6e6;--surface:#000000;--onSurface:#e6e6e6;' +
-  '--surfaceVariant:#1f1f24;--onSurfaceVariant:#c6c6c6;--surfaceContainerLowest:#000000;' +
-  '--surfaceContainerLow:#0b0b0d;--surfaceContainer:#0b0b0d;--surfaceContainerHigh:#1f1f24;' +
-  '--surfaceContainerHighest:#2e2e2e;--outline:#5f6773;--outlineVariant:#1f1f24;' +
-  '--shadow:#000000;--inverseSurface:#e6e6e6;--inverseOnSurface:#000000;' +
-  '--inversePrimary:#000000;--surfaceBright:#2e2e2e;--surfaceDim:#000000}';
-
-const server = createServer((req, res) => {
-  const url = new URL(req.url, 'http://localhost');
-  if (url.pathname === '/favicon.ico') {
-    res.writeHead(204);
-    res.end();
-    return;
-  }
-  if (url.pathname === '/__colors/off') {
-    colorsMock = false;
-    res.writeHead(200, { 'content-type': 'text/plain' });
-    res.end('off');
-    return;
-  }
-  if (url.pathname === '/__colors/on') {
-    colorsMock = true;
-    res.writeHead(200, { 'content-type': 'text/plain' });
-    res.end('on');
-    return;
-  }
-  if (url.pathname === '/__colors/dark') {
-    paletteMode = 'dark';
-    res.writeHead(200, { 'content-type': 'text/plain' });
-    res.end('dark');
-    return;
-  }
-  if (url.pathname === '/__colors/light') {
-    paletteMode = 'light';
-    res.writeHead(200, { 'content-type': 'text/plain' });
-    res.end('light');
-    return;
-  }
-  if (url.pathname === '/__colors/mono') {
-    paletteMode = 'mono';
-    res.writeHead(200, { 'content-type': 'text/plain' });
-    res.end('mono');
-    return;
-  }
-  if (url.pathname === '/internal/colors.css') {
-    res.writeHead(200, { 'content-type': 'text/css' });
-    // 不支持取色的宿主返回空样式而不是 404，避免冒烟把 404 记为 console error；
-    // 真实宿主无该路径时会自然 404，但探测只认 --primary 变量，行为一致。
-    const palettes = {
-      dark: COLOR_PALETTE_DARK,
-      mono: COLOR_PALETTE_MONO,
-      light: COLOR_PALETTE_LIGHT,
-    };
-    res.end(colorsMock ? palettes[paletteMode] || COLOR_PALETTE_LIGHT : ':root{}');
-    return;
-  }
-  if (url.pathname === '/internal/insets.css') {
-    // 模拟宿主拦截：真实设备上由 KernelSU/APatch 注入，这里给空样式避免 404 噪音。
-    res.writeHead(200, { 'content-type': 'text/css' });
-    res.end(
-      ':root{--safe-area-inset-top:0px;--safe-area-inset-right:0px;--safe-area-inset-bottom:0px;--safe-area-inset-left:0px}'
-    );
-    return;
-  }
-  let rel = decodeURIComponent(url.pathname);
-  if (rel.endsWith('/')) rel += 'index.html';
-  const file = normalize(join(WEBROOT, rel));
-  if (!file.startsWith(WEBROOT) || !existsSync(file)) {
-    res.writeHead(404);
-    res.end('not found');
-    return;
-  }
-  res.writeHead(200, { 'content-type': MIME[extname(file)] || 'application/octet-stream' });
-  res.end(readFileSync(file));
-});
-
-const now = Math.floor(Date.now() / 1000);
-const day = 86400;
-
-const jsonDoc = {
-  channel: 'stable',
-  version: '1.4.0(40)',
-  design_mah: 5000,
-  full_mah: 4800,
-  cycles: 210,
-  pct: 96,
-  est_mah: 4500,
-  samples: 42,
-  cycle_equiv: 1.42,
-  r_moh: 88.4,
-  temp_c: 31.5,
-  trend_mah_per_week: -6.2,
-  trend_state: 'significant',
-  trend_span_day: 21,
-  // 终点预测：后端按显著衰减斜率算好周数（18 周≈4 个月），前端只换算单位
-  weeks_to_80: 18,
-  // 趋势虚线端点：与 recent 同一份数据拟合（后端 trend_from/to），前端直接画线
-  trend_from_mah: 4600,
-  trend_to_mah: 4490,
-  quality: {
-    ok: true,
-    spread_pct: 4,
-    grade: 'good',
-    channels: 4,
-    calibrated: true,
-    ema_mah: 4500,
-    mid_mah: 4600,
-    dis_mah: 4480,
-    full_mah: 4800,
-  },
-  // 估算证据行：来源口径 + 更新时间 + 质量等级，概览主卡下方展示。
-  // 后端 MetricStatus + 证据链：前端优先读 evidence.status，不再自行猜状态。
-  evidence: {
-    value_mah: 4500,
-    design_mah: 5000,
-    source: 'counter',
-    status: 'ready',
-    updated_at: now - 7200,
-    sample_count: 42,
-    session_ids: [String(now - 3600) + '-' + String(now)],
-    battery_since: 0,
-    algorithm_version: 'stable-1',
-    calibration_version: 'v3',
-    battery_epoch: '#1',
-  },
-  est_source: 'counter',
-  est_updated: now - 7200,
-  est_age_sec: 7200,
-  updated: '2026-10-27 19:00',
-  samples_n: 1420,
-  sessions_n: 37,
-  calib: {
-    current_node: '/sys/class/power_supply/battery/current_now',
-    counter_node: '/sys/class/power_supply/battery/charge_counter',
-    current_scale: 1000,
-    current_unit: 'ma',
-    raw_current: 3000,
-    current_ua: 3000000,
-  },
-  device: {
-    supply: 'battery',
-    model: 'Demo Phone',
-    battery_technology: 'Li-poly',
-    battery_model: 'DEMO-9500',
-    cells_report: 1,
-    current_unit: 'ma',
-    counter_unit: 'uah',
-    design_source: 'sysfs',
-    features: ['charge_session', 'counter', 'discharge', 'mid_calibration', 'ccct', 'ica'].map(
-      (key) => ({ key, ok: true })
-    ),
-  },
-  // 充电中实时数据：概览页实时卡与 15s 轮询都消费这两个字段；
-  // daemon.stale 触发设置页「已升级，重启后生效」行。
-  live: {
-    status: 'Charging',
-    cap: 76,
-    current_ua: 2450000,
-    voltage_uv: 4210000,
-    power_mw: 10314,
-    charging: {
-      start_ts: now - 720,
-      start_cap: 61,
-      cap: 76,
-      acc_uah: 1234000,
-      secs: 720,
-      avg_current_ua: 6170000,
-      eta_min: 42,
-    },
-  },
-  daemon: { version: '1.4.0(40)', ts: now, age_sec: 12, stale: true },
-  // 多 daemon 遗留重复记录清理结果（issue #12）：仅保留在 JSON 里，WebUI 不再展示，
-  // 这里保留字段用于断言设置页不会重新长出这两行。
-  dup_repair: { ts: now - day * 2, sessions: 4, discharges: 1, charge_mah: 2300 },
-  recent: [
-    { ts: now - day * 4, mah: 4620 },
-    { ts: now - day * 3, mah: 4560 },
-    { ts: now - day * 2, mah: 4510 },
-    { ts: now - day, mah: 4500 },
-    { ts: now, mah: 4530 },
-  ],
-  sessions: [],
-  rest_points: [],
-  ccct: [],
-  ica_peaks: [],
-  discharge_recent: [],
-};
-
-const sessions = [
-  {
-    start_ts: now - day * 2 - 3600,
-    end_ts: now - day * 2,
-    start_cap: 30,
-    end_cap: 68,
-    delta_pct: 38,
-    est_mah: 4480,
-    valid: true,
-    temp_avg: 30,
-    c_rate: 0.42,
-  },
-  {
-    start_ts: now - day - 2800,
-    end_ts: now - day,
-    start_cap: 30,
-    end_cap: 76,
-    delta_pct: 46,
-    est_mah: 4510,
-    valid: true,
-    temp_avg: 32,
-    c_rate: 0.5,
-  },
-  {
-    start_ts: now - 3600,
-    end_ts: now,
-    start_cap: 44,
-    end_cap: 96,
-    delta_pct: 52,
-    est_mah: 4530,
-    valid: true,
-    temp_avg: 31,
-    c_rate: 0.48,
-  },
-];
-// 未采信会话：容量证据散点用灰色空心点展示，并可打开会话详情追溯拒绝原因。
-// 不放进 events（历史时间轴仍只展示有效会话条数），但会进入 trends.sessions。
-const rejectedSessions = [
-  {
-    start_ts: now - day * 5 - 3600,
-    end_ts: now - day * 5,
-    start_cap: 20,
-    end_cap: 34,
-    delta_pct: 14,
-    est_mah: 5120,
-    valid: false,
-    invalid_reason: 'delta_lt_20',
-    temp_avg: 29,
-    c_rate: 0.35,
-  },
-  {
-    start_ts: now - day * 4 - 3600,
-    end_ts: now - day * 4,
-    start_cap: 25,
-    end_cap: 70,
-    delta_pct: 45,
-    est_mah: 4380,
-    valid: false,
-    invalid_reason: 'temp_out_of_range',
-    temp_avg: 44,
-    c_rate: 0.6,
-  },
-];
-const allSessions = sessions
-  .concat(rejectedSessions)
-  .sort((a, b) => Number(a.end_ts) - Number(b.end_ts));
-
-const discharges = [
-  {
-    ts: now - day * 2 - 7200,
-    secs: 5400,
-    uah_mah: 2100,
-    start_cap: 80,
-    end_cap: 58,
-    implied_mah: 4560,
-  },
-  {
-    ts: now - day - 7200,
-    secs: 6200,
-    uah_mah: 2350,
-    start_cap: 76,
-    end_cap: 51,
-    implied_mah: 4480,
-  },
-];
-const restPoints = [
-  { ts: now - day * 2, uv: 3_890_000, cap: 55 },
-  { ts: now - day, uv: 3_910_000, cap: 52 },
-];
-const ccct = [
-  { ts: now - day * 2, secs: 720, vw_lo: 4_200_000, vw_hi: 4_300_000 },
-  { ts: now - day, secs: 780, vw_lo: 4_200_000, vw_hi: 4_300_000 },
-];
-const ica = [
-  { ts: now - day * 2, peak_uv: 4_200_000, peak_h_rel: 1.08 },
-  { ts: now - day, peak_uv: 4_210_000, peak_h_rel: 1.12 },
-];
-
-const events = [
-  { kind: 'charge', ts: sessions[2].end_ts, charge: sessions[2] },
-  { kind: 'discharge', ts: discharges[1].ts, discharge: discharges[1] },
-  { kind: 'charge', ts: sessions[1].end_ts, charge: sessions[1] },
-  { kind: 'discharge', ts: discharges[0].ts, discharge: discharges[0] },
-  { kind: 'charge', ts: sessions[0].end_ts, charge: sessions[0] },
-];
-// 游标分页的第二页：比第一页更早的 5 条事件，用于断言「第 2 页记录」在切页后仍在、
-// 以及分页失败/重试恢复；同时把历史页撑高，让滚动位置恢复可被断言。
-const olderEvents = [
-  {
-    kind: 'charge',
-    ts: now - day * 8,
-    charge: { ...sessions[0], start_ts: now - day * 8 - 5400, end_ts: now - day * 8 },
-  },
-  {
-    kind: 'discharge',
-    ts: now - day * 9,
-    discharge: { ...discharges[0], ts: now - day * 9 },
-  },
-  {
-    kind: 'charge',
-    ts: now - day * 10,
-    charge: { ...sessions[1], start_ts: now - day * 10 - 6000, end_ts: now - day * 10 },
-  },
-  {
-    kind: 'discharge',
-    ts: now - day * 11,
-    discharge: { ...discharges[1], ts: now - day * 11 },
-  },
-  {
-    kind: 'charge',
-    ts: now - day * 12,
-    charge: { ...sessions[2], start_ts: now - day * 12 - 4000, end_ts: now - day * 12 },
-  },
-];
-
-const SMOKE_DATA = {
-  json: jsonDoc,
-  diag:
-    'CRecordEvolution diag（已脱敏：无序列号/IMEI/MAC/账号）\n' +
-    'module=1.4.0(40) channel=stable root=KernelSU android=16(sdk36) abi=arm64\n' +
-    'device=OnePlus PJE110 (aston)\n' +
-    'calib=x1000 ma I_node=/sys/class/power_supply/battery/current_now\n' +
-    'est=5273mAh samples=12 cycleEq=1.42\n' +
-    'events7d=cur_cal=1 counter_scale=2 quality_warn=0 tick_error=0\n',
-  events,
-  olderEvents,
-  summary: {
-    days: 30,
-    since: now - day * 30,
-    until: now,
-    sessions: allSessions.length,
-    valid_sessions: sessions.length,
-    discharges: discharges.length,
-    samples: 15432,
-    charge_mah: 12345,
-    avg_mah: 2345,
-    avg_secs: 3900,
-    oldest_ts: now - day * 29,
-    newest_ts: now,
-  },
-  trends: {
-    estimates: jsonDoc.recent.map((r) => ({ ...r })),
-    sessions: allSessions,
-    discharge: discharges,
-    rest_points: restPoints,
-    ccct,
-    ica_peaks: ica,
-    // 长期档案：跨越 150 天（超出 90 天明细窗口），验证永久保留的档案照常展示。
-    archive: [
-      { ts: now - day * 150, mah: 4800 },
-      { ts: now - day * 120, mah: 4760 },
-      { ts: now - day * 90, mah: 4720 },
-      { ts: now - day * 60, mah: 4690 },
-      { ts: now - day * 30, mah: 4660 },
-      { ts: now - day * 3, mah: 4640 },
-    ],
-  },
-  nextBefore: now - day * 7,
-};
-
-const HOST_STUB = (data) => `
-var D = (window.__crData = ${JSON.stringify(data)});
-window.__crCommands = [];
-window.__crHistoryFail = false;
-function crHistoryDoc(cmd) {
-  var type = (/--type\\s+(\\w+)/.exec(cmd) || [])[1] || 'all';
-  var before = Number((/--before\\s+(\\d+)/.exec(cmd) || [])[1] || 0);
-  // 第一页返回 D.events，带 before 游标的第二页返回更早的 D.olderEvents。
-  if (cmd.indexOf('--current-battery') >= 0) {
-    var start = D.json.evidence && D.json.evidence.battery_since;
-    var currentTrends = {};
-    Object.keys(D.trends).forEach(function (name) {
-      currentTrends[name] = D.trends[name].filter(function (row) {
-        return (row.start_ts || row.ts) > start;
-      });
-    });
-    if (D.archiveLatest?.ts > start) currentTrends.archive_latest = D.archiveLatest;
-    return { battery_since: start, trends: currentTrends };
-  }
-  var list = before ? D.olderEvents : D.events;
-  var events = list.filter(function (ev) { return type === 'all' || ev.kind === type; });
-  return {
-    events: events,
-    has_more: !before,
-    next_before: before ? undefined : D.nextBefore,
-    summary: D.summary,
-    trends: D.trends
-  };
-}
-window.ksu = {
-  enableEdgeToEdge() {},
-  enableInsets() {},
-  exec(cmd, opts, cb) {
-    window.__crCommands.push(cmd);
-    var out = '';
-    var errno = 0;
-    if (cmd.indexOf('batteryd json') >= 0) out = JSON.stringify(D.json);
-    else if (cmd.indexOf('batteryd diag') >= 0) out = D.diag;
-    else if (cmd.indexOf('batteryd power') >= 0) out = JSON.stringify({ rails: window.__powerRails || [] });
-    else if (cmd.indexOf('batteryd export') >= 0) {
-      if (window.__crExportLost) return Promise.reject(new Error('result channel closed'));
-      out = 'Export saved: export-smoke.db';
-    }
-    else if (cmd.indexOf('batteryd history') >= 0) {
-      // 冒烟可打开 __crHistoryFail 模拟「加载更早」失败，用于错误行与重试断言。
-      if (window.__crHistoryFail) { errno = 1; out = 'history failed'; }
-      else out = JSON.stringify(crHistoryDoc(cmd));
-    }
-    else if (cmd.indexOf('batteryd session ') >= 0) {
-      var parts = cmd.split(' ');
-      var ts = Number(parts[parts.length - 2]);
-      var kind = parts[parts.length - 1];
-      var event = D.events.concat(D.olderEvents).find(function (ev) { return ev.ts === ts && ev.kind === kind; });
-      if (!event || window.__crSessionCase === 'error') { errno = 1; out = 'session missing'; }
-      else out = JSON.stringify({
-        charge: event.charge,
-        discharge: event.discharge,
-        screen_summary: window.__crLegacySession ? undefined : {
-          start_ts: ts - 60, end_ts: ts,
-          runs: [[4, 15], [2, 45]],
-          totals: [{}, {}, { secs: 45, energy_uwh: 112192 }, {}, { secs: 15 }]
-        },
-        samples: window.__crSessionCase === 'empty' ? [] : [
-          { ts: ts - 60, current_ua: 1500000, voltage_uv: null, cap: kind === 'charge' ? 70 : 75, temp_c: 0 },
-          { ts: ts - 45, current_ua: 1800000, voltage_uv: 4120000, cap: kind === 'charge' ? 71 : 73, temp_c: 28, screen: 'on' },
-          { ts: ts - 30, current_ua: 2050000, voltage_uv: 4160000, cap: 72, temp_c: 29, screen: 'on' },
-          { ts: ts - 15, current_ua: 2250000, voltage_uv: 4190000, cap: kind === 'charge' ? 73 : 71, temp_c: 30, screen: 'on' },
-          { ts: ts, current_ua: 2500000, voltage_uv: 4210000, cap: kind === 'charge' ? 75 : 70, temp_c: 31, screen: 'on' }
-        ]
-      });
-    }
-    else if (cmd.indexOf('cat ') === 0) { errno = 1; }
-    function respond() {
-      var fn = typeof cb === 'string' ? window[cb] : (typeof opts === 'function' ? opts : cb);
-      if (typeof fn === 'function') fn(errno, out, errno ? (out || 'no file') : '');
-    }
-    var query = cmd.indexOf('batteryd json') >= 0 ? 'json' : cmd.indexOf('batteryd history') >= 0 ? 'history' : '';
-    if (query && window.__crHold?.[query]) {
-      window.__crRelease[query] = respond;
-      return;
-    }
-    setTimeout(respond, cmd.indexOf('batteryd export') >= 0 ||
-      (cmd.indexOf('batteryd power') >= 0 && window.__powerRails) ? 5000 : 15);
-  }
-};
-`;
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
@@ -568,25 +67,60 @@ async function shotNoScroll(page, name) {
 }
 
 async function toggleSettingsGroup(page, key) {
-  const summary = page.locator(`[data-section="${key}"] summary`);
+  const summary = page.locator(`[data-section="${key}"] > md-list-item[type="button"]`);
   await summary.evaluate((el) => el.scrollIntoView({ block: 'center', inline: 'nearest' }));
   await summary.click();
 }
 
-async function launch() {
-  const candidates = [
-    process.env.CHROME_PATH,
-    'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe',
-    'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe',
-    '/usr/bin/google-chrome',
-    '/usr/bin/google-chrome-stable',
-    '/opt/google/chrome/chrome',
-    '/usr/bin/chromium',
-    '/usr/bin/chromium-browser',
-  ].filter(Boolean);
-  const executablePath = candidates.find((p) => existsSync(p));
-  if (!executablePath) throw new Error('找不到 Chrome/Edge，请设置 CHROME_PATH');
-  return chromium.launch({ executablePath, headless: true, args: ['--no-sandbox'] });
+async function selectOption(page, id, value) {
+  const field = page.locator(`#${id}`);
+  const option = field.locator(`md-select-option[data-value="${value}"]`);
+  await field.click();
+  await option.click();
+  await page.waitForFunction(({ id, value }) => document.getElementById(id)?.value === value, {
+    id,
+    value,
+  });
+  await option.waitFor({ state: 'hidden' });
+}
+
+async function navStyle(page) {
+  return page.evaluate(() => {
+    const bar = document.querySelector('md-navigation-bar');
+    const surface = bar.shadowRoot.querySelector('.md3-navigation-bar');
+    const tab = bar.querySelectorAll('md-navigation-tab')[bar.activeIndex];
+    const indicator = tab.shadowRoot.querySelector('.md3-navigation-tab__active-indicator');
+    const label = tab.shadowRoot.querySelector('.md3-navigation-tab__label-text');
+    const icon = tab.querySelector('.icon');
+    const pill = document.querySelector('.dock-inner');
+    const pillStyle = getComputedStyle(pill);
+    const bounds = indicator.getBoundingClientRect();
+    return {
+      background: getComputedStyle(surface).backgroundColor,
+      navBg: getComputedStyle(document.documentElement).getPropertyValue('--nav-bg').trim(),
+      pillRadius: pillStyle.borderRadius,
+      pillBlur: pillStyle.backdropFilter || pillStyle.webkitBackdropFilter,
+      indicator: getComputedStyle(indicator).backgroundColor,
+      height: surface.offsetHeight,
+      indicatorWidth: bounds.width,
+      indicatorHeight: bounds.height,
+      labelSize: getComputedStyle(label).fontSize,
+      iconSize: getComputedStyle(icon).width,
+    };
+  });
+}
+
+// 卡片表面：浅色用柔和双层阴影，深色靠表面色阶，纯黑补描边（不再用 Material
+// elevation 的 2px spread 环，浅色下它看起来像一圈描边）。
+async function cardSurface(page) {
+  return page.evaluate(() => {
+    const card = document.querySelector('#page_overview md-outlined-card.hero');
+    const outline = card.shadowRoot.querySelector('.outline');
+    return {
+      shadow: getComputedStyle(card).boxShadow,
+      outlined: getComputedStyle(outline).borderTopColor !== 'rgba(0, 0, 0, 0)',
+    };
+  });
 }
 
 const failures = [];
@@ -606,7 +140,7 @@ try {
   base = `http://127.0.0.1:${port}`;
 
   for (const [width, bar, reducedMotion] of [
-    [390, 'floating', 'no-preference'],
+    [390, 'classic', 'no-preference'],
     [320, 'classic', 'reduce'],
   ]) {
     const loadingContext = await browser.newContext({
@@ -680,7 +214,10 @@ try {
       `初读 ${width}px ${bar}：概览指标位置稳定`,
       `指标顶 ${overviewBefore.top}→${overviewAfter.top}，主卡高 ${heroBefore.height}→${heroAfter.height}`
     );
-    check(await reveal('#page_overview .hero'), `初读 ${width}px ${bar}：动效遵循系统偏好`);
+    check(
+      await reveal('#page_overview .overview-cards > .hero'),
+      `初读 ${width}px ${bar}：动效遵循系统偏好`
+    );
 
     await loadingPage.locator('#nav_health').tap({ timeout: 3000 });
     await loadingPage.waitForFunction(() => typeof window.__crRelease.history === 'function');
@@ -703,7 +240,7 @@ try {
     await hold('history');
     await loadingPage.locator('#nav_history').tap({ timeout: 3000 });
     await loadingPage.waitForFunction(() => typeof window.__crRelease.history === 'function');
-    const controls = '#page_history .hist-controls';
+    const controls = '#page_history .hist-toolbar';
     const controlsBefore = await block(controls);
     const showsLoading =
       (await loadingPage.locator('#page_history .history-loading').count()) === 1;
@@ -768,7 +305,7 @@ try {
     window.__crHistoryFail = true;
   });
   await sparsePage.locator('#nav_history').click();
-  const retryHistory = sparsePage.locator('#page_history .hist-empty[role="alert"] button');
+  const retryHistory = sparsePage.locator('#page_history .hist-empty[role="alert"] .load-more');
   await retryHistory.waitFor();
   await sparsePage.evaluate(() => {
     window.__crHistoryFail = false;
@@ -811,6 +348,14 @@ try {
   await page.goto(base + '/', { waitUntil: 'domcontentloaded' });
   await page.waitForSelector('#page_overview.is-active', { timeout: 15000 });
   await page.waitForSelector('#page_overview .hero-line', { timeout: 15000 });
+  await page.click('#nav_settings');
+  await page.waitForSelector('#page_settings.is-active');
+  check(
+    (await page.locator('md-outlined-select#theme_seg').evaluate((el) => el.value)) === 'auto',
+    '外观：设置页深浅色默认跟随系统'
+  );
+  await page.click('#nav_overview');
+  await page.waitForSelector('#page_overview.is-active');
   await sleep(300);
   check((await page.locator('#page_overview .cell').count()) >= 6, '概览：指标格渲染');
   const ovText = await page.locator('#page_overview').innerText();
@@ -1022,24 +567,21 @@ try {
   await sleep(130);
   const swipe = await page.evaluate(() => {
     const app = document.querySelector('#app');
-    const ind = document.querySelector('#dockInd');
-    const dx = new DOMMatrixReadOnly(getComputedStyle(ind).transform).m41;
+    const bar = document.querySelector('md-navigation-bar');
     return {
       pageProgress: app.scrollLeft / app.clientWidth,
-      dockProgress: dx / ind.offsetWidth,
+      activeIndex: bar.activeIndex,
       titleProgress: Number(document.querySelectorAll('.topbar-title')[1].style.opacity),
       nav: document.querySelector('.navitem.is-active').id,
-      selected: document.querySelector('.navitem[aria-selected="true"]').id,
       page: document.querySelector('.page.is-active').id,
     };
   });
   check(
     swipe.pageProgress > 0.6 &&
       swipe.pageProgress < 0.7 &&
-      Math.abs(swipe.pageProgress - swipe.dockProgress) < 0.02 &&
+      swipe.activeIndex === 1 &&
       Math.abs(swipe.pageProgress - swipe.titleProgress) < 0.02 &&
       swipe.nav === 'nav_health' &&
-      swipe.selected === 'nav_overview' &&
       swipe.page === 'page_overview',
     '底栏：拖动期间视觉同步，停稳后才激活页面',
     JSON.stringify(swipe)
@@ -1049,9 +591,11 @@ try {
   await page.waitForSelector('#page_health.is-active');
   check(
     (
-      await page.locator('#nav_health .icon').evaluate((el) => getComputedStyle(el).maskImage)
-    ).includes('health-active'),
-    '底栏：健康选中时使用实心心形'
+      await page
+        .locator('#nav_health [slot="active-icon"]')
+        .evaluate((el) => getComputedStyle(el).maskImage)
+    ).includes('health-'),
+    '底栏：健康 tab 使用统一图标（不再区分实心变体）'
   );
   check(true, '底栏：向右拖动切到健康');
   await page.mouse.move(cx + slot * 0.45, cy);
@@ -1140,7 +684,11 @@ try {
   );
   check((await page.locator('#page_overview .hero-temp').count()) === 1, '概览：温度行在主卡内');
   const heroTemp = await page.locator('#page_overview .hero-temp').innerText();
-  check(heroTemp.includes('31.5') && heroTemp.includes('℃'), '概览：温度数值与单位', heroTemp);
+  check(
+    heroTemp.includes('31.5') && (heroTemp.includes('℃') || heroTemp.includes('°C')),
+    '概览：温度数值与单位',
+    heroTemp
+  );
   // 旧宿主即使仍返回终点预测，概览只显示容量趋势。
   const lifeText = await page.evaluate(() => {
     const cells = [...document.querySelectorAll('#page_overview .cell')];
@@ -1158,34 +706,12 @@ try {
     (await page.locator('#page_overview .hero + .charge-card').count()) === 1,
     '概览：当前电量紧随健康度'
   );
-  const compactCharge = page.locator('#page_overview .charge-head strong');
-  check(
-    (await compactCharge.isVisible()) &&
-      (await compactCharge.innerText()) === '76%' &&
-      !(await page.locator('#page_overview .charge-level > span').isVisible()),
-    '概览：Miuix 电量读数仅显示在标题行'
-  );
   const chargeText = await page.locator('#page_overview .charge-card').innerText();
   check(
     (await page
-      .getByRole('progressbar', { name: 'Current battery level' })
-      .getAttribute('value')) === '76',
-    '概览：实时电量用进度条显示'
-  );
-  const progressStyle = await page
-    .locator('#page_overview .charge-level progress')
-    .evaluate((el) => {
-      const s = getComputedStyle(el);
-      return {
-        height: Math.round(el.getBoundingClientRect().height),
-        radius: s.borderRadius,
-        track: s.backgroundColor,
-      };
-    });
-  check(
-    progressStyle.height === 4 && progressStyle.radius.includes('999px'),
-    '概览：Miuix 电量条使用细圆角轨道',
-    JSON.stringify(progressStyle)
+      .locator('#page_overview .charge-level md-linear-progress')
+      .evaluate((el) => el.value)) === 0.76,
+    '概览：官方进度条显示实时电量'
   );
   check(chargeText.includes('2.45 A'), '概览：实时卡电流与单位', chargeText);
   check(chargeText.includes('10.3 W'), '概览：实时卡功率与单位');
@@ -1263,12 +789,49 @@ try {
     (await page.locator('#page_overview .panel .det .hint').count()) === 1,
     '概览：点空白清除图表选中'
   );
+  // 键盘与触屏等价（WCAG 2.2 拖动替代）：聚焦图表后方向键逐点、Home/End、Esc 取消。
+  const ovSemantics = await ovChart.evaluate((el) => ({
+    role: el.getAttribute('role'),
+    tabIndex: el.tabIndex,
+    label: el.getAttribute('aria-label') || '',
+  }));
   check(
-    (await page.locator('#page_overview .cell[role="button"]').count()) === 1,
+    ovSemantics.role === 'group' && ovSemantics.tabIndex === 0 && ovSemantics.label.length > 0,
+    '概览：图表可聚焦且有可读名称',
+    JSON.stringify(ovSemantics)
+  );
+  await ovChart.focus();
+  await page.keyboard.press('End');
+  await page.waitForFunction(
+    () => {
+      const el = document.querySelector('#page_overview .panel .det');
+      return el && /mAh/.test(el.textContent);
+    },
+    null,
+    { timeout: 3000 }
+  );
+  const ovKeyEnd = await page.locator('#page_overview .panel .det').innerText();
+  await page.keyboard.press('ArrowLeft');
+  await page.waitForFunction(
+    (before) => {
+      const el = document.querySelector('#page_overview .panel .det');
+      return el && el.textContent !== before;
+    },
+    ovKeyEnd,
+    { timeout: 3000 }
+  );
+  check(true, '概览：方向键切换图表读数');
+  await page.keyboard.press('Escape');
+  check(
+    (await page.locator('#page_overview .panel .det .hint').count()) === 1,
+    '概览：Esc 取消图表选中'
+  );
+  check(
+    (await page.locator('#page_overview .cell.pt md-list-item').count()) === 1,
     '概览：可信度格可交互语义'
   );
   check(
-    (await page.locator('#page_overview .cell[role="button"] .hint').innerText()).length > 0,
+    (await page.locator('#page_overview .cell.pt md-list-item .hint').innerText()).length > 0,
     '概览：可信度格点按提示'
   );
   check(
@@ -1286,6 +849,13 @@ try {
       touch: s.getPropertyValue('--touch-target').trim(),
       motion: s.getPropertyValue('--motion-fast').trim(),
       dataTemp: s.getPropertyValue('--data-temp').trim(),
+      micro: s.getPropertyValue('--text-micro').trim(),
+      bodyLg: s.getPropertyValue('--text-body-lg').trim(),
+      headline: s.getPropertyValue('--text-headline').trim(),
+      weight: s.getPropertyValue('--weight-semibold').trim(),
+      leading: s.getPropertyValue('--leading-body').trim(),
+      dock: s.getPropertyValue('--z-dock').trim(),
+      banner: s.getPropertyValue('--z-banner').trim(),
     };
   });
   check(
@@ -1295,6 +865,17 @@ try {
       (designTokens.motion === '120ms' || designTokens.motion === '.12s') &&
       designTokens.dataTemp.length > 0,
     '设计变量：间距/圆角/触摸目标/动效',
+    JSON.stringify(designTokens)
+  );
+  check(
+    designTokens.micro === '11px' &&
+      designTokens.bodyLg === '16px' &&
+      designTokens.headline === '28px' &&
+      designTokens.weight === '600' &&
+      designTokens.leading === '1.5' &&
+      Number(designTokens.banner) > 0 &&
+      Number(designTokens.banner) < Number(designTokens.dock),
+    '设计变量：字号/字重/行高/层级档位',
     JSON.stringify(designTokens)
   );
   await shot(page, 'overview.png');
@@ -1324,16 +905,22 @@ try {
     '健康：估算依据区分最近来源、有效样本和上次估算',
     evidenceValues.join(' · ')
   );
-  check((await healthEvidence.getByRole('button').count()) === 0, '健康：依据区无会话跳转按钮');
-  const versions = healthEvidence.locator('.health-versions');
-  check(!(await versions.evaluate((el) => el.open)), '健康：版本详情默认收起');
-  await versions.locator('summary').press('Enter');
   check(
-    (await versions.evaluate((el) => el.open)) &&
+    (await healthEvidence.getByRole('button', { name: 'View session' }).count()) === 0,
+    '健康：依据区无会话跳转按钮'
+  );
+  const versions = healthEvidence.locator('.health-versions');
+  check(
+    !(await versions.evaluate((el) => el.dataset.expanded === 'true')),
+    '健康：版本详情默认收起'
+  );
+  await versions.locator('md-list-item[type=button] button').press('Enter');
+  check(
+    (await versions.evaluate((el) => el.dataset.expanded === 'true')) &&
       (await versions.locator('.health-version-list li').count()) === 3,
     '健康：按需展开算法、校准和电池档案版本'
   );
-  await versions.locator('summary').press('Enter');
+  await versions.locator('md-list-item[type=button] button').press('Enter');
   check((await page.locator('#page_health .health-channel').count()) === 4, '健康：四路互检');
   check(
     (await page.locator('#page_health .health-adv-row').count()) === 4,
@@ -1397,7 +984,7 @@ try {
   );
   await page
     .locator('#page_overview')
-    .getByText('31.6 ℃', { exact: false })
+    .getByText(/31\.6\s*[℃°]C?/, { exact: false })
     .waitFor({ state: 'attached' });
   check((await healthRequestCount()) === beforeHealthPoll, '健康：普通轮询不会重拉历史');
   await page.evaluate(() => {
@@ -1432,7 +1019,7 @@ try {
   check((await page.locator('#page_history .hist-stat').count()) === 3, '历史：三张关键摘要卡');
   const statTexts = await page.locator('#page_history .hist-stat').allInnerTexts();
   check(
-    statTexts.some((s) => s.includes('Valid sessions')),
+    statTexts.some((s) => s.includes('Counted sessions')),
     '历史：摘要含有效会话'
   );
   check(
@@ -1493,19 +1080,35 @@ try {
     '历史：充放电颜色区分',
     socBar.charge && socBar.discharge ? socBar.charge.color + ' / ' + socBar.discharge.color : ''
   );
-  check((await page.locator('#page_history .hist-chips--single').count()) === 1, '历史：筛选单行');
-  const chipsOverscroll = await page
-    .locator('#page_history .hist-chips')
-    .first()
-    .evaluate((el) => getComputedStyle(el).overscrollBehaviorX);
-  check(chipsOverscroll === 'contain', '历史：筛选横向滚动不传给 pager', chipsOverscroll);
+  const toolbarLayout = await page.locator('#page_history .hist-toolbar').evaluate((el) => {
+    const bounds = el.getBoundingClientRect();
+    const items = [...el.children];
+    return {
+      count: items.length,
+      height: Math.round(bounds.height),
+      fits: items.every((item) => {
+        const box = item.getBoundingClientRect();
+        return box.left >= bounds.left - 1 && box.right <= bounds.right + 1;
+      }),
+    };
+  });
   check(
-    (await page.locator('#page_history .hist-chips').getAttribute('aria-label')) ===
-      'Time range and record type',
-    '历史：筛选组 aria-label'
+    toolbarLayout.count === 3 && toolbarLayout.fits && toolbarLayout.height <= 52,
+    '历史：切换、时间范围、类型排成一行且完整可见',
+    JSON.stringify(toolbarLayout)
   );
   check(
-    (await page.locator('#hist_mode_seg .seg-btn[aria-pressed="true"]').count()) === 1,
+    (await page.locator('#hist_days_select').getAttribute('aria-label')) === 'Time range' &&
+      (await page.locator('#hist_filter_select').getAttribute('aria-label')) === 'Record type',
+    '历史：筛选按钮 aria-label'
+  );
+  check(
+    (await page.locator('#hist_days_select').innerText()).includes('30') &&
+      (await page.locator('#hist_filter_select').innerText()).includes('All'),
+    '历史：筛选默认值'
+  );
+  check(
+    (await page.locator('#hist_mode_seg').getByRole('button', { pressed: true }).count()) === 1,
     '历史：分段选中语义 aria-pressed'
   );
   const tlCounts = await page.locator('#page_history .tl-count').allInnerTexts();
@@ -1522,10 +1125,10 @@ try {
         // 等两帧，避开切页淡入动画与 :active 状态的残留
         requestAnimationFrame(() =>
           requestAnimationFrame(() => {
-            const chip = document.querySelector('#page_history .chip');
-            const seg = document.querySelector('#hist_mode_seg .seg-btn');
+            const select = document.querySelector('#hist_days_select');
+            const seg = document.querySelector('#hist_mode_seg md-outlined-segmented-button');
             resolve({
-              chip: chip ? chip.offsetHeight : 0,
+              select: select?.offsetHeight ?? 0,
               seg: seg ? seg.offsetHeight : 0,
             });
           })
@@ -1533,8 +1136,8 @@ try {
       })
   );
   check(
-    targets.chip >= 40 && targets.seg >= 40,
-    '历史：chip 与分段触控目标 ≥40px',
+    targets.select >= 44 && targets.seg >= 40,
+    '历史：下拉与分段触控目标 ≥40px',
     JSON.stringify(targets)
   );
   const historyToggles = page.locator('#page_history .tl-toggle');
@@ -1554,13 +1157,13 @@ try {
   check(
     previewFields.join('|') === 'power_w|current_ua|voltage_uv|temp_c|cap' &&
       (await sessionPreview.boundingBox()).height >= 48 &&
-      (await sessionPreview.getAttribute('aria-haspopup')) === 'dialog',
+      (await sessionPreview.locator('button').getAttribute('aria-haspopup')) === 'dialog',
     '历史：五项采样简图共用可点的弹层入口',
     previewFields.join(', ')
   );
-  await sessionPreview.press('Enter');
-  const detail = page.getByRole('dialog');
-  const sampleTime = detail.getByRole('slider', { name: 'Sample time' });
+  await sessionPreview.locator('button').press('Enter');
+  const detail = page.locator('md-dialog.sd-sheet[open]');
+  const sampleTime = detail.locator('md-slider.sd-scrubber input');
   await sampleTime.waitFor();
   check(
     (await countSessionQueries()) - sessionQueriesBeforePreview === 1,
@@ -1616,11 +1219,11 @@ try {
     '会话：选中采样点显示屏幕状态'
   );
   check(
-    await detail.evaluate((el) => el.matches('dialog:modal')),
+    await detail.evaluate((el) => el.shadowRoot.querySelector('dialog').matches(':modal')),
     '会话：原生模态弹层阻断背后交互'
   );
-  const scroll = detail.locator('.sd-scroll');
-  await detail.screenshot({ path: join(SHOTS, 'session-detail.png') });
+  const scroll = detail.locator('.scroller');
+  await detail.locator('dialog').screenshot({ path: join(SHOTS, 'session-detail.png') });
   const toolbarTop = (await detail.locator('.sd-toolbar').boundingBox()).y;
   await scroll.evaluate((el) => {
     el.scrollTop = el.scrollHeight;
@@ -1636,12 +1239,14 @@ try {
       .evaluate(
         (el) =>
           Math.abs(
-            el.getBoundingClientRect().top - el.closest('.sd-scroll').getBoundingClientRect().top
+            el.getBoundingClientRect().top -
+              el.closest('md-dialog').shadowRoot.querySelector('.scroller').getBoundingClientRect()
+                .top
           ) <= 1
       ),
     '会话：共享时间控制随滚动吸顶'
   );
-  await detail.screenshot({ path: join(SHOTS, 'session-detail-bottom.png') });
+  await detail.locator('dialog').screenshot({ path: join(SHOTS, 'session-detail-bottom.png') });
   const sliderBox = await sampleTime.boundingBox();
   const sliderY = sliderBox.y + sliderBox.height / 2;
   await page.mouse.move(sliderBox.x + sliderBox.width - 10, sliderY);
@@ -1650,8 +1255,6 @@ try {
   await page.mouse.up();
   check(
     (await sampleTime.inputValue()) === '2' &&
-      (await sampleTime.evaluate((el) => el.style.getPropertyValue('--sample-progress'))) ===
-        '0.5' &&
       (await detail.locator('.sd-sample-position').innerText()) === '3 / 5',
     '会话：拖动时间滑条同步更新轨道、序号和采样点'
   );
@@ -1706,7 +1309,8 @@ try {
   await detail.locator('.sd-grip').evaluate((el) =>
     Promise.all(
       el
-        .closest('dialog')
+        .closest('md-dialog')
+        .shadowRoot.querySelector('dialog')
         .getAnimations()
         .map((motion) => motion.finished)
     )
@@ -1719,7 +1323,12 @@ try {
   await detail.waitFor({ state: 'hidden' });
   check(true, '会话：向下拖动手柄关闭面板');
   await sessionPreview.click();
-  await detail.waitFor();
+  await detail.locator('dialog:modal').waitFor();
+  await detail
+    .locator('dialog')
+    .evaluate((el) =>
+      Promise.allSettled(el.getAnimations({ subtree: true }).map((animation) => animation.finished))
+    );
   await page.mouse.click(8, 4);
   await detail.waitFor({ state: 'hidden' });
   check(true, '会话：点击遮罩关闭面板');
@@ -1730,6 +1339,12 @@ try {
   const failedPreview = page.locator('#page_history .tl-preview[data-preview-state="error"]');
   await failedPreview.waitFor();
   check((await failedPreview.locator('svg').count()) === 0, '历史：预览读取失败时不绘制曲线');
+  check(
+    await page
+      .locator('#page_history .tl-card .tl-preview + .sr-only[role="alert"]')
+      .evaluate((el) => el.textContent.trim().length > 0),
+    '历史：预览失败通过独立 live 区域播报'
+  );
   await page.evaluate(() => {
     window.__crSessionCase = 'empty';
   });
@@ -1803,7 +1418,8 @@ try {
   );
 
   // ②「加载更早」失败：底部错误行 + 重试恢复；切 7 天会重新拉第一页（has_more 恢复）
-  await page.locator('#page_history .hist-chips .chip').first().click();
+  await page.locator('#hist_days_select').click();
+  await page.getByRole('option', { name: '7 d' }).click();
   await page.waitForFunction(
     () => document.querySelectorAll('#page_history .tl-item').length === 5,
     null,
@@ -1869,7 +1485,7 @@ try {
   const histCallsBeforeTrends = (
     await page.evaluate(() => window.__crCommands.filter((c) => c.indexOf('history') >= 0))
   ).length;
-  await page.locator('#hist_mode_seg .seg-btn').nth(1).click();
+  await page.locator('#hist_mode_seg md-outlined-segmented-button').nth(1).click();
   await page.waitForSelector('#page_history .trend-wrap', { timeout: 15000 });
   await page.waitForFunction(
     (n) => window.__crCommands.filter((c) => c.indexOf('history') >= 0).length > n,
@@ -1878,21 +1494,26 @@ try {
   );
   await sleep(150);
   check((await page.locator('#page_history .trend-hero').count()) === 3, '趋势：三张主卡');
-  check((await page.locator('#page_history .trend-tile').count()) === 4, '趋势：四张小图');
+  check(
+    (await page.locator('#page_history .trend-tile').count()) === 4 &&
+      (await page.locator('#page_history .trend-tile .trend-big svg').count()) === 4 &&
+      (await page.locator('#page_history .trend-toggle').count()) === 0,
+    '趋势：四张默认可交互大图，无折叠开关'
+  );
 
   // 容量证据散点：有效/未采信计数、采信基线、未采信开关都可见；点按未采信点
   // 能读到拒绝原因，点按有效点仍能进入会话详情。
   const capHero = page.locator('#page_history .trend-hero').first();
   const capLegend = await capHero.locator('.evidence-legend').innerText();
-  check(capLegend.includes('Accepted 3'), '趋势：容量证据图例计数', capLegend);
+  check(capLegend.includes('Counted 3'), '趋势：容量证据图例计数', capLegend);
   const rejectedToggle = capHero.locator('.evidence-toggle');
   check(
-    (await rejectedToggle.innerText()).includes('Rejected 2'),
+    (await rejectedToggle.evaluate((el) => el.label)).includes('Not counted 2'),
     '趋势：未采信开关带计数',
-    await rejectedToggle.innerText()
+    await rejectedToggle.evaluate((el) => el.label)
   );
   check(
-    (await rejectedToggle.getAttribute('aria-pressed')) === 'false',
+    (await rejectedToggle.locator('button').getAttribute('aria-pressed')) === 'false',
     '趋势：未采信样本默认隐藏'
   );
   check((await capHero.locator('circle.pt[data-rej="1"]').count()) === 0, '趋势：默认只画有效样本');
@@ -1914,19 +1535,22 @@ try {
     null,
     { timeout: 3000 }
   );
-  check((await rejectedToggle.getAttribute('aria-pressed')) === 'true', '趋势：未采信样本可展开');
+  check(
+    (await rejectedToggle.locator('button').getAttribute('aria-pressed')) === 'true',
+    '趋势：未采信样本可展开'
+  );
   await capHero.locator('circle.pt[data-rej="1"]').first().dispatchEvent('click');
   await page.waitForFunction(
     () => {
       const el = document.querySelector('#page_history .trend-hero .trend-det');
-      return el && /Rejected/.test(el.textContent);
+      return el && /Not counted/.test(el.textContent);
     },
     null,
     { timeout: 3000 }
   );
   const rejectedDet = await capHero.locator('.trend-det').innerText();
   check(
-    rejectedDet.includes('Rejected') &&
+    rejectedDet.includes('Not counted') &&
       (rejectedDet.includes('Temp out of range') || rejectedDet.includes('SOC gain under 20%')),
     '趋势：未采信点读数带拒绝原因',
     rejectedDet
@@ -1948,7 +1572,7 @@ try {
     { timeout: 3000 }
   );
   check(
-    (await rejectedToggle.innerText()).includes('Rejected 2'),
+    (await rejectedToggle.evaluate((el) => el.label)).includes('Not counted 2'),
     '趋势：收起后开关仍保留未采信计数'
   );
 
@@ -1977,49 +1601,27 @@ try {
     '趋势：容量点显示会话入口时卡片高度不变'
   );
   const evidence = capHero.getByRole('button', { name: 'View session' });
-  check(
-    (await evidence.evaluate((el) => getComputedStyle(el).animationName)) === 'fadeIn',
-    '动效：关联会话入口在原位淡入'
-  );
+  check(await evidence.isEnabled(), '趋势：关联会话入口可用');
   await evidence.click();
-  const linkedSession = page.getByRole('dialog');
-  await linkedSession.getByRole('slider', { name: 'Sample time' }).waitFor();
+  const linkedSession = page.locator('md-dialog.sd-sheet[open]');
+  await linkedSession.locator('md-slider.sd-scrubber input').waitFor();
   check(
     (await linkedSession.locator('.sd-primary').innerText()).includes('30%'),
     '趋势：容量估算点打开对应会话'
   );
-  const sheetMotion = await linkedSession.evaluate((el) => ({
-    animation: getComputedStyle(el).animationName,
-    duration: parseFloat(getComputedStyle(el).animationDuration),
-    backdrop: getComputedStyle(el, '::backdrop').animationName,
-  }));
-  check(
-    sheetMotion.animation === 'sheetIn' &&
-      sheetMotion.duration === 0.2 &&
-      sheetMotion.backdrop === 'fadeIn',
-    '动效：会话弹层轻推入场，遮罩淡入'
-  );
-  await page.emulateMedia({ reducedMotion: 'reduce' });
-  check(
-    await linkedSession.evaluate((el) =>
-      [null, '::backdrop'].every((part) => getComputedStyle(el, part).animationName === 'none')
-    ),
-    '减少动态：已打开弹层与遮罩立即停用动效'
-  );
-  await page.emulateMedia({ reducedMotion: 'no-preference' });
   await linkedSession.getByRole('button', { name: 'Close' }).press('Escape');
   await linkedSession.waitFor({ state: 'hidden' });
   // 焦点恢复在弹层卸载后发生；等一帧再断言，避免无头浏览器聚焦时序造成抖动。
   await page.waitForFunction(
     () => {
       const el = document.activeElement;
-      return el && el.tagName === 'BUTTON' && /View session/.test(el.textContent);
+      return el?.matches('.trend-evidence') && el.shadowRoot?.activeElement?.matches('button');
     },
     null,
     { timeout: 3000 }
   );
   check(
-    await evidence.evaluate((el) => el === document.activeElement),
+    await evidence.evaluate((el) => el === document.activeElement?.shadowRoot?.activeElement),
     '趋势：关闭详情恢复入口焦点'
   );
   await shot(page, 'trends-tap.png');
@@ -2246,32 +1848,27 @@ try {
   await appScrollTo(page, 0);
   await sleep(150);
 
-  await page.locator('#page_history .trend-tile').first().click();
-  await page.waitForSelector('#page_history .trend-tile.is-open .trend-big', { timeout: 5000 });
-  check(true, '趋势：小图展开大图');
-  const openTile = page.locator('#page_history .trend-tile.is-open');
-  await openTile.locator('.trend-big circle[data-i="0"]').dispatchEvent('click');
+  const firstTile = page.locator('#page_history .trend-tile').first();
+  check((await firstTile.locator('.trend-big svg').count()) === 1, '趋势：小图默认展开大图');
+  await firstTile.locator('.trend-big circle[data-i="0"]').dispatchEvent('click');
   await page.waitForFunction(
     () => {
-      const el = document.querySelector('#page_history .trend-tile.is-open .trend-det');
+      const el = document.querySelector('#page_history .trend-tile .trend-det');
       return el && /mAh/.test(el.textContent);
     },
     null,
     { timeout: 3000 }
   );
-  check(
-    (await openTile.locator('.trend-det').innerText()).includes('mAh'),
-    '趋势：展开大图点按读数'
-  );
-  check((await openTile.locator('circle.pt-sel').count()) === 1, '趋势：展开大图选中高亮');
-  // 展开大图同样可拖动：读数跟着最近点走，且不会把卡片收起。
-  const tileTouch = await openTile
+  check((await firstTile.locator('.trend-det').innerText()).includes('mAh'), '趋势：大图点按读数');
+  check((await firstTile.locator('circle.pt-sel').count()) === 1, '趋势：大图选中高亮');
+  // 大图同样可拖动：读数跟着最近点走，卡片保持展开。
+  const tileTouch = await firstTile
     .locator('.trend-big')
     .evaluate((el) => getComputedStyle(el).touchAction);
-  check(tileTouch === 'pan-y', '趋势：展开大图接管横向手势', tileTouch);
-  const tileDetBefore = await openTile.locator('.trend-det').innerText();
-  await openTile.locator('.trend-big').scrollIntoViewIfNeeded();
-  const tileBox = await openTile.locator('.trend-big').boundingBox();
+  check(tileTouch === 'pan-y', '趋势：大图接管横向手势', tileTouch);
+  const tileDetBefore = await firstTile.locator('.trend-det').innerText();
+  await firstTile.locator('.trend-big').scrollIntoViewIfNeeded();
+  const tileBox = await firstTile.locator('.trend-big').boundingBox();
   const tileY = tileBox.y + tileBox.height / 2;
   await page.mouse.move(tileBox.x + tileBox.width * 0.2, tileY);
   await page.mouse.down();
@@ -2279,67 +1876,49 @@ try {
   await page.mouse.up();
   await page.waitForFunction(
     (before) => {
-      const el = document.querySelector('#page_history .trend-tile.is-open .trend-det');
+      const el = document.querySelector('#page_history .trend-tile .trend-det');
       return el && el.textContent !== before;
     },
     tileDetBefore,
     { timeout: 3000 }
   );
   check(
-    (await openTile.locator('.trend-det').innerText()) !== tileDetBefore,
-    '趋势：拖动展开大图切换读数'
+    (await firstTile.locator('.trend-det').innerText()) !== tileDetBefore,
+    '趋势：拖动大图切换读数'
   );
   check(
-    (await page.locator('#page_history .trend-tile.is-open').count()) === 1,
-    '趋势：拖动不收起大图'
+    (await page.locator('#page_history .trend-tile .trend-big svg').count()) === 4,
+    '趋势：拖动后四张大图保持展开'
   );
   await shot(page, 'trends.png');
 
   await page.click('#nav_settings');
   await page.waitForSelector('#page_settings.is-active');
-  check((await page.locator('#theme_seg .seg-btn').count()) === 4, '设置：主题四档（含取色）');
-  check((await page.locator('#amoled_seg .seg-btn').count()) === 2, '设置：纯黑背景开关');
+  check(
+    (await page.locator('#theme_seg md-select-option').count()) === 4,
+    '设置：主题四档（含取色）'
+  );
+  check((await page.locator('md-switch#amoled_seg').count()) === 1, '设置：纯黑背景开关');
   const settingsDetails = page.locator('#page_settings .settings-details');
   check(
     (await settingsDetails.count()) === 2 &&
-      !(await page.locator('#page_settings details[open]').count()),
+      (await page.locator('#page_settings .settings-details [hidden]').count()) === 2,
     '设置：设备自检与软件数据默认折叠'
   );
   check(await page.locator('#refresh').isVisible(), '设置：刷新按钮保持可见');
   check(await page.locator('[data-field="daemon"]').isVisible(), '设置：待重启提示保持可见');
   await toggleSettingsGroup(page, 'data');
   const dataGroup = page.locator('[data-section="data"]');
-  const settingsMotion = () =>
-    dataGroup.evaluate((el) => ({
-      opened: el.open,
-      content: getComputedStyle(el.querySelector('.set-group')).animationName,
-      arrow: getComputedStyle(el.querySelector('summary'), '::after').transitionDuration,
-      action: getComputedStyle(document.querySelector('#refresh')).transitionDuration,
-    }));
-  const regularMotion = await settingsMotion();
-  check(
-    regularMotion.opened && regularMotion.content === 'softIn' && regularMotion.arrow === '0.16s',
-    '动效：设置分组展开时内容淡入、箭头转向'
-  );
+  const dataControl = dataGroup.locator('md-list-item[type="button"]');
+  check(await dataGroup.locator('#settings-content-data').isVisible(), '设置：点按展开数据分组');
   await page.emulateMedia({ reducedMotion: 'reduce' });
-  const reduced = await settingsMotion();
-  check(
-    reduced.opened &&
-      reduced.content === 'none' &&
-      reduced.arrow === '0s' &&
-      reduced.action === '0s',
-    '减少动态：分组保持打开并停用过渡'
-  );
+  check(await dataGroup.locator('#settings-content-data').isVisible(), '减少动态：展开状态保留');
   await page.emulateMedia({ reducedMotion: 'no-preference' });
   const activeNavMask = await page.evaluate(() => {
-    const cs = getComputedStyle(document.querySelector('#nav_settings .icon'));
+    const cs = getComputedStyle(document.querySelector('#nav_settings [slot="active-icon"]'));
     return cs.webkitMaskImage || cs.maskImage || '';
   });
-  check(
-    activeNavMask.indexOf('settings-active') >= 0,
-    '底栏：选中设置使用 Material Symbols filled 图标',
-    activeNavMask
-  );
+  check(activeNavMask.indexOf('settings-') >= 0, '底栏：设置 tab 使用统一图标', activeNavMask);
   check(
     (await page.locator('#page_settings [data-field="current_node"]').count()) === 1,
     '设置：电流采样节点行'
@@ -2366,7 +1945,7 @@ try {
     '设置：daemon 待重启提示行'
   );
   check(
-    (await page.locator('#page_settings [data-field="daemon"]').innerText()).includes('restart'),
+    (await page.locator('#page_settings [data-field="daemon"]').innerText()).includes('reboot'),
     '设置：daemon 待重启文案'
   );
   check(
@@ -2383,34 +1962,16 @@ try {
     '设置：不再显示设计容量入口'
   );
   check(
-    (await page.locator('#page_settings .export-actions button').count()) === 3,
+    (await page
+      .locator('#page_settings .export-actions :is(md-outlined-button, md-filled-tonal-button)')
+      .count()) === 3,
     '设置：CSV/JSON/SQLite 三个导出动作'
   );
-  const exportStyles = await page.evaluate(() => {
-    const csv = document.querySelector('#export-csv');
-    const db = document.querySelector('#export-db');
-    const cs = getComputedStyle(csv);
-    const ds = getComputedStyle(db);
-    return {
-      csvHeight: Math.round(csv.getBoundingClientRect().height),
-      csvBg: cs.backgroundColor,
-      csvRadius: cs.borderRadius,
-      dbWidth: Math.round(db.getBoundingClientRect().width),
-      csvWidth: Math.round(csv.getBoundingClientRect().width),
-      dbBg: ds.backgroundColor,
-    };
-  });
   check(
-    exportStyles.csvHeight >= 44 &&
-      exportStyles.csvBg !== 'rgba(0, 0, 0, 0)' &&
-      exportStyles.csvRadius.includes('12px'),
-    '设置：导出按钮为 44px 圆角动作按钮',
-    JSON.stringify(exportStyles)
-  );
-  check(
-    exportStyles.dbWidth > exportStyles.csvWidth * 1.5 && exportStyles.dbBg !== exportStyles.csvBg,
-    '设置：SQLite 快照独占一行并使用强调色',
-    JSON.stringify(exportStyles)
+    (await page
+      .locator('md-outlined-button#export-csv, md-outlined-button#export-json')
+      .count()) === 2 && (await page.locator('md-filled-tonal-button#export-db').count()) === 1,
+    '设置：导出使用 Material Web 描边和色调按钮'
   );
   await page.locator('#export-csv').scrollIntoViewIfNeeded();
   await shotNoScroll(page, 'settings-export.png');
@@ -2435,7 +1996,11 @@ try {
   );
   check((await page.locator('#page_settings #diag').count()) === 1, '设置：诊断复制按钮');
   await page.locator('#sample-power').click();
-  await page.getByText('No power rail data available', { exact: true }).waitFor();
+  await page
+    .getByText('No power rail data — this needs a Pixel on Android 15+ with ODPM support', {
+      exact: true,
+    })
+    .waitFor();
   check((await page.locator('.power-rails').count()) === 0, '设置：无电源轨数据时省略读数');
   await page.evaluate(() => {
     window.__powerRails = [
@@ -2445,7 +2010,7 @@ try {
   await page.locator('#sample-power').click();
   await page.locator('.power-rails').getByText('CPU · S2M_VDD_CPUCL2').waitFor();
   check(
-    (await page.locator('.power-rails dd').innerText()) === '12.345 mJ · 2.00 s' &&
+    (await page.locator('.power-rails dd').innerText()) === '12.345 mJ over 2.00 s' &&
       (await page.evaluate(
         () => window.__crCommands.filter((cmd) => cmd.includes('batteryd power')).length
       )) === 2,
@@ -2470,34 +2035,98 @@ try {
   );
   const about = page.locator('[data-section="about"]');
   check(
-    (await about.locator('.about-hero').isVisible()) && !(await about.locator('summary').count()),
+    (await about.locator('.about-hero').isVisible()) &&
+      !(await about.locator('md-list-item[type=button]').count()),
     '设置：关于品牌卡常驻，无折叠控件'
   );
-  check(
-    (await page.locator('[data-section="data"] summary').innerText()) === 'App data',
-    '设置：软件数据英文标题'
-  );
+  check((await dataControl.innerText()).trim() === 'App data', '设置：软件数据英文标题');
   check(
     (await page.locator('#page_settings .about-name').innerText()) === 'ChargingRecord Evolution',
     '设置：关于卡使用完整品牌名'
   );
   check(
-    (await page.locator('#page_settings .about-chip').count()) === 2,
-    '设置：关于通道/版本胶囊'
+    (await page.locator('#page_settings .about-chips').count()) === 0,
+    '设置：关于卡不再重复版本/通道小字'
   );
   check(
     (await page.locator('#page_settings [data-field="version"]').innerText()).includes('1.4.0'),
     '设置：关于版本信息'
   );
-  await page.locator('#theme_seg .seg-btn').nth(1).click();
+  await selectOption(page, 'theme_seg', 'light');
   await page.waitForFunction(() => document.documentElement.getAttribute('data-theme') === 'light');
   check(true, '设置：切换浅色主题');
-  await page.locator('#theme_seg .seg-btn').nth(2).click();
+  const lightSurface = await cardSurface(page);
+  check(
+    lightSurface.shadow !== 'none' && !lightSurface.outlined,
+    '卡片：浅色主题用一级阴影承托，不画描边',
+    JSON.stringify(lightSurface)
+  );
+  await selectOption(page, 'theme_seg', 'dark');
   await page.waitForFunction(() => document.documentElement.getAttribute('data-theme') === 'dark');
   check(true, '设置：切换深色主题');
+  const darkSurface = await cardSurface(page);
+  check(
+    darkSurface.shadow === 'none' && !darkSurface.outlined,
+    '卡片：深色主题靠表面色阶区分，不画阴影与描边',
+    JSON.stringify(darkSurface)
+  );
+  // 卡片阴影画在内部 md-elevation 子元素上：卡片自身或任一祖先的 paint containment
+  // 都会把它裁掉（浅色下表现为「有的卡有阴影、有的没有」），这里守住这条回归。
+  const paintedOver = await page.evaluate(() => {
+    const clips = (node) => {
+      const style = getComputedStyle(node);
+      return (
+        style.contentVisibility === 'auto' ||
+        style.contentVisibility === 'hidden' ||
+        /paint|strict|content/.test(style.contain)
+      );
+    };
+    const bad = [];
+    for (const card of document.querySelectorAll('#app md-outlined-card')) {
+      if (clips(card)) bad.push('self:' + card.className);
+      for (
+        let node = card.parentElement;
+        node && node !== document.documentElement;
+        node = node.parentElement
+      ) {
+        if (clips(node)) bad.push(node.className || node.tagName);
+      }
+    }
+    return [...new Set(bad)];
+  });
+  check(
+    paintedOver.length === 0,
+    '卡片：卡片与其祖先都不使用会裁掉阴影的 containment',
+    JSON.stringify(paintedOver.slice(0, 4))
+  );
+
+  check(
+    (await page.locator('md-outlined-select#theme_seg').count()) === 1 &&
+      (await page.locator('md-outlined-card[data-section="data"]').count()) === 1 &&
+      (await page.locator('#settings-content-data').isVisible()),
+    '设置：使用 Material Web 选择器与官方卡片，切换深浅色后保留展开状态'
+  );
+  const officialShapes = await page.evaluate(() => {
+    const reference = document.createElement('md-outlined-card');
+    reference.hidden = true;
+    document.body.append(reference);
+    const expected = getComputedStyle(reference).borderRadius;
+    const panels = Array.from(document.querySelectorAll('#app md-outlined-card'));
+    const inherited =
+      panels.length > 10 &&
+      panels.every((panel) => getComputedStyle(panel).borderRadius === expected);
+    reference.remove();
+    return { inherited, expected, count: panels.length };
+  });
+  check(
+    officialShapes.inherited,
+    '卡片：四页使用 Material Web 默认圆角',
+    JSON.stringify(officialShapes)
+  );
+  await shotView(page, 'settings-md3.png');
 
   // 宿主取色：切到第 4 档 Material You，data-theme=my + 宿主调色板变量生效。
-  await page.locator('#theme_seg .seg-btn').nth(3).click();
+  await selectOption(page, 'theme_seg', 'my');
   await page.waitForFunction(() => document.documentElement.getAttribute('data-theme') === 'my');
   const myBg = await page.evaluate(() =>
     getComputedStyle(document.documentElement).getPropertyValue('--bg').trim()
@@ -2512,80 +2141,29 @@ try {
       '#f4fbfb',
     '设置：取色主题色同步宿主背景'
   );
-  // 选中段必须用 M3 secondaryContainer/onSecondaryContainer：surfaceContainer
-  // 当选中底色时在浅色板上与背景太接近（实测看起来像没选中）。
-  const segSel = await page.evaluate(() => {
-    const el = document.querySelector('#theme_seg .seg-btn.is-active');
-    const cs = getComputedStyle(el);
-    return { bg: cs.backgroundColor, fg: cs.color };
-  });
   check(
-    segSel.bg === 'rgb(204, 232, 234)',
-    '设置：取色选中段 background=secondaryContainer',
-    segSel.bg
+    (await page.locator('#theme_seg').evaluate((el) => el.value)) === 'my',
+    '设置：Material Web 选择器显示取色档'
   );
-  check(segSel.fg === 'rgb(5, 31, 33)', '设置：取色选中段 color=onSecondaryContainer', segSel.fg);
   await shotView(page, 'my-light-settings.png');
-
-  // 传统底栏在取色模式下必须是 M3 Navigation bar 角色：
-  // 容器 surfaceContainer、激活指示器 secondaryContainer 64×32dp。
-  await page.locator('#bar_mode_seg .seg-btn').nth(1).click();
-  await page.waitForFunction(() => document.documentElement.getAttribute('data-bar') === 'classic');
-  const myClassic = await page.evaluate(() => {
-    const dock = document.querySelector('.dock');
-    const active = document.querySelector('.navitem.is-active');
-    const indicator = document.querySelector('#dockInd');
-    const before = getComputedStyle(indicator, '::before');
-    const ir = indicator.getBoundingClientRect();
-    const icon = active.querySelector('.icon').getBoundingClientRect();
-    const label = active.querySelector('span:last-child').getBoundingClientRect();
-    return {
-      dockBg: getComputedStyle(dock).backgroundColor,
-      indBg: before.backgroundColor,
-      indW: before.width,
-      indH: before.height,
-      pillTop: ir.top + parseFloat(before.top),
-      pillH: parseFloat(before.height),
-      iconTop: icon.top,
-      labelTop: label.top,
-    };
-  });
+  const myNav = await navStyle(page);
   check(
-    myClassic.dockBg === 'rgb(232, 240, 240)',
-    '底栏：取色容器=surfaceContainer',
-    myClassic.dockBg
+    myNav.background === 'rgb(232, 240, 240)',
+    '底栏：取色容器使用 surfaceContainer',
+    myNav.background
   );
   check(
-    myClassic.indBg === 'rgb(204, 232, 234)',
-    '底栏：取色激活指示器=secondaryContainer',
-    myClassic.indBg
-  );
-  check(
-    myClassic.indW === '64px' && myClassic.indH === '32px',
-    '底栏：M3 激活指示器 64×32',
-    `${myClassic.indW}×${myClassic.indH}`
-  );
-  check(
-    Math.abs(myClassic.pillTop - (myClassic.iconTop - 4)) <= 1,
-    '底栏：指示器与图标垂直居中',
-    `pill=${myClassic.pillTop} icon=${myClassic.iconTop}`
-  );
-  check(
-    Math.abs(myClassic.labelTop - (myClassic.pillTop + myClassic.pillH + 4)) <= 1,
-    '底栏：label 距指示器底 4dp',
-    `label=${myClassic.labelTop} pillBottom=${myClassic.pillTop + myClassic.pillH}`
+    myNav.indicator === 'rgb(204, 232, 234)',
+    '底栏：取色指示器使用 secondaryContainer',
+    myNav.indicator
   );
   await shotView(page, 'my-light-classic.png');
-  await page.locator('#bar_mode_seg .seg-btn').nth(0).click();
-  await page.waitForFunction(
-    () => document.documentElement.getAttribute('data-bar') === 'floating'
-  );
 
-  await page.locator('#theme_seg .seg-btn').nth(2).click();
+  await selectOption(page, 'theme_seg', 'dark');
   await page.waitForFunction(() => document.documentElement.getAttribute('data-theme') === 'dark');
   check(true, '设置：取色后切回深色');
 
-  await page.locator('#accent_seg .seg-btn').nth(1).click();
+  await selectOption(page, 'accent_seg', 'blue');
   await page.waitForFunction(() => document.documentElement.dataset.accent === 'blue');
   const accentTokens = () =>
     page.evaluate(() => {
@@ -2596,13 +2174,12 @@ try {
           css.getPropertyValue(key).trim(),
         ])
       );
-      tokens.indicator = getComputedStyle(document.querySelector('#dockInd')).backgroundColor;
       return tokens;
     });
   const blue = await accentTokens();
   check(blue['--accent'] !== '#4ade80', '设置：蓝色预设应用到界面与图表', blue['--accent']);
-  await page.locator('#accent_seg .seg-btn').nth(3).click();
-  const hexInput = page.locator('#accent-hex');
+  await selectOption(page, 'accent_seg', 'custom');
+  const hexInput = page.locator('#accent-hex input');
   await hexInput.fill(' 3B82F6 ');
   await hexInput.press('Enter');
   check(
@@ -2612,7 +2189,7 @@ try {
   );
   await hexInput.fill('#nothex');
   await hexInput.press('Enter');
-  await page.locator('#accent-hex-error').waitFor();
+  await page.waitForFunction(() => document.querySelector('#accent-hex').error);
   check(
     (await page.evaluate(() => localStorage.getItem('cre_accent_color'))) === '#3b82f6',
     '设置：无效色号不覆盖已保存的颜色'
@@ -2620,19 +2197,18 @@ try {
   await page.locator('#accent-color').fill('#ffffff');
   check(
     (await hexInput.inputValue()) === '#FFFFFF' &&
-      (await page.locator('#accent-hex-error').count()) === 0,
+      !(await page.locator('#accent-hex').evaluate((el) => el.error)),
     '设置：取色器反向同步色号并清除错误'
   );
-  await page.locator('#font_seg .seg-btn').nth(1).click();
-  await page.locator('#theme_seg .seg-btn').nth(1).click();
+  await selectOption(page, 'font_seg', 'system');
+  await selectOption(page, 'theme_seg', 'light');
   await page.waitForFunction(() => document.documentElement.dataset.scheme === 'light');
   const custom = await accentTokens();
   check(
     custom['--accent'] !== '#ffffff' &&
       contrastRatio(custom['--accent'], custom['--card']) >= 4.5 &&
       contrastRatio(custom['--btn-fg'], custom['--btn']) >= 4.5 &&
-      contrastRatio(custom['--chart-dim'], custom['--card']) >= 1.8 &&
-      custom.indicator.endsWith(', 0.12)'),
+      contrastRatio(custom['--chart-dim'], custom['--card']) >= 1.8,
     '设置：自定义低对比色在浅色主题自动调整',
     JSON.stringify(custom)
   );
@@ -2646,7 +2222,7 @@ try {
     ),
     '设置：系统字体立即应用，字体和自定义颜色均保存'
   );
-  await page.locator('#theme_seg .seg-btn').nth(3).click();
+  await selectOption(page, 'theme_seg', 'my');
   await page.waitForFunction(() => document.documentElement.dataset.theme === 'my');
   const dynamicAccent = await accentTokens();
   check(
@@ -2655,116 +2231,74 @@ try {
     '设置：自定义强调色可叠加动态主题',
     dynamicAccent['--accent']
   );
-  await page.locator('#accent_seg .seg-btn').nth(0).click();
-  await page.locator('#font_seg .seg-btn').nth(0).click();
-  await page.locator('#theme_seg .seg-btn').nth(2).click();
+  await selectOption(page, 'accent_seg', 'default');
+  await selectOption(page, 'font_seg', 'default');
+  await selectOption(page, 'theme_seg', 'dark');
   await page.waitForFunction(() => document.documentElement.dataset.theme === 'dark');
   check((await accentTokens())['--accent'] === '#4ade80', '设置：恢复默认强调色');
 
   // 纯黑开关：仅在深色上把 --bg 压到 #000，关掉立即恢复。
-  await page.locator('#amoled_seg .seg-btn').nth(1).click();
+  await page.locator('#amoled_seg').click();
   await page.waitForFunction(() => document.documentElement.getAttribute('data-black') === '1');
   const amoledBg = await page.evaluate(() =>
     getComputedStyle(document.documentElement).getPropertyValue('--bg').trim()
   );
   check(amoledBg === '#000000', '设置：纯黑背景生效（--bg=#000）');
+  check((await cardSurface(page)).outlined, '卡片：纯黑模式卡面与背景几乎同色，恢复描边');
   check(
     (await page.evaluate(() => document.querySelector('meta[name="theme-color"]').content)) ===
       '#000000',
     '设置：纯黑主题色同步'
   );
-  await page.locator('#amoled_seg .seg-btn').nth(0).click();
+  await page.locator('#amoled_seg').click();
   await page.waitForFunction(() => document.documentElement.getAttribute('data-black') === '0');
   check(true, '设置：关闭纯黑背景');
 
-  // 传统底栏：M3 Navigation bar 规范（80dp 容器 / 24dp 图标 / 12sp label /
-  // 64×32dp 激活指示器）。内置主题沿用原配色 token。
-  await page.locator('#bar_mode_seg .seg-btn').nth(1).click();
-  await page.waitForFunction(() => document.documentElement.getAttribute('data-bar') === 'classic');
-  const classicDock = await page.locator('.dock-inner').boundingBox();
-  const startX = classicDock.x + classicDock.width * 0.86;
-  const startY = classicDock.y + 26;
-  await page.mouse.move(startX, startY);
-  await page.mouse.down();
-  await page.mouse.move(startX - classicDock.width * 0.16, startY, { steps: 5 });
-  const classicDrag = await page.evaluate(() => {
-    const app = document.querySelector('#app');
-    const indicator = document.querySelector('#dockInd');
-    return {
-      page: app.scrollLeft / app.clientWidth,
-      dock:
-        new DOMMatrixReadOnly(getComputedStyle(indicator).transform).m41 / indicator.offsetWidth,
-      nav: document.querySelector('.navitem.is-active').id,
+  // localStorage 不可用（隐私模式/配额）：偏好写不进去时给一次 role=status 回执，
+  // 恢复写入后回执消失。
+  await page.evaluate(() => {
+    window.__origSetItem = Storage.prototype.setItem;
+    Storage.prototype.setItem = function () {
+      throw new Error('quota');
     };
   });
+  await page.locator('#amoled_seg').click();
+  await page.waitForSelector('#page_settings .set-notice[role="status"]', { timeout: 5000 });
   check(
-    classicDrag.page < 2.5 &&
-      classicDrag.page > 2.2 &&
-      Math.abs(classicDrag.page - classicDrag.dock) < 0.03 &&
-      classicDrag.nav === 'nav_history',
-    '底栏：传统模式指示器随横滑进度移动',
-    JSON.stringify(classicDrag)
+    (await page.locator('#page_settings .set-notice[role="status"]').innerText()).length > 0,
+    '设置：偏好写入失败时给出回执'
   );
-  await page.mouse.move(startX, startY, { steps: 5 });
-  await page.mouse.up();
-  await page.waitForFunction(() => document.querySelector('#app').style.scrollSnapType === '');
-  const classic = await page.evaluate(() => {
-    const dock = document.querySelector('.dock');
-    const inner = document.querySelector('.dock-inner');
-    const active = document.querySelector('.navitem.is-active');
-    const indicator = document.querySelector('#dockInd');
-    const before = getComputedStyle(indicator, '::before');
-    const ir = indicator.getBoundingClientRect();
-    const icon = active.querySelector('.icon').getBoundingClientRect();
-    const label = active.querySelector('span:last-child').getBoundingClientRect();
-    return {
-      dockBg: getComputedStyle(dock).backgroundColor,
-      h: Math.round(inner.getBoundingClientRect().height),
-      icon: getComputedStyle(active.querySelector('.icon')).width,
-      label: getComputedStyle(active.querySelector('span:last-child')).fontSize,
-      indW: before.width,
-      indH: before.height,
-      indRadius: before.borderRadius,
-      indBg: before.backgroundColor,
-      pillTop: ir.top + parseFloat(before.top),
-      iconTop: icon.top,
-      labelTop: label.top,
-    };
+  await page.evaluate(() => {
+    Storage.prototype.setItem = window.__origSetItem;
   });
-  check(classic.dockBg === 'rgb(21, 26, 35)', '底栏：传统模式容器背景', classic.dockBg);
-  check(classic.h === 80, '底栏：M3 高度 80dp', String(classic.h));
-  check(classic.icon === '24px', '底栏：图标 24dp', classic.icon);
-  check(classic.label === '12px', '底栏：label 12sp', classic.label);
+  await page.locator('#amoled_seg').click();
+  await page.waitForFunction(() => !document.querySelector('#page_settings .set-notice'), null, {
+    timeout: 5000,
+  });
+  check(true, '设置：偏好写入恢复后清除回执');
+
+  const classic = await navStyle(page);
   check(
-    classic.indW === '64px' && classic.indH === '32px' && classic.indRadius === '999px',
-    '底栏：M3 激活指示器 64×32 全圆角',
-    `${classic.indW}×${classic.indH} r=${classic.indRadius}`
-  );
-  check(classic.indBg !== 'rgba(0, 0, 0, 0)', '底栏：激活指示器有底色', classic.indBg);
-  check(
-    Math.abs(classic.pillTop - (classic.iconTop - 4)) <= 1,
-    '底栏：指示器与图标垂直居中',
-    `pill=${classic.pillTop} icon=${classic.iconTop}`
-  );
-  check(
-    Math.abs(classic.labelTop - (classic.pillTop + parseFloat(classic.indH) + 4)) <= 1,
-    '底栏：label 距指示器底 4dp',
-    `label=${classic.labelTop} pillBottom=${classic.pillTop + parseFloat(classic.indH)}`
+    classic.height === 80 &&
+      classic.iconSize === '24px' &&
+      classic.labelSize === '12px' &&
+      Math.abs(classic.indicatorWidth - 64) < 1 &&
+      Math.abs(classic.indicatorHeight - 32) < 1,
+    '底栏：Material Web 使用默认高度、图标、文字和指示器尺寸',
+    JSON.stringify(classic)
   );
   await shotView(page, 'classic-bar.png');
-  await page.locator('#bar_mode_seg .seg-btn').nth(0).click();
-  await page.waitForFunction(
-    () => document.documentElement.getAttribute('data-bar') === 'floating'
-  );
 
-  await page.locator('#lang_seg .seg-btn').nth(0).click();
+  await selectOption(page, 'lang_seg', 'zh');
   await page.waitForFunction(() => document.documentElement.lang === 'zh-CN');
   check(
     (await page.locator('#page_settings .settings-title').first().innerText()) === '外观',
     '设置：切换中文'
   );
   check(
-    (await page.locator('#page_settings [data-field="daemon"]').innerText()).includes('重启后生效'),
+    (await page.locator('#page_settings [data-field="daemon"]').innerText()).includes(
+      '重启手机后生效'
+    ),
     '设置：daemon 待重启中文文案'
   );
   check(
@@ -2793,6 +2327,27 @@ try {
     await page.evaluate(() => window.__crCommands.some((c) => c.indexOf('batteryd once') >= 0)),
     '设置：切换语言后刷新模块描述'
   );
+  // 写 data/lang 失败（只读 data 目录）：语言已切换，但模块描述没跟上，必须就地提示。
+  await page.evaluate(() => {
+    window.__crLangFail = true;
+  });
+  await selectOption(page, 'lang_seg', 'en');
+  await page.waitForFunction(() => document.getElementById('lang_seg')?.error === true, null, {
+    timeout: 5000,
+  });
+  check(
+    await page.locator('#lang_seg').evaluate((el) => !!el.error && (el.errorText || '').length > 0),
+    '设置：语言写入失败时给出错误提示'
+  );
+  await page.evaluate(() => {
+    window.__crLangFail = false;
+  });
+  await selectOption(page, 'lang_seg', 'zh');
+  await page.waitForFunction(() => document.documentElement.lang === 'zh-CN');
+  await page.waitForFunction(() => document.getElementById('lang_seg')?.error === false, null, {
+    timeout: 5000,
+  });
+  check(true, '设置：语言写入恢复后清除错误');
   await toggleSettingsGroup(page, 'data');
   await shot(page, 'settings.png');
   await toggleSettingsGroup(page, 'data');
@@ -2831,7 +2386,7 @@ try {
   // 中文文案：重新激活历史页后切回记录视图，校验温度单位空格与记录数文案
   await page.click('#nav_history');
   await page.waitForSelector('#page_history.is-active');
-  await page.locator('#hist_mode_seg .seg-btn').nth(0).click();
+  await page.locator('#hist_mode_seg md-outlined-segmented-button').nth(0).click();
   await page.waitForSelector('#page_history .tl-item', { timeout: 15000 });
   // content-visibility 会跳过离屏条目，innerText 可能为空；用 textContent 断言文案。
   const zhSub = await page.locator('#page_history .tl-sub').first().textContent();
@@ -2843,6 +2398,7 @@ try {
     zhCounts.join(',')
   );
 
+  const sessions = SMOKE_DATA.trends.sessions.filter((session) => session.valid);
   const batterySwitch = sessions[2].start_ts - 1;
   const oldSessionID = `${sessions[1].start_ts}-${sessions[1].end_ts}`;
   const newSessionID = `${sessions[2].start_ts}-${sessions[2].end_ts}`;
@@ -2863,7 +2419,7 @@ try {
   await page.click('#nav_settings');
   await page.waitForSelector('#page_settings.is-active');
   await page.click('#refresh');
-  await page.waitForSelector('#refresh:enabled');
+  await page.waitForSelector('#refresh:not([disabled])');
   await page.click('#nav_health');
   await page.waitForSelector('#page_health.is-active');
   const switchedHealth = page.locator('#page_health');
@@ -2876,7 +2432,7 @@ try {
   await page.click('#nav_history');
   await page.waitForSelector('#page_history.is-active');
   check(
-    (await page.locator('#page_history .tl-item').filter({ hasText: '4510 mAh' }).count()) === 1,
+    (await page.locator('#page_history .tl-item').filter({ hasText: '4,510 mAh' }).count()) === 1,
     '换电池：历史仍保留旧会话'
   );
   await page.evaluate(
@@ -2894,14 +2450,17 @@ try {
   await page.click('#nav_settings');
   await page.waitForSelector('#page_settings.is-active');
   await page.click('#refresh');
-  await page.waitForSelector('#refresh:enabled');
+  await page.waitForSelector('#refresh:not([disabled])');
   await page.click('#nav_health');
   await page.waitForSelector('#page_health.is-active');
   await switchedHealth.locator('.health-evidence-source').waitFor();
-  await switchedHealth.locator('.health-versions summary').press('Enter');
+  await switchedHealth.locator('.health-versions md-list-item[type=button] button').press('Enter');
   check(
     (await switchedHealth.locator('.health-version-list').innerText()).includes('#2') &&
-      (await switchedHealth.locator('.health-evidence button').count()) === 0,
+      (await switchedHealth
+        .locator('.health-evidence')
+        .getByRole('button', { name: '查看对应会话' })
+        .count()) === 0,
     '换电池：证据依据展示新档案版本且无会话按钮'
   );
 
@@ -2930,32 +2489,18 @@ try {
     '设置：深色取色主题色同步'
   );
   await shotView(page, 'my-dark-settings.png');
-  await page.locator('#bar_mode_seg .seg-btn').nth(1).click();
-  await page.waitForFunction(() => document.documentElement.getAttribute('data-bar') === 'classic');
-  const myDarkClassic = await page.evaluate(() => {
-    const dock = document.querySelector('.dock');
-    const before = getComputedStyle(document.querySelector('#dockInd'), '::before');
-    return {
-      dockBg: getComputedStyle(dock).backgroundColor,
-      indBg: before.backgroundColor,
-      bgImage: getComputedStyle(dock).backgroundImage,
-    };
-  });
+  const myDarkNav = await navStyle(page);
   check(
-    myDarkClassic.dockBg === 'rgb(29, 32, 36)',
-    '底栏：深色取色容器=surfaceContainer',
-    myDarkClassic.dockBg
+    myDarkNav.background === 'rgb(29, 32, 36)',
+    '底栏：深色取色容器使用 surfaceContainer',
+    myDarkNav.background
   );
   check(
-    myDarkClassic.indBg === 'rgb(63, 71, 89)',
-    '底栏：深色取色激活指示器=secondaryContainer',
-    myDarkClassic.indBg
+    myDarkNav.indicator === 'rgb(63, 71, 89)',
+    '底栏：深色取色指示器使用 secondaryContainer',
+    myDarkNav.indicator
   );
   await shotView(page, 'my-dark-classic.png');
-  await page.locator('#bar_mode_seg .seg-btn').nth(0).click();
-  await page.waitForFunction(
-    () => document.documentElement.getAttribute('data-bar') === 'floating'
-  );
   await page.request.get(base + '/__colors/light');
 
   // Monochrome 调色板（issue #13）：宿主 --tertiary 纯黑、--secondary 深灰，按角色
@@ -2970,7 +2515,7 @@ try {
   await page.waitForFunction(() => document.documentElement.getAttribute('data-theme') === 'my');
   await page.click('#nav_history');
   await page.waitForSelector('#page_history.is-active');
-  await page.locator('#hist_mode_seg .seg-btn').nth(1).click();
+  await page.locator('#hist_mode_seg md-outlined-segmented-button').nth(1).click();
   await page.waitForSelector('#page_history .trend-wrap', { timeout: 15000 });
   await page.waitForFunction(() => {
     const hero = document.querySelectorAll('#page_history .trend-hero')[2];
@@ -3084,7 +2629,7 @@ try {
   await page.click('#nav_settings');
   await page.waitForSelector('#page_settings.is-active');
   await page.waitForFunction(
-    () => document.querySelectorAll('#theme_seg .seg-btn').length === 3,
+    () => document.querySelectorAll('#theme_seg md-select-option').length === 3,
     null,
     { timeout: 10000 }
   );
@@ -3106,7 +2651,6 @@ try {
     await narrow.addInitScript(HOST_STUB(SMOKE_DATA));
     await narrow.addInitScript((language) => {
       localStorage.setItem('cre_lang', language);
-      localStorage.setItem('cre_barmode', language === 'en' ? 'pill' : 'classic');
     }, lang);
     const narrowPage = await narrow.newPage();
     await narrowPage.goto(base + '/', { waitUntil: 'domcontentloaded' });
@@ -3119,22 +2663,24 @@ try {
     });
     check(narrowChargeFits, `概览：${lang} 320px 不截断充满预估`);
     const overviewTab = narrowPage.locator('#nav_overview');
-    await narrowPage.keyboard.press('Tab');
-    await narrowPage.keyboard.press('Tab');
+    for (let attempt = 0; attempt < 20; attempt++) {
+      await narrowPage.keyboard.press('Tab');
+      if (await overviewTab.evaluate((el) => el === document.activeElement)) break;
+    }
     check(
       await overviewTab.evaluate(
         (el) =>
           document.activeElement === el &&
-          getComputedStyle(el).outlineStyle === 'solid' &&
+          el.shadowRoot.activeElement?.matches(':focus-visible') &&
           document.querySelector('#app').scrollLeft === 0
       ),
       `导航：${lang} Tab 跳过屏外页面且焦点可见`
     );
-    await overviewTab.press('ArrowRight');
+    await overviewTab.locator('[role=tab]').press('ArrowRight');
     await narrowPage.waitForSelector('#page_health.is-active');
     check(
-      (await narrowPage.locator('#nav_health').getAttribute('aria-selected')) === 'true' &&
-        (await narrowPage.locator('section[role="tabpanel"][inert]').count()) === 3,
+      (await narrowPage.locator('#nav_health [role=tab]').getAttribute('aria-selected')) ===
+        'true' && (await narrowPage.locator('section[role="tabpanel"][inert]').count()) === 3,
       `导航：${lang} 方向键切页，只有当前页可聚焦`
     );
     await narrowPage.evaluate(() => {
@@ -3171,24 +2717,25 @@ try {
     const observations = narrowPage.locator('#page_health .health-adv-row');
     for (const [index, source] of explainLabels.entries()) {
       const row = observations.nth(index);
-      await row.locator('summary').press('Enter');
+      await row.locator('md-list-item[type=button] button').press('Enter');
       check(
-        (await row.evaluate((el) => el.open)) &&
+        (await row.evaluate((el) => el.dataset.expanded === 'true')) &&
           (await row.locator('.health-adv-reference').innerText()).includes(source),
         `健康：${lang} 高级观测第 ${index + 1} 项可键盘展开且标注文献`
       );
-      if (index < 3) await row.locator('summary').press('Enter');
+      if (index < 3) await row.locator('md-list-item[type=button] button').press('Enter');
     }
     await observations.last().evaluate((el) => el.scrollIntoView({ block: 'center' }));
     await shotNoScroll(narrowPage, `health-explainer-${lang}.png`);
     await narrowPage.click('#nav_settings');
     await narrowPage.waitForSelector('#page_settings.is-active');
     check(
-      (await narrowPage.locator('[data-section="data"] summary').innerText()) ===
-        (lang === 'en' ? 'App data' : '软件数据'),
+      (
+        await narrowPage.locator('[data-section="data"] > md-list-item[type=button]').innerText()
+      ).trim() === (lang === 'en' ? 'App data' : '软件数据'),
       `设置：${lang} 软件数据标题`
     );
-    await narrowPage.locator('[data-section="device"] summary').press('Enter');
+    await toggleSettingsGroup(narrowPage, 'device');
     const featureLayout = await narrowPage.locator('.set-feature-list').evaluate((list) => {
       const edge = list.getBoundingClientRect().right;
       return (
@@ -3214,7 +2761,7 @@ try {
     await shotNoScroll(narrowPage, `settings-device-narrow-${lang}.png`);
     await narrowPage.click('#nav_history');
     await narrowPage.waitForSelector('#page_history.is-active');
-    await narrowPage.locator('#hist_mode_seg .seg-btn').nth(1).click();
+    await narrowPage.locator('#hist_mode_seg md-outlined-segmented-button').nth(1).click();
     const capChart = narrowPage.locator('.trend-hero').first();
     const nextChart = narrowPage.locator('.trend-hero').nth(1);
     const chartPosition = (el) => el.offsetTop;
@@ -3225,7 +2772,7 @@ try {
       return narrowPage.waitForFunction(
         () => {
           const chart = document.querySelector('#page_history .trend-hero');
-          if (chart?.querySelector('.trend-evidence:enabled')) return true;
+          if (chart?.querySelector('.trend-evidence:not([disabled])')) return true;
           chart
             ?.querySelector('.chart circle.pt[data-i]:not([data-rej])')
             ?.dispatchEvent(new MouseEvent('click', { bubbles: true }));
@@ -3265,102 +2812,69 @@ try {
     }
     await rejected.click();
     await capChart.locator('.chart circle.pt[data-rej="1"]').first().waitFor({ state: 'detached' });
-    await capChart.locator('.trend-evidence:disabled').waitFor({ state: 'attached' });
+    await capChart.locator('.trend-evidence[disabled]').waitFor({ state: 'attached' });
     await selectAcceptedEvidence();
-    const evidenceButton = capChart.locator('.trend-evidence:enabled');
+    const evidenceButton = capChart.locator('.trend-evidence:not([disabled])');
     const evidenceStyle = await evidenceButton.evaluate((el) => {
-      const css = getComputedStyle(el);
+      const touch = el.shadowRoot.querySelector('.touch');
       return {
-        border: css.borderTopWidth,
-        radius: css.borderTopLeftRadius,
-        height: el.offsetHeight,
+        upstream: el.localName === 'md-outlined-button',
+        height: touch.getBoundingClientRect().height,
         fits: el.scrollWidth <= el.clientWidth,
       };
     });
     check(
-      evidenceStyle.border === '1px' &&
-        parseFloat(evidenceStyle.radius) > 0 &&
-        evidenceStyle.height >= 44 &&
-        evidenceStyle.fits,
-      '历史：查看对应会话使用 WebUI 按钮样式和触控尺寸'
+      evidenceStyle.upstream && evidenceStyle.height >= 44 && evidenceStyle.fits,
+      `历史：${lang} 关联会话使用官方描边按钮及触控区`,
+      JSON.stringify(evidenceStyle)
     );
     await evidenceButton.dispatchEvent('click');
-    const session = narrowPage.getByRole('dialog', {
-      name: lang === 'en' ? 'Session curves' : '会话曲线',
-    });
-    await session.getByRole('slider').waitFor();
+    const session = narrowPage.locator('md-dialog.sd-sheet[open]');
+    await session.locator('md-slider.sd-scrubber input').waitFor();
     check(
       (await session.locator('.sd-screen-summary').innerText()) ===
         (lang === 'en' ? 'On 45 s · Not covered 15 s' : '亮屏 45 秒 · 未覆盖 15 秒'),
       `会话：${lang} 屏幕覆盖范围使用当前语言显示`
     );
     const sheetStyle = await session.evaluate((el) => ({
-      width: el.clientWidth,
       viewport: document.documentElement.clientWidth,
-      radius: getComputedStyle(el).borderTopLeftRadius,
-      alignment: getComputedStyle(el.querySelector('.sd-heading')).textAlign,
-      close: el.querySelector('.sd-close').clientWidth,
-      grip: getComputedStyle(el.querySelector('.sd-grip'), '::before').width,
-      overflow:
+      width: el.shadowRoot.querySelector('dialog').getBoundingClientRect().width,
+      scrollOverflow:
         el.querySelector('.sd-scroll').scrollWidth > el.querySelector('.sd-scroll').clientWidth,
     }));
     check(
-      sheetStyle.width === sheetStyle.viewport &&
-        sheetStyle.radius === (lang === 'en' ? '32px' : '28px') &&
-        sheetStyle.close === 48 &&
-        sheetStyle.grip === '32px' &&
-        !sheetStyle.overflow &&
-        sheetStyle.alignment === (lang === 'en' ? 'center' : 'start'),
-      `会话：${lang} 320px ${lang === 'en' ? 'Miuix' : 'Material 3'} 面板规格`,
+      sheetStyle.width <= sheetStyle.viewport &&
+        !sheetStyle.scrollOverflow &&
+        (await narrowPage.locator('md-dialog.sd-sheet').count()) === 1,
+      `会话：${lang} 320px Material Web 对话框无溢出`,
       JSON.stringify(sheetStyle)
     );
-    const cardRadii = await narrowPage.evaluate(() => {
-      const sameRadius = (selector, radius) => {
-        const cards = [...document.querySelectorAll(selector)];
-        return (
-          cards.length > 0 && cards.every((card) => getComputedStyle(card).borderRadius === radius)
-        );
-      };
-      const classic = document.documentElement.dataset.bar === 'classic';
-      const radius = classic ? '12px' : '16px';
-      const facts = document.querySelector('.health-evidence-meta');
+    // 全局 `*{margin:0;padding:0}` 会压过 md-dialog 的 ::slotted 内边距；
+    // 槽位元素必须自己补回来，否则内容贴边、右侧读数被圆角裁掉。
+    const sheetPadding = await session.evaluate((el) => {
+      const dialog = el.shadowRoot.querySelector('dialog').getBoundingClientRect();
+      const toolbar = el.querySelector('.sd-toolbar');
+      const scroll = el.querySelector('.sd-scroll');
+      const close = el.querySelector('.sd-close').getBoundingClientRect();
       return {
-        overview: sameRadius('#page_overview .hero, #page_overview .charge-card', radius),
-        health: sameRadius('#page_health .health-card', radius),
-        evidence:
-          getComputedStyle(facts).display === (classic ? 'block' : 'grid') &&
-          getComputedStyle(facts.firstElementChild).borderTopWidth === (classic ? '1px' : '0px'),
-        history: sameRadius('#page_history .hist-stat, #page_history .trend-hero', radius),
-        settings:
-          sameRadius('.settings-section > .set-group, .settings-details.set-group', radius) &&
-          sameRadius('.settings-details[open] > .set-group', '0px'),
-        session: sameRadius('.sd-chart, .sd-screen-panel', radius),
+        toolbar: getComputedStyle(toolbar).paddingLeft,
+        scroll: getComputedStyle(scroll).paddingLeft,
+        closeRightGap: Math.round(dialog.right - close.right),
       };
     });
     check(
-      Object.values(cardRadii).every(Boolean),
-      `卡片：${lang} 四页和会话圆角统一`,
-      JSON.stringify(cardRadii)
+      sheetPadding.toolbar === '24px' &&
+        sheetPadding.scroll === '24px' &&
+        sheetPadding.closeRightGap >= 16,
+      `会话：${lang} 对话框槽位内边距与关闭按钮贴右`,
+      JSON.stringify(sheetPadding)
     );
-    const slider = session.getByRole('slider');
+    const slider = session.locator('md-slider.sd-scrubber input');
     await slider.press('ArrowLeft');
-    const sliderStyle = await slider.evaluate((el) => {
-      const style = getComputedStyle(el);
-      return {
-        track: style.getPropertyValue('--track-height').trim(),
-        thumb: style.getPropertyValue('--thumb-height').trim(),
-        target: el.getBoundingClientRect().height,
-      };
-    });
-    check(
-      sliderStyle.track === (lang === 'en' ? '8px' : '12px') &&
-        sliderStyle.thumb === (lang === 'en' ? '20px' : '26px') &&
-        sliderStyle.target >= 48 &&
-        (await slider.inputValue()) === '3',
-      `会话：${lang} 320px 时间滑条样式、触控目标与键盘操作`,
-      JSON.stringify(sliderStyle)
-    );
-    await session.screenshot({ path: join(SHOTS, `session-curves-narrow-${lang}.png`) });
+    check((await slider.inputValue()) === '3', `会话：${lang} 官方采样滑块支持键盘操作`);
+    await session
+      .locator('dialog')
+      .screenshot({ path: join(SHOTS, `session-curves-narrow-${lang}.png`) });
     await session.locator('.sd-close').click();
     await session.waitFor({ state: 'hidden' });
     await narrow.close();

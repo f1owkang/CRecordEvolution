@@ -1,11 +1,11 @@
 import { describe, expect, it } from 'vitest';
 import { translate } from '../i18n.js';
-import { toTimelineRow } from './timeline.jsx';
+import { toTimelineRow } from './timelineModel.js';
 
 const t = (key, vars) => translate('zh', key, vars);
 
 describe('toTimelineRow 记录行', () => {
-  it('有效充电会话：参与估算并给出容量/温度/时长副指标', () => {
+  it('有效充电会话：采信并给出容量/温度/时长副指标', () => {
     const row = toTimelineRow(
       {
         kind: 'charge',
@@ -25,10 +25,10 @@ describe('toTimelineRow 记录行', () => {
     );
     expect(row.title).toBe('充电会话');
     expect(row.primary).toBe('电量 20% → 80%');
-    expect(row.status).toBe('参与估算');
+    expect(row.status).toBe('采信');
     expect(row.statusOk).toBe(true);
     expect(row.invalid).toBe(false);
-    expect(row.sub).toEqual(['估算 4600 mAh', '温度 31 ℃', '历时 60 分钟']);
+    expect(row.sub).toEqual(['估算 4,600 mAh', '温度 31 ℃', '历时 60 分钟']);
     expect(row.soc).toEqual({ from: 20, to: 80, lo: 20, hi: 80 });
     expect(row.socText).toBe('电量 20% → 80%');
     expect(row.detail.length).toBeGreaterThan(0);
@@ -72,7 +72,7 @@ describe('toTimelineRow 记录行', () => {
       'zh'
     );
     expect(row.title).toBe('放电记录');
-    expect(row.primary).toBe('2100 mAh');
+    expect(row.primary).toBe('2,100 mAh');
     expect(row.status).toBe('已记录');
     expect(row.sub).toEqual(['80→58%', '历时 90 分钟']);
     // 区间条与充电共用同一套尺寸，起止值仍由文字/aria 承担

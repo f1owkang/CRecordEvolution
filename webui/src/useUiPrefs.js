@@ -10,7 +10,6 @@ import {
 } from './appearance.js';
 import {
   AMOLED_KEY,
-  BAR_KEY,
   LANG_FILE,
   LANG_KEY,
   THEME_KEY,
@@ -20,7 +19,6 @@ import {
   initialLang,
   run,
   storedAmoled,
-  storedBarMode,
   storedThemeMode,
   syncModuleLang,
 } from './core.js';
@@ -29,13 +27,18 @@ import { adoptModuleLang, parseModuleLang } from './langPref.js';
 
 const HAS_HOST_EXEC = hasExec();
 
-// 语言 / 主题 / 底栏三个 UI 偏好：状态、对应 DOM 属性的落盘、系统配色监听与
+// 管理 UI 偏好、DOM 属性、系统配色监听与
 // localStorage 写入。语言切换还要原子写 data/lang 并让 batteryd once 刷新模块描述。
 function useUiPrefs() {
   const [lang, setLang] = useState(initialLang());
+  const [langError, setLangError] = useState(false);
+  // localStorage 不可用（隐私模式/配额）时偏好写不进去：给设置页一次可见回执。
+  const [prefError, setPrefError] = useState(false);
+  function savePref(key, value) {
+    setPrefError(!writePref(key, value));
+  }
   const [themeMode, setThemeMode] = useState(storedThemeMode());
   const [amoled, setAmoledState] = useState(storedAmoled());
-  const [barMode, setBarMode] = useState(storedBarMode());
   const [accent, setAccent] = useState(storedAccent);
   const [fontMode, setFontMode] = useState(storedFontMode);
   // 用户是否手动切过语言：挂载时 cat data/lang 的迟到响应不能覆盖用户刚选的档位。
@@ -114,14 +117,6 @@ function useUiPrefs() {
     [themeMode, amoled, dynamicColor, accent]
   );
 
-  // 底栏：悬浮胶囊 / 传统贴底。
-  useEffect(
-    function () {
-      document.documentElement.setAttribute('data-bar', barMode);
-    },
-    [barMode]
-  );
-
   // 挂载时读安装器写入的 data/lang，优先级高于 localStorage 与 navigator。
   // 用户在挂载后手动切过语言（langTouched）时，迟到的响应必须丢弃，也不能再写 localStorage。
   useEffect(function () {
@@ -132,7 +127,7 @@ function useUiPrefs() {
         if (!adoptModuleLang(langTouched.current, parsed)) return;
         setLang(function (prev) {
           if (prev === parsed) return prev;
-          writePref(LANG_KEY, parsed);
+          savePref(LANG_KEY, parsed);
           return parsed;
         });
       },
@@ -146,59 +141,57 @@ function useUiPrefs() {
     langTouched.current = true;
     if (next === lang) return;
     setLang(next);
-    writePref(LANG_KEY, next);
-    syncModuleLang(next);
+    savePref(LANG_KEY, next);
+    setLangError(false);
+    // 写入 data/lang（决定模块描述与 once 输出）可能失败：给设置页一个回执。
+    syncModuleLang(next, function (ok) {
+      if (!ok) setLangError(true);
+    });
   }
 
   function changeTheme(next) {
     if (next !== 'auto' && next !== 'light' && next !== 'dark' && next !== 'my') return;
     if (next === 'my' && dynamicColor !== true) return;
     setThemeMode(next);
-    writePref(THEME_KEY, next);
+    savePref(THEME_KEY, next);
   }
 
   function changeAmoled(next) {
     setAmoledState(!!next);
-    writePref(AMOLED_KEY, next ? '1' : '0');
-  }
-
-  function changeBar(next) {
-    if (next !== 'floating' && next !== 'classic') return;
-    setBarMode(next);
-    writePref(BAR_KEY, next);
+    savePref(AMOLED_KEY, next ? '1' : '0');
   }
 
   function changeAccentMode(mode) {
     if (!ACCENT_MODES.includes(mode)) return;
-    writePref(ACCENT_MODE_KEY, mode);
+    savePref(ACCENT_MODE_KEY, mode);
     setAccent((previous) => ({ ...previous, mode }));
   }
 
   function changeAccentColor(value) {
     const color = normalizeAccentColor(value);
     if (!color) return;
-    writePref(ACCENT_COLOR_KEY, color);
+    savePref(ACCENT_COLOR_KEY, color);
     setAccent((previous) => ({ ...previous, color }));
   }
 
   function changeFontMode(next) {
     if (next !== 'default' && next !== 'system') return;
-    writePref(FONT_KEY, next);
+    savePref(FONT_KEY, next);
     setFontMode(next);
   }
 
   return {
     lang,
+    langError,
+    prefError,
     themeMode,
     amoled,
-    barMode,
     accent,
     fontMode,
     dynamicColor: dynamicColor === true,
     setLang: changeLang,
     setThemeMode: changeTheme,
     setAmoled: changeAmoled,
-    setBarMode: changeBar,
     setAccentMode: changeAccentMode,
     setAccentColor: changeAccentColor,
     setFontMode: changeFontMode,

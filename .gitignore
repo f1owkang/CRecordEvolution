@@ -1,6 +1,8 @@
 bin/
 data/
 .superpowers/
+# 项目级 DSH skills（本地安装，不入库）
+/.dsh/
 *.exe
 
 # 本地打包产物（测试 zip、暂存目录）

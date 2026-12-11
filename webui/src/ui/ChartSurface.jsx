@@ -11,17 +11,41 @@ import { clientXToViewBox, hitCenters, nearestIndex } from '../chartScrub.js';
 // - 只有明确横向拖动（≥6px 且水平分量更大）才 setPointerCapture；
 //   普通点按不捕获，避免破坏 tapIndex 的 event target。
 // - 拖动结束吞掉紧随的 click，避免把刚拖到的选择清掉。
+// - 键盘与触屏等价（WCAG 2.2 拖动替代）：聚焦图表后方向键逐点、Home/End
+//   到首尾、Esc 取消选中，与健康页长期档案的键盘约定一致。
 function ChartSurface(props) {
   const ref = useRef(null);
   const drag = useRef(null);
   const suppress = useRef(false);
   const lastIndex = useRef(-1);
   const clickTimer = useRef(0);
+  // 只有调用方给了可读名称才接管键盘：健康页档案图自己包了一层带键盘处理的
+  // wrapper，那里的 ChartSurface 不应再成为一个独立 Tab 停靠点。
+  const interactive = props.count > 0 && typeof props.onSelect === 'function' && !!props.label;
 
   function pointIndex(e) {
     const root = ref.current;
     if (!root) return -1;
     return nearestIndex(clientXToViewBox(root.querySelector('svg'), e.clientX), hitCenters(root));
+  }
+
+  function onKeyDown(e) {
+    if (!interactive) return;
+    const count = props.count;
+    const current = props.selected == null ? count - 1 : props.selected;
+    if (e.key === 'Escape' && props.selected != null) {
+      e.stopPropagation();
+      props.onSelect(null);
+      return;
+    }
+    let target;
+    if (e.key === 'ArrowLeft') target = Math.max(0, current - 1);
+    else if (e.key === 'ArrowRight') target = Math.min(count - 1, current + 1);
+    else if (e.key === 'Home') target = 0;
+    else if (e.key === 'End') target = count - 1;
+    else return;
+    e.preventDefault();
+    props.onSelect(target);
   }
 
   function onPointerDown(e) {
@@ -82,13 +106,26 @@ function ChartSurface(props) {
       return;
     }
     if (props.stopPropagation) e.stopPropagation();
-    props.onSelect(tapIndex(e, props.count));
+    const slot = tapIndex(e, props.count);
+    if (slot == null) {
+      props.onSelect(null);
+      return;
+    }
+    // 命中槽在小图/抽稀图上会互相重叠：按横向距离取最近的点，而不是
+    // 依赖 DOM 命中顺序（后画的点总在上层，容易选中相邻点）。合成事件
+    // （dispatchEvent/自动化）没有可信坐标，直接用命中槽下标。
+    const nearest = e.isTrusted ? pointIndex(e) : -1;
+    props.onSelect(nearest < 0 ? slot : nearest);
   }
 
   return (
     <div
       ref={ref}
       class={props.className + (props.scrubbable ? ' is-scrubbable' : '')}
+      role={interactive ? 'group' : undefined}
+      aria-label={interactive ? props.label : undefined}
+      tabIndex={interactive ? 0 : undefined}
+      onKeyDown={interactive ? onKeyDown : undefined}
       onClick={onClick}
       onPointerDown={onPointerDown}
       onPointerMove={onPointerMove}

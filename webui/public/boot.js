@@ -88,12 +88,6 @@
   } catch (e) {}
   root.setAttribute('data-black', amoled === '1' && scheme !== 'light' ? '1' : '0');
 
-  let bar = null;
-  try {
-    bar = localStorage.getItem('cre_barmode');
-  } catch (e) {}
-  root.setAttribute('data-bar', bar === 'classic' ? 'classic' : 'floating');
-
   let lang = null;
   try {
     lang = localStorage.getItem('cre_lang');

@@ -1,16 +1,17 @@
 /**
- * 体积守卫：对 webroot/ 下所有 .js/.css 逐个做 gzip，总 gzip 必须 ≤ 64 KiB（65536 B）。
+ * 体积守卫：压缩 WebUI 主包，防止首屏代码/样式超出 gzip 预算。
  * 依赖：先运行 `pnpm run build` 生成 webroot/。
- * 退出码：0 = 在预算内；1 = webroot/ 缺失或总体积超限。
+ * 退出码：0 = 在预算内；1 = webroot/ 缺失、运行资源缺失或总体积超限。
  */
 import { readFileSync, readdirSync, statSync } from 'node:fs';
-import { join, relative } from 'node:path';
+import { extname, join, relative } from 'node:path';
 import { gzipSync } from 'node:zlib';
 import { ROOT } from './lib/root.mjs';
 
 const OUT = join(ROOT, 'webroot');
-const LIMIT = 64 * 1024;
-const CODE_EXT = new Set(['.js', '.css']);
+const LIMIT = 192 * 1024;
+const RUNTIME_EXT = new Set(['.js', '.mjs', '.css', '.wasm', '.ttf', '.otf', '.woff', '.woff2']);
+const EXPECTED = ['index.html'];
 
 function walk(dir) {
   const files = [];
@@ -36,17 +37,22 @@ if (
   process.exit(1);
 }
 
+const found = new Set(walk(OUT).map((p) => relative(OUT, p).replaceAll('\\', '/')));
+const missing = EXPECTED.filter((name) => !found.has(name));
+if (missing.length) {
+  console.error(`::error::WebUI 产物缺失 ${missing.join(', ')}`);
+  process.exitCode = 1;
+}
+
 const rows = [];
-let totalRaw = 0;
-let totalGzip = 0;
-for (const p of walk(OUT)) {
-  const ext = p.slice(p.lastIndexOf('.'));
-  if (!CODE_EXT.has(ext)) continue;
-  const raw = readFileSync(p);
-  const gz = gzipSync(raw, { level: 9 }).length;
-  rows.push({ file: relative(OUT, p).replaceAll('\\', '/'), raw: raw.length, gzip: gz });
-  totalRaw += raw.length;
-  totalGzip += gz;
+let total = 0;
+for (const path of walk(OUT)) {
+  if (!RUNTIME_EXT.has(extname(path))) continue;
+  const file = relative(OUT, path).replaceAll('\\', '/');
+  const raw = readFileSync(path);
+  const gzip = gzipSync(raw, { level: 9 }).length;
+  rows.push({ file, raw: raw.length, gzip });
+  total += gzip;
 }
 
 rows.sort((a, b) => b.gzip - a.gzip);
@@ -56,12 +62,8 @@ for (const r of rows) {
     `  ${r.file.padEnd(38)} ${String(r.raw).padStart(8)} B raw  ${String(r.gzip).padStart(7)} B gz`
   );
 }
-console.log(
-  `  ${'TOTAL'.padEnd(38)} ${String(totalRaw).padStart(8)} B raw  ${String(totalGzip).padStart(7)} B gz`
-);
-console.log(`上限 ${LIMIT} B gzip（${((totalGzip / LIMIT) * 100).toFixed(1)}% 已用）`);
-
-if (totalGzip > LIMIT) {
-  console.error(`::error::WebUI gzip ${totalGzip} B 超过上限 ${LIMIT} B`);
-  process.exit(1);
+console.log(`  shell: ${total} / ${LIMIT} B gzip`);
+if (total > LIMIT) {
+  console.error(`::error::WebUI shell gzip ${total} B 超过上限 ${LIMIT} B`);
+  process.exitCode = 1;
 }

@@ -1,6 +1,5 @@
 /**
- * 产物离线守卫：扫描 webroot/ 构建产物，禁止 fetch / XMLHttpRequest / WebSocket /
- * 远程 import 与外部 URL（唯一放行 SVG 的 xmlns 命名空间）。
+ * 产物离线守卫：扫描 webroot/ 构建产物，禁止远程网络、远程 import 与外部 URL。
  * 依赖：先运行 `pnpm run build` 生成 webroot/。
  * 退出码：0 = 通过；1 = webroot/ 缺失或发现违规内容。
  */
@@ -11,10 +10,18 @@ import { ROOT } from './lib/root.mjs';
 const OUT = join(ROOT, 'webroot');
 // .svg 也要扫描：图标/图表里可以内嵌 <image href>、<script> 或远程 URL，
 // 之前只扫 js/css/html/txt/json 会让构建产物里的 SVG 成为离线守卫盲区。
-const TEXT_EXT = new Set(['.js', '.css', '.html', '.txt', '.json', '.svg']);
+const TEXT_EXT = new Set(['.js', '.mjs', '.css', '.html', '.txt', '.json', '.svg']);
 
-// SVG 命名空间不是网络请求；只放行这一处固定字符串。
-const ALLOWED_URL = /^https?:\/\/www\.w3\.org\//;
+const WEB_NAMESPACES = new Set([
+  'http://www.w3.org/2000/svg',
+  'http://www.w3.org/1998/Math/MathML',
+  'http://www.w3.org/1999/xhtml',
+]);
+
+// 内联 SVG/MathML 的命名空间不是网络请求，放行；其余远程 URL 一律禁止。
+function allowed(name, hit) {
+  return name === 'remote url' && WEB_NAMESPACES.has(hit);
+}
 
 const RULES = [
   ['fetch()', /\bfetch\s*\(/g],
@@ -61,15 +68,16 @@ for (const p of files) {
   const ext = p.slice(p.lastIndexOf('.'));
   if (!TEXT_EXT.has(ext)) continue;
   scanned++;
-  const text = readFileSync(p, 'utf8');
+  const file = relative(OUT, p).replaceAll('\\', '/');
+  const text = readFileSync(p).toString('utf8');
   for (const [name, re] of RULES) {
     re.lastIndex = 0;
     let m;
     while ((m = re.exec(text))) {
       const hit = m[0];
-      if (name === 'remote url' && ALLOWED_URL.test(hit)) continue;
+      if (allowed(name, hit)) continue;
       const line = text.slice(0, m.index).split('\n').length;
-      violations.push({ file: relative(OUT, p).replaceAll('\\', '/'), line, name, hit });
+      violations.push({ file, line, name, hit });
     }
   }
 }
