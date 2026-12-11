@@ -841,6 +841,16 @@ try {
     '底栏：四页导航存在'
   );
   check((await page.locator('.dock .navitem').count()) === 4, '底栏：四个目的地');
+  check(
+    (await page
+      .locator('.dock')
+      .evaluate((el) =>
+        getComputedStyle(el)
+          .getPropertyValue('--md-navigation-bar-pressed-state-layer-opacity')
+          .trim()
+      )) === '0',
+    '底栏：横滑不触发按压状态层'
+  );
   const designTokens = await page.evaluate(() => {
     const s = getComputedStyle(document.documentElement);
     return {
@@ -1171,6 +1181,27 @@ try {
   );
   check((await detail.locator('.sd-facts dd').count()) > 0, '会话：曲线弹层展示会话原始摘要');
   check((await detail.locator('.sd-chart').count()) === 5, '会话：功率/电流/电压/温度/SOC 五图');
+  await sleep(300);
+  const sheetGeo = await detail.evaluate((el) => {
+    const inner = el.shadowRoot && el.shadowRoot.querySelector('dialog');
+    const r = (inner || el).getBoundingClientRect();
+    const radius = getComputedStyle(el).borderRadius.split(/\s+/);
+    return {
+      w: Math.round(r.width),
+      h: Math.round(r.height),
+      vw: innerWidth,
+      vh: innerHeight,
+      radius,
+    };
+  });
+  check(
+    sheetGeo.w >= sheetGeo.vw - 2 &&
+      sheetGeo.h >= sheetGeo.vh - 2 &&
+      sheetGeo.radius[0] === '28px' &&
+      sheetGeo.radius[2] === '0px',
+    '会话：曲线弹层铺满宽度、只保留上圆角',
+    JSON.stringify(sheetGeo)
+  );
   check(
     (await detail.locator('.sd-chart[data-series="power_w"] path[fill="none"]').count()) === 1,
     '会话：功率序列画成曲线'
@@ -1511,6 +1542,26 @@ try {
     (await rejectedToggle.evaluate((el) => el.label)).includes('Not counted 2'),
     '趋势：未采信开关带计数',
     await rejectedToggle.evaluate((el) => el.label)
+  );
+  const chipAlign = await rejectedToggle.evaluate((el) => {
+    const slot = el.querySelector('[slot="icon"]');
+    const dot = slot && slot.firstElementChild;
+    const label = el.shadowRoot && el.shadowRoot.querySelector('.label');
+    if (!slot || !dot || !label) return null;
+    const center = (node) => {
+      const r = node.getBoundingClientRect();
+      return { x: r.x + r.width / 2, y: r.y + r.height / 2 };
+    };
+    const c = { slot: center(slot), dot: center(dot), label: center(label) };
+    return {
+      dy: Math.abs(c.dot.y - c.label.y),
+      dx: Math.abs(c.dot.x - c.slot.x),
+    };
+  });
+  check(
+    chipAlign && chipAlign.dy <= 0.5 && chipAlign.dx <= 0.5,
+    '趋势：未采信胶囊图标与文字居中对齐',
+    JSON.stringify(chipAlign)
   );
   check(
     (await rejectedToggle.locator('button').getAttribute('aria-pressed')) === 'false',
@@ -2098,6 +2149,24 @@ try {
     paintedOver.length === 0,
     '卡片：卡片与其祖先都不使用会裁掉阴影的 containment',
     JSON.stringify(paintedOver.slice(0, 4))
+  );
+  // 卡片里的可点行不再各自画圆角：由卡片按自身圆角裁剪，展开后中间行的
+  // 按压/悬停状态层保持平角，不会在展开内容上方留下圆角「阴影」。
+  const rowShape = await page.evaluate(() => {
+    const row = document.querySelector('#app md-outlined-card md-list-item');
+    const card = row && row.closest('md-outlined-card');
+    if (!row || !card) return null;
+    const c = getComputedStyle(card);
+    return {
+      row: getComputedStyle(row).borderRadius,
+      overflow: c.overflow,
+      radius: c.borderRadius,
+    };
+  });
+  check(
+    rowShape && rowShape.row === '0px' && rowShape.overflow === 'clip',
+    '卡片：内部行的状态层由卡片圆角裁剪',
+    JSON.stringify(rowShape)
   );
 
   check(

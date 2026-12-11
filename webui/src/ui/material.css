@@ -36,8 +36,23 @@ md-text-button {
 md-outlined-button.load-more {
   width: 100%;
 }
-/* 卡片里的可点行沿用卡片圆角：按压态（ripple 与 hover 状态层）和卡片形状一致，
-   不会在卡片圆角处露出直角。 */
+/* 卡片里的可点行不再各画各的圆角：卡片按自身圆角裁剪（overflow: clip），
+   行本身保持平角。这样按压/悬停状态层在卡片首/尾跟随外角，中间行（例如展开
+   记录后标题行下方的详情）是平角，不会在展开内容上方留下「圆角阴影」。
+   注意：卡片内容里的图表 svg 有 overflow:visible，靠卡片内边距兜住。 */
+md-outlined-card {
+  overflow: hidden;
+  overflow: clip;
+}
 md-outlined-card md-list-item {
-  border-radius: var(--radius-md);
+  border-radius: 0;
+}
+
+/* 过滤胶囊的图标槽固定 18×18，8px 的圆点在槽内垂直居中（Material 默认按
+   baseline 对齐，圆点会低 3px）；`Not counted` 的圆圈与文字因此对不齐。 */
+md-filter-chip [slot='icon'] {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  line-height: 0;
 }

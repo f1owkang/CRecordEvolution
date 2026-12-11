@@ -161,18 +161,24 @@ button:focus-visible,
   --nav-active-label: var(--fg);
 
   /* 系统栏安全区回退链：新版 KSU 动态注入 --safe-area-inset-*，
-     旧版 insets.css 提供 --window-inset-*，浏览器兜底 env()，最后 0 */
-  --inset-top: var(--safe-area-inset-top, var(--window-inset-top, env(safe-area-inset-top, 0px)));
-  --inset-right: var(
-    --safe-area-inset-right,
+     旧版 insets.css 提供 --window-inset-*，浏览器兜底 env()，最后 0。
+     两套来源用 max() 合并：宿主可能把其中一套注入成 0（例如有 window-inset
+     但 safe-area 固定为 0），单一 var() 回退链会把真实 inset 覆盖成 0，
+     底栏就画不到手势条/系统栏下面。 */
+  --inset-top: max(
+    var(--safe-area-inset-top, 0px),
+    var(--window-inset-top, env(safe-area-inset-top, 0px))
+  );
+  --inset-right: max(
+    var(--safe-area-inset-right, 0px),
     var(--window-inset-right, env(safe-area-inset-right, 0px))
   );
-  --inset-bottom: var(
-    --safe-area-inset-bottom,
+  --inset-bottom: max(
+    var(--safe-area-inset-bottom, 0px),
     var(--window-inset-bottom, env(safe-area-inset-bottom, 0px))
   );
-  --inset-left: var(
-    --safe-area-inset-left,
+  --inset-left: max(
+    var(--safe-area-inset-left, 0px),
     var(--window-inset-left, env(safe-area-inset-left, 0px))
   );
 }
@@ -1441,10 +1447,16 @@ html[data-theme='light'] .pill.warn {
   --sheet-surface: var(--md-sys-color-surface-container-high);
 }
 /* 弹层定位：Material 的 dialog 用宿主 margin（原生 dialog 是 margin:inherit）居中；
-   全局 reset 把宿主 margin 清 0 后它会贴在左上角。这里改成底部居中贴底。 */
+   全局 reset 把宿主 margin 清 0 后它会贴在左上角。这里改成占满宽度的底部面板：
+   宽度铺满、高度到状态栏下方，只保留上方圆角，采样曲线图才有足够高度。 */
 md-dialog.sd-sheet {
-  margin-block: auto 0;
-  margin-inline: auto;
+  width: 100%;
+  max-width: 100%;
+  min-width: 0;
+  height: calc(100% - var(--inset-top));
+  max-height: calc(100% - var(--inset-top));
+  margin: auto 0 0;
+  border-radius: var(--radius-sheet) var(--radius-sheet) 0 0;
 }
 .sd-toolbar {
   align-items: center;
@@ -2016,6 +2028,10 @@ md-slider.sd-scrubber {
   bottom: 0;
   background: var(--nav-bg);
   padding: 0 var(--inset-right) var(--inset-bottom) var(--inset-left);
+  /* 底栏滑动手势期间不应出现按压层：Material 的 touch 波纹依赖浏览器在滚动时
+     自动发 pointercancel，而 `.dock-inner` 是 touch-action:none，浏览器不会取消，
+     所以滑动会误触发按下效果。关掉按压状态层，悬停层与激活指示器保留。 */
+  --md-navigation-bar-pressed-state-layer-opacity: 0;
 }
 .dock-inner {
   touch-action: none;
