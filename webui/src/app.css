@@ -88,7 +88,6 @@ button:focus-visible,
   --radius-sm: 8px;
   --radius-md: 12px;
   --radius-lg: 16px;
-  --radius-xl: 24px;
   --radius-sheet: 32px;
   /* 排版档位：逐项对齐 MD3 baseline type scale（size / line-height / weight /
      tracking）。所有 font-size/font-weight 只引用档位，不再写裸 px；新增文案先落到
@@ -110,7 +109,6 @@ button:focus-visible,
   --weight-bold: 700;
   /* M3 行高是固定值（16/20/24/32/36/44），换成无单位倍数才能随字号缩放。 */
   --leading-tight: 1.2; /* 大数字与单行标题 */
-  --leading-snug: 1.33; /* 16/24 撑满的 label-body 单行 */
   --leading-body: 1.5; /* 会换行的正文、说明、错误与提示 */
   /* 层级：底栏 > 错误横幅 > 顶栏 > 状态栏底色；页内局部层一律用 --z-local。 */
   --z-statusbar: 59;
@@ -123,10 +121,7 @@ button:focus-visible,
   --z-menu: 31;
   --touch-target: 48px;
   --motion-fast: 120ms;
-  --motion-normal: 200ms;
   --motion-ease: cubic-bezier(0.2, 0, 0, 1);
-  --motion-press-scale: 0.97;
-  --motion-sheet-offset: 12px;
   /* MD3 outline：1dp 的组件描边（下拉按钮、未填充输入框）。与 --border（分隔线 /
      outline-variant）分开——描边是图形，要 3:1，分隔线只需可见。 */
   --outline: #6e7681;
@@ -151,20 +146,14 @@ button:focus-visible,
   --chip: #1b2230;
   --border: #232a36;
   --border-soft: #1d242f;
-  --hero-border: #23303c;
-  --hero-glow: radial-gradient(120% 130% at 50% 0%, var(--accent-soft-bg), transparent 62%);
   --accent: #4ade80;
   --accent-soft-bg: rgba(74, 222, 128, 0.12);
   --accent-soft-bd: rgba(74, 222, 128, 0.35);
   --blue: #79c0ff;
-  --blue-soft-bg: rgba(88, 166, 255, 0.12);
-  --blue-soft-bd: rgba(88, 166, 255, 0.35);
-  --badge-bd: #30363d;
   --err-bg: rgba(248, 113, 113, 0.08);
   --err-bd: rgba(248, 113, 113, 0.35);
   --err-fg: #fca5a5;
   --btn: #238636;
-  --btn-hover: #2ea043;
   --btn-fg: #fff;
   --chart-base: #232a36;
   --chart-ref: #6e7681;
@@ -182,17 +171,9 @@ button:focus-visible,
   /* 选中态与底栏的角色 token：内置主题沿用原配色，Material You 下换成
      M3 规范角色（segmented selected = secondaryContainer，导航栏激活指示器 =
      secondaryContainer 64×32dp）。 */
-  --sel-bg: var(--card);
-  --sel-fg: var(--fg);
   --chip-sel-bg: var(--accent-soft-bg);
-  --chip-sel-bd: var(--accent-soft-bd);
   --chip-sel-fg: var(--accent);
   --nav-bg: var(--chip);
-  --nav-ind-bg: var(--accent-soft-bg);
-  --nav-ind-bd: var(--accent-soft-bd);
-  --nav-ind-fg: var(--accent);
-  --nav-fg: var(--mute);
-  --nav-active-label: var(--fg);
 
   /* 系统栏安全区回退链：新版 KSU 动态注入 --safe-area-inset-*，
      旧版 insets.css 提供 --window-inset-*，浏览器兜底 env()，最后 0。
@@ -228,19 +209,14 @@ html[data-theme='light'] {
   --border: #d0d7de;
   --border-soft: #eaeef2;
   --outline: #6e7781;
-  --hero-border: #cfe0d6;
   --accent: #1a7f37;
   --accent-soft-bg: rgba(26, 127, 55, 0.1);
   --accent-soft-bd: rgba(26, 127, 55, 0.35);
   --blue: #0969da;
-  --blue-soft-bg: rgba(9, 105, 218, 0.1);
-  --blue-soft-bd: rgba(9, 105, 218, 0.35);
-  --badge-bd: #d0d7de;
   --err-bg: rgba(207, 34, 46, 0.06);
   --err-bd: rgba(207, 34, 46, 0.35);
   --err-fg: #cf222e;
   --btn: #1f883d;
-  --btn-hover: #1a7f37;
   --btn-fg: #fff;
   --chart-base: #d0d7de;
   --chart-ref: #8c959f;
@@ -259,7 +235,6 @@ html[data-theme='dark'][data-black='1'] {
   --chip: #141416;
   --border: #1f1f24;
   --border-soft: #151518;
-  --hero-border: #1d2a24;
   --chart-base: #1f1f24;
   --chart-ref: #5f6773;
 }
@@ -284,19 +259,14 @@ html[data-theme='my'] {
   --border: var(--outlineVariant, #232a36);
   --border-soft: var(--outlineVariant, #1d242f);
   --outline: var(--outline, #6e7681);
-  --hero-border: var(--outlineVariant, #23303c);
   --accent: var(--primary, #4ade80);
   --accent-soft-bg: rgba(74, 222, 128, 0.12);
   --accent-soft-bd: rgba(74, 222, 128, 0.35);
   --blue: var(--tertiary, #79c0ff);
-  --blue-soft-bg: rgba(88, 166, 255, 0.12);
-  --blue-soft-bd: rgba(88, 166, 255, 0.35);
-  --badge-bd: var(--outline, #30363d);
   --err-bg: rgba(248, 113, 113, 0.08);
   --err-bd: rgba(248, 113, 113, 0.35);
   --err-fg: var(--error, #fca5a5);
   --btn: var(--primary, #238636);
-  --btn-hover: var(--primary, #2ea043);
   --btn-fg: var(--onPrimary, #fff);
   --chart-base: var(--outlineVariant, #232a36);
   --chart-ref: var(--outline, #6e7681);
@@ -310,28 +280,17 @@ html[data-theme='my'] {
   --warn-soft-bg: rgba(148, 108, 88, 0.14);
   /* M3 选中态：浅色调色板也是 secondaryContainer，避免用 surfaceContainer
      当选中底色时与背景太接近（视觉上像没选中）。 */
-  --sel-bg: var(--secondaryContainer, #cce8ea);
-  --sel-fg: var(--onSecondaryContainer, #051f21);
   --chip-sel-bg: var(--secondaryContainer, #cce8ea);
-  --chip-sel-bd: var(--outlineVariant, #bec8c8);
   --chip-sel-fg: var(--onSecondaryContainer, #051f21);
   --nav-bg: var(--surfaceContainer, #e8f0f0);
-  --nav-ind-bg: var(--secondaryContainer, #cce8ea);
-  --nav-ind-bd: transparent;
-  --nav-ind-fg: var(--onSecondaryContainer, #051f21);
-  --nav-fg: var(--onSurfaceVariant, #3f4849);
-  --nav-active-label: var(--onSurface, #161d1d);
 }
 @supports (background: color-mix(in srgb, white, transparent)) {
   html[data-theme='my'] {
     --accent-soft-bg: color-mix(in srgb, var(--primary, #4ade80) 12%, transparent);
     --accent-soft-bd: color-mix(in srgb, var(--primary, #4ade80) 35%, transparent);
-    --blue-soft-bg: color-mix(in srgb, var(--tertiary, #79c0ff) 12%, transparent);
-    --blue-soft-bd: color-mix(in srgb, var(--tertiary, #79c0ff) 35%, transparent);
     --err-bg: color-mix(in srgb, var(--error, #f87171) 10%, transparent);
     --err-bd: color-mix(in srgb, var(--error, #f87171) 35%, transparent);
     --warn-soft-bg: color-mix(in srgb, var(--tertiary, #ffb877) 16%, transparent);
-    --btn-hover: color-mix(in srgb, var(--primary, #238636) 88%, var(--onPrimary, #fff));
   }
 }
 /* 纯黑开关与取色叠加：主题色仍跟随宿主，只把背景/卡片压到黑。 */
@@ -341,7 +300,6 @@ html[data-theme='my'][data-black='1'] {
   --chip: #141416;
   --border: #1f1f24;
   --border-soft: #151518;
-  --hero-border: #1d2a24;
   --chart-base: #1f1f24;
   --chart-ref: #5f6773;
   --nav-bg: #0b0b0d;
@@ -350,16 +308,9 @@ html[data-accent] {
   --accent: var(--user-accent);
   --accent-soft-bg: rgba(var(--user-accent-rgb), 0.12);
   --accent-soft-bd: rgba(var(--user-accent-rgb), 0.35);
-  --sel-bg: var(--accent-soft-bg);
-  --sel-fg: var(--accent);
   --chip-sel-bg: var(--accent-soft-bg);
-  --chip-sel-bd: var(--accent-soft-bd);
   --chip-sel-fg: var(--accent);
-  --nav-ind-bg: var(--accent-soft-bg);
-  --nav-ind-bd: var(--accent-soft-bd);
-  --nav-ind-fg: var(--accent);
   --btn: var(--accent);
-  --btn-hover: var(--accent);
   --btn-fg: var(--user-on-accent);
 }
 html[data-font='system'] {
@@ -2100,8 +2051,6 @@ md-slider.sd-scrubber {
 }
 :root {
   --radius-sheet: 28px;
-  --motion-press-scale: 0.99;
-  --motion-sheet-offset: 8px;
 }
 .hero {
   display: block;
@@ -2421,7 +2370,6 @@ md-outlined-card.cell.pt {
    阴影仍保留变量口子，当前全部关掉。 */
 :root {
   --card-outline: var(--border);
-  --card-elevation: 0;
   --card-shadow: none;
 }
 html[data-scheme='light'] {

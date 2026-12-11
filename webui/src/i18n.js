@@ -6,7 +6,6 @@ const LANGS = {
     refresh_now: '立即刷新',
     refreshing: '刷新中…',
     // 外观：强调色
-    accent_apply: '应用',
     // 历史页：摘要统计
     history_summary_valid: '采信会话',
     history_summary_label: '历史摘要',
@@ -38,7 +37,6 @@ const LANGS = {
     hist_trend_archive: '长期容量档案',
     hist_archive_note: '每日汇总，永久保留',
     hist_trend_sessions: '充电会话',
-    hist_trend_more: '放电与观测',
     hist_trend_discharge: '放电记录',
     hist_trend_rest: '静置电压',
     hist_trend_ccct: '恒流时长',
@@ -266,7 +264,6 @@ const LANGS = {
 
     // 概览页：指标格（满充 / 循环 / 循环当量 / 内阻）；设计容量用于健康页
     label_temp: '温度',
-    label_design: '设计容量',
     label_full: '满充容量',
     label_cycles: '循环',
     label_cyceq: '循环当量',
@@ -419,7 +416,6 @@ const LANGS = {
     refresh_now: 'Refresh now',
     refreshing: 'Refreshing…',
     // 外观：强调色
-    accent_apply: 'Apply',
     // 历史页：摘要统计
     history_summary_valid: 'Counted sessions',
     history_summary_label: 'History summary',
@@ -451,7 +447,6 @@ const LANGS = {
     hist_trend_archive: 'Capacity archive',
     hist_archive_note: 'daily summary, kept forever',
     hist_trend_sessions: 'Sessions',
-    hist_trend_more: 'More trends',
     hist_trend_discharge: 'Discharge',
     hist_trend_rest: 'Resting V',
     hist_trend_ccct: 'CCCT',
@@ -685,7 +680,6 @@ const LANGS = {
 
     // 概览页：指标格（满充 / 循环 / 循环当量 / 内阻）；设计容量用于健康页
     label_temp: 'Temp',
-    label_design: 'Design capacity',
     label_full: 'Full charge capacity',
     label_cycles: 'Cycles',
     label_cyceq: 'Cycle equivalent',
