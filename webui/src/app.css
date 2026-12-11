@@ -72,8 +72,12 @@ button:focus-visible,
    纯文本状态还要求 ≥4.5:1，原有橙/绿/蓝在浅色卡面上偏亮，这里按主题分别取值。 */
 :root {
   color-scheme: dark;
+  /* 默认字体与「系统字体」共用同一条回退链：开头必须是 Roboto，Compose 的
+     MaterialTheme 里 bodyMedium 就是 Roboto；Host 机器上 -apple-system 通常只
+     命中 Segoe UI/系统默认，切换字体时会出现明显字形差异（issue #18 的
+     「Font option does not work」反馈）。中文回退链保持 Noto Sans SC 优先。 */
   --ui-font:
-    -apple-system, 'Segoe UI', Roboto, 'Noto Sans SC', 'PingFang SC', 'Microsoft YaHei', system-ui,
+    Roboto, -apple-system, 'Segoe UI', 'Noto Sans SC', 'PingFang SC', 'Microsoft YaHei', system-ui,
     sans-serif;
   /* Design tokens：新组件优先复用；颜色仍由主题/宿主调色板单独覆盖。 */
   --space-xs: 4px;

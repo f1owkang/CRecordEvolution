@@ -120,4 +120,12 @@
   }
   root.setAttribute('data-lang', lang);
   root.lang = lang === 'zh' ? 'zh-CN' : 'en';
+
+  // 字体偏好同理由首屏应用：README 的安装后第一眼就是「系统字体」触发的，而
+  // 主包在 React 首帧后才会写 data-font，之前的一帧会是默认字体（看起来像没生效）。
+  let font = null;
+  try {
+    font = localStorage.getItem('cre_font');
+  } catch (e) {}
+  root.setAttribute('data-font', font === 'system' ? 'system' : 'default');
 })();

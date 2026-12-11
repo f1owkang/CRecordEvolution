@@ -2319,6 +2319,16 @@ try {
     ),
     '设置：系统字体立即应用，字体和自定义颜色均保存'
   );
+  // 字体偏好必须由 boot.js 在首帧前写上 <html data-font>（issue #18：
+  // 「Font option does not work even with WebUI restarted」）。这里请求 boot.js
+  // 的源码做断言，而不是重载页面——重载会打断后续断言依赖的设置状态。
+  check(
+    await page.evaluate(async () => {
+      const text = await (await fetch('./boot.js')).text();
+      return /setAttribute\(\s*'data-font'/.test(text);
+    }),
+    '设置：boot.js 首帧前写入 data-font（重启后字体偏好生效）'
+  );
   await selectOption(page, 'theme_seg', 'my');
   await page.waitForFunction(() => document.documentElement.dataset.theme === 'my');
   const dynamicAccent = await accentTokens();

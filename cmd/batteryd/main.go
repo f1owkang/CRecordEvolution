@@ -486,7 +486,7 @@ func (a *app) deviceInfo(fullUAh int64, d Design, calib *CalibInfo) *DeviceInfo 
 	if supply := a.fs.BatterySupply(); supply != "" {
 		dev.Supply = filepath.Base(supply)
 		// 两项标识只读选中的电池，缺失时不回退到其它电源设备或全树扫描。
-		dev.BatteryTechnology = readBatteryText(filepath.Join(supply, "technology"))
+		dev.BatteryTechnology = batteryTechnologyLabel(readBatteryText(filepath.Join(supply, "technology")))
 		dev.BatteryModel = readBatteryText(filepath.Join(supply, "model_name"))
 	}
 	if calib != nil {

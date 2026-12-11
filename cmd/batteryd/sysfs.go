@@ -34,6 +34,26 @@ func readBatteryText(path string) string {
 	return value
 }
 
+// batteryTechnologyLabel 把内核 technology 节点按 ABI 合法值做大小写归一。
+// 内核只承认 "Unknown/NiMH/Li-ion/Li-poly/LiFe/NiCd/LiMn/PbAc/NiZn/RAM/ZnAr"
+// 这几档（drivers/power/supply/power_supply_sysfs.c），厂商驱动常写成
+// "li-ion"、全大写或带空格；这类值原来原样透传，同一份数据在不同机型上
+// 大小写不一致。**不在这个列表里的值原样返回**——部分厂商确实会写自定义
+// 化学体系（例如 "Si/C Li-Ion"），不能把它当成非法值丢掉。
+func batteryTechnologyLabel(value string) string {
+	value = strings.TrimSpace(value)
+	for _, canonical := range batteryTechnologies {
+		if strings.EqualFold(value, canonical) {
+			return canonical
+		}
+	}
+	return value
+}
+
+var batteryTechnologies = []string{
+	"NiMH", "Li-ion", "Li-poly", "LiFe", "NiCd", "LiMn", "PbAc", "NiZn", "RAM", "ZnAr",
+}
+
 const (
 	maxCurrentUA          = calibration.MaxCurrentUA
 	microUnitChargeMinUAh = calibration.MicroUnitChargeMinUAh
