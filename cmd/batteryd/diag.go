@@ -184,7 +184,7 @@ func (a *app) diagInput() diagInput {
 // diagNodeNames 限定诊断输出的节点，并固定显示顺序。
 var diagNodeNames = [...]string{
 	"status", "capacity", "current_now", "voltage_now", "temp", "charge_counter",
-	"charge_full", "charge_full_design", "cycle_count",
+	"charge_full", "charge_full_design", "cycle_count", "battery_cycle",
 }
 
 func (a *app) diagReadInt(name string) *int64 {

@@ -544,6 +544,15 @@ func cycleEquiv(totalUAs, designUAh int64) float64 {
 	return float64(totalUAs) / (float64(designUAh) * 3600)
 }
 
+func (a *app) readBatteryCycleCount() (int64, error) {
+	// cycle_count 是 power_supply 的标准节点；部分内核改用 battery_cycle，
+	// 只有标准节点读取失败时才回退，避免覆盖标准节点已有的有效读数。
+	if cycles, err := a.readIntNode("cycle_count"); err == nil {
+		return cycles, nil
+	}
+	return a.readIntNode("battery_cycle")
+}
+
 func (a *app) basics() Design {
 	// 内核 charge_full / charge_full_design 按原值展示，不乘电芯数：
 	// charge_full 在双电芯机上已是整包值（以 charge_counter/charge_full ≈
@@ -560,7 +569,7 @@ func (a *app) basics() Design {
 			d.HasPct = true
 		}
 	}
-	if cycles, err := a.readIntNode("cycle_count"); err == nil {
+	if cycles, err := a.readBatteryCycleCount(); err == nil {
 		d.Cycles = cycles
 		d.HasCycles = true
 	}
