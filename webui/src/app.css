@@ -1999,9 +1999,14 @@ md-slider.sd-scrubber {
   }
 }
 
+/* 320px 窄屏：读数行与「查看会话」按钮并排会把读数挤到 150px 左右，英文的
+   「Dec 6 · 5,120 mAh · Not counted · SOC gain under 20%」要 5 行，e 为单位的
+   min-height（4.2/5.6em）挡不住换行造成的跳动。这里改成按字数的两行（line 1
+   时间 + 容量，line 2 状态与原因），固定行高 5 行兜底。 */
 @media (max-width: 360px) {
   .trend-readout .trend-det {
-    min-height: 5.6em;
+    line-height: 20px;
+    min-height: calc(20px * 5);
   }
   .trend-grid {
     gap: var(--space-sm);
