@@ -36,7 +36,7 @@ The four WebUI pages (Overview / Health / History / Settings) at a glance. The b
 - **Overview** shows live charge, progress and time to full, plus the device model and any battery technology or model reported by the device. The health card gives status, accepted samples and update age.
 - **Health** shows a recent capacity trend, a permanent daily archive, four capacity checks, the evidence behind the latest estimate, and observations such as ICA and CCCT.
 - **History** filters charge and discharge by 7/30/90 days, reveals rejected estimates on demand, and previews or opens five synchronized session curves. Full curves include screen state when available.
-- **Interface** offers Miuix and Material 3 navigation, swipe paging, a collapsing header, light/dark/AMOLED themes, host colors, preset and custom accents, a system font option, and English/Chinese.
+- **Interface** uses Material 3 components, with swipe paging, a collapsing header, light/dark/AMOLED themes, host colors, preset and custom accents, a system font option, and English/Chinese.
 - **Fully offline**, with zero telemetry and on-device records and learning data.
 
 ## Installation
@@ -77,6 +77,8 @@ Health is estimated full-charge capacity divided by design capacity on the same 
 - **Why are there gaps in session curves?** Missing readings and long sampling interruptions leave gaps. A confirmed zero current still appears as 0 A and, when voltage is available, 0 W. Earlier records stored some missing current readings as zero, so an older zero without confirmation is treated as missing.
 
 ## Build from source
+
+Build the WebUI with the Node.js and pnpm versions specified by the project.
 
 ```sh
 pnpm install --frozen-lockfile
