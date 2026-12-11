@@ -851,6 +851,14 @@ try {
       )) === '0',
     '底栏：横滑不触发按压状态层'
   );
+  check(
+    (await page
+      .locator('.dock md-navigation-bar')
+      .evaluate((el) =>
+        getComputedStyle(el).getPropertyValue('--md-navigation-bar-container-elevation').trim()
+      )) === '0',
+    '底栏：关闭 elevation，手势条区域不被阴影分层'
+  );
   const designTokens = await page.evaluate(() => {
     const s = getComputedStyle(document.documentElement);
     return {

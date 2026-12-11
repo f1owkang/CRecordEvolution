@@ -36,6 +36,13 @@ md-text-button {
 md-outlined-button.load-more {
   width: 100%;
 }
+
+/* 底栏 Material 默认 elevation=2，阴影会向下画进 dock 留给系统手势条的
+   padding 区，形成「白色导航条 + 一条灰渐变」的分层观感（看起来像系统白条
+   没有沉浸）。底栏用表面色阶区分即可，关掉 elevation。 */
+md-navigation-bar {
+  --md-navigation-bar-container-elevation: 0;
+}
 /* 卡片里的可点行不再各画各的圆角：卡片按自身圆角裁剪（overflow: clip），
    行本身保持平角。这样按压/悬停状态层在卡片首/尾跟随外角，中间行（例如展开
    记录后标题行下方的详情）是平角，不会在展开内容上方留下「圆角阴影」。
