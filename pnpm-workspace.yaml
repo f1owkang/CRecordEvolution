@@ -1,2 +1,9 @@
 allowBuilds:
   esbuild: true
+
+minimumReleaseAgeExclude:
+  - node-html-parser@9.0.20
+
+overrides:
+  'vite-prerender-plugin>node-html-parser': '9.0.20'
+  'css-select@7>css-what': '^8.1.0'
