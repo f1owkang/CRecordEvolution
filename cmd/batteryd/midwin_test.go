@@ -283,8 +283,10 @@ func TestCalibrateMidUsesOnlyNewBatteryAndUnconsumedSamples(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	r.p.onBatteryProfileChanged(gen)
-	if err := r.st.KVSet(kvKeyEmaUAh, "4000000"); err != nil {
+	if err := r.p.onBatteryProfileChanged(gen); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.st.KVSetMany([][2]string{{kvKeyEmaUAh, "4000000"}, {kvKeySamples, "1"}}); err != nil {
 		t.Fatal(err)
 	}
 
@@ -301,6 +303,13 @@ func TestCalibrateMidUsesOnlyNewBatteryAndUnconsumedSamples(t *testing.T) {
 	ema := kvInt(r.st, kvKeyEmaUAh)
 	if ema <= 4_000_000 || kvInt(r.st, kvMidCalTs) != calTs {
 		t.Fatalf("三次新档案穿越应采信，估算 %d µAh", ema)
+	}
+	var snap Snapshot
+	if err := r.st.loadCapacityEvidence(Design{HasDesign: true, DesignMah: testDesignUAh / 1000}, &snap, calTs); err != nil {
+		t.Fatal(err)
+	}
+	if snap.Evidence.UpdateSource != estimateMid || snap.EstUpdated != calTs || snap.EstUAh == nil || *snap.EstUAh != ema {
+		t.Fatalf("估算证据未记录中段校准：%+v", snap.Evidence)
 	}
 
 	insertPasses(calTs+60, 1)

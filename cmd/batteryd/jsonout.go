@@ -14,6 +14,7 @@ type recentEntry struct {
 
 // sessionEntry 为充电会话 JSON 条目（DeltaPct 为显示涨幅，EstMah 单位为 mAh）。
 type sessionEntry struct {
+	ID       int64    `json:"id,string,omitempty"`
 	StartTs  int64    `json:"start_ts"`
 	EndTs    int64    `json:"end_ts"`
 	StartCap int64    `json:"start_cap"`
@@ -174,7 +175,7 @@ func reverseInPlace[T any](rows []T) {
 }
 
 func convSession(se Session) sessionEntry {
-	e := sessionEntry{StartTs: se.StartTs, EndTs: se.EndTs,
+	e := sessionEntry{ID: se.ID, StartTs: se.StartTs, EndTs: se.EndTs,
 		StartCap: se.StartCap, EndCap: se.EndCap,
 		DeltaPct: (se.EndCap - se.StartCap), Valid: se.Valid, InvalidReason: se.InvalidReason}
 	if e.DeltaPct > 0 {

@@ -40,7 +40,11 @@ func newPipeRig(t *testing.T) *pipeRig {
 func (r *pipeRig) rebuildPipeline() {
 	r.t.Helper()
 	clock := func() time.Time { return r.cur }
-	r.p = NewPipeline(r.fs, r.st, r.est, testDesignUAh, 1, clock)
+	p, err := NewPipeline(r.fs, r.st, r.est, testDesignUAh, 1, clock)
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	r.p = p
 }
 
 func fmtNode(v int64) string { return strconv.FormatInt(v, 10) + "\n" }

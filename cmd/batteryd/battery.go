@@ -40,7 +40,7 @@ var errBatterySessionActive = errors.New("正在充电会话中，请等会话�
 
 // batteryResetKeys 是换电池时必须清掉的模型状态。cur_scale 不在表内（设备单位）。
 var batteryResetKeys = []string{
-	kvKeyEmaUAh, kvKeySamples,
+	kvKeyEmaUAh, kvKeySamples, kvEstimateProvenance,
 	kvKeyRlsTheta, kvKeyRlsPSym, kvKeyRatioHist, kvKeySFullHist,
 	kvKeyRatioOutlierStreak, kvKeyEmaSigma,
 	kvMidImpliedUAh, kvMidImpliedTs, kvMidCalTs,
@@ -74,11 +74,41 @@ func (tx batteryProfileTx) InsertEvent(kind, detail string) error {
 	return insertEventTx(tx.Tx, kind, detail)
 }
 
+func readBatteryGeneration(db rowExecutor) (int64, error) {
+	return readNonnegativeKVInt(db, kvBatteryGen)
+}
+
+func readNonnegativeKVInt(db rowExecutor, key string) (int64, error) {
+	var value int64
+	err := db.QueryRow(`SELECT v FROM kv WHERE k = ?`, key).Scan(&value)
+	if errors.Is(err, sql.ErrNoRows) {
+		return 0, nil
+	}
+	if err != nil {
+		return 0, fmt.Errorf("读取状态 %s：%w", key, err)
+	}
+	if value < 0 {
+		return 0, fmt.Errorf("状态 %s 的值无效：%d", key, value)
+	}
+	return value, nil
+}
+
+func readChargeSessionActive(db rowExecutor) (bool, error) {
+	active, err := readNonnegativeKVInt(db, kvSessActive)
+	if err != nil {
+		return false, err
+	}
+	if active > 1 {
+		return false, fmt.Errorf("充电会话活动状态无效：%d", active)
+	}
+	return active == 1, nil
+}
+
 // withBatteryProfile 在同一 SQLite 事务里读档案号并落盘。若另一个连接在
 // 读取档案号后抢先切换档案，SQLite 会拒绝旧快照升级为写事务。
 func (s *Store) withBatteryProfile(gen int64, fn func(batteryProfileTx) error) error {
 	return s.withTx(func(tx *sql.Tx) error {
-		current, _, err := txKVInt(tx, kvBatteryGen)
+		current, err := readBatteryGeneration(tx)
 		if err != nil {
 			return err
 		}
@@ -101,12 +131,12 @@ func batteryGenStart(st KVStore) int64 {
 func (s *Store) NewBatteryProfile(now int64) (int64, error) {
 	next := int64(0)
 	err := s.withTx(func(tx *sql.Tx) error {
-		if active, ok, err := txKVInt(tx, kvSessActive); err != nil {
+		if active, err := readChargeSessionActive(tx); err != nil {
 			return err
-		} else if ok && active == 1 {
+		} else if active {
 			return errBatterySessionActive
 		}
-		gen, _, err := txKVInt(tx, kvBatteryGen)
+		gen, err := readBatteryGeneration(tx)
 		if err != nil {
 			return err
 		}

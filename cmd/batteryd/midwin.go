@@ -57,11 +57,14 @@ func (p *Pipeline) calibrateMid(now int64) {
 			return tx.InsertEvent("mid_cal_skip", fmt.Sprintf("mid=%d 超出窗口", mid))
 		}
 		blended := emaBlend(ema, mid, 0)
+		if err := saveCalibratedEstimate(tx, ema, blended, now, estimateMid); err != nil {
+			return err
+		}
 		for _, pair := range []struct {
 			key   string
 			value int64
 		}{
-			{kvKeyEmaUAh, blended}, {kvMidImpliedUAh, mid},
+			{kvMidImpliedUAh, mid},
 			{kvMidImpliedTs, now}, {kvMidCalTs, now},
 		} {
 			if err := tx.KVSet(pair.key, strconv.FormatInt(pair.value, 10)); err != nil {

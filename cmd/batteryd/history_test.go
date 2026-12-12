@@ -1,6 +1,7 @@
 package main
 
 import (
+	"database/sql"
 	"path/filepath"
 	"testing"
 	"time"
@@ -62,6 +63,10 @@ func TestParseHistoryArgs(t *testing.T) {
 		{"before 负数", []string{"--before", "-1"}, historyOptions{}, true},
 		{"非法类型", []string{"--type", "rest"}, historyOptions{}, true},
 		{"缺值", []string{"--days"}, historyOptions{}, true},
+		{"追加分页", []string{"--view", "page", "--before", "123", "--since", "100"},
+			historyOptions{Days: 90, Limit: 20, Type: "all", View: historyViewPage, Before: 123, Since: 100}, false},
+		{"分页缺游标", []string{"--view", "page"}, historyOptions{}, true},
+		{"趋势传入分页起点", []string{"--view", "trends", "--since", "100"}, historyOptions{}, true},
 		{"未知参数", []string{"--foo", "1"}, historyOptions{}, true},
 	}
 	for _, tc := range tests {
@@ -106,7 +111,7 @@ func TestHistoryStats(t *testing.T) {
 		}
 	}
 
-	stats, err := s.HistoryStats(0)
+	stats, err := (storeReader{s.db}).HistoryStats(0, 10_000)
 	if err != nil {
 		t.Fatalf("HistoryStats: %v", err)
 	}
@@ -125,6 +130,7 @@ func TestHistoryStats(t *testing.T) {
 func TestHistoryEventBoundaries(t *testing.T) {
 	s := openTestStore(t, t.TempDir()+"/battery.db")
 	defer func() { _ = s.Close() }()
+	queries := storeReader{s.db}
 	mustSession := func(end int64) {
 		t.Helper()
 		if _, err := s.InsertSession(Session{StartTs: end - 100, EndTs: end, Valid: true}); err != nil {
@@ -152,7 +158,7 @@ func TestHistoryEventBoundaries(t *testing.T) {
 		{"仅充电", 0, "charge", 10, []HistoryBoundary{{"charge", 100}, {"charge", 90}}},
 	}
 	for _, tc := range cases {
-		got, err := s.HistoryEventBoundaries(0, tc.before, tc.typ, tc.limit)
+		got, err := queries.HistoryEventBoundaries(0, tc.before, tc.typ, tc.limit)
 		if err != nil {
 			t.Fatalf("%s: %v", tc.name, err)
 		}
@@ -165,13 +171,13 @@ func TestHistoryEventBoundaries(t *testing.T) {
 			}
 		}
 	}
-	if more, err := s.HistoryEventBefore(0, 90, "all"); err != nil || !more {
+	if more, err := queries.HistoryEventBefore(0, 90, "all"); err != nil || !more {
 		t.Fatalf("90 之前应有事件, got (%v,%v)", more, err)
 	}
-	if more, err := s.HistoryEventBefore(0, 80, "all"); err != nil || more {
+	if more, err := queries.HistoryEventBefore(0, 80, "all"); err != nil || more {
 		t.Fatalf("80 之前不应有事件, got (%v,%v)", more, err)
 	}
-	if more, err := s.HistoryEventBefore(0, 100, "discharge"); err != nil || !more {
+	if more, err := queries.HistoryEventBefore(0, 100, "discharge"); err != nil || !more {
 		t.Fatalf("放电的事件应早于 100, got (%v,%v)", more, err)
 	}
 }
@@ -221,6 +227,77 @@ func TestBuildHistoryDocSameSecondPagination(t *testing.T) {
 	}
 	if len(next.Events) != 1 || next.Events[0].TS != inRange-1000 || next.HasMore {
 		t.Fatalf("下一页 = %+v has_more=%v", next.Events, next.HasMore)
+	}
+}
+
+func TestHistoryDocUsesOneSnapshotAcrossConcurrentSettlement(t *testing.T) {
+	st := openTestStore(t, filepath.Join(t.TempDir(), "battery.db"))
+	t.Cleanup(func() { _ = st.Close() })
+	now := time.Unix(1_800_000_000, 0).UTC()
+	if err := st.withTx(func(tx *sql.Tx) error {
+		queries := storeReader{tx}
+		if _, err := queries.HistoryStats(0, now.Unix()); err != nil {
+			return err
+		}
+		if err := st.withChargeSettlement(0, "concurrent", func(writer *chargeSettlement) error {
+			if err := writer.insertSession(Session{StartTs: now.Unix() - 60, EndTs: now.Unix(), Valid: true}); err != nil {
+				return err
+			}
+			return writer.insertEstimate(now.Unix(), 4_000_000, estimateIntegral)
+		}); err != nil {
+			return err
+		}
+		doc, err := readHistoryDoc(tx, historyOptions{Days: 7, Limit: 20, Type: "all"}, now)
+		if err != nil {
+			return err
+		}
+		if doc.Summary.Sessions != 0 || len(doc.Events) != 0 || len(doc.Trends.Estimates) != 0 {
+			t.Fatalf("查询途中提交的估算不应混入读快照：%+v", doc)
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	fresh, err := buildHistoryDoc(st, historyOptions{Days: 7, Limit: 20, Type: "all"}, now)
+	if err != nil || fresh.Summary.Sessions != 1 || len(fresh.Events) != 1 || len(fresh.Trends.Estimates) != 1 {
+		t.Fatalf("新请求应读取已提交的全部结果：%+v，%v", fresh, err)
+	}
+}
+
+func TestHistoryPageReusesFirstWindowWithoutSummaryOrTrends(t *testing.T) {
+	s := openTestStore(t, filepath.Join(t.TempDir(), "battery.db"))
+	t.Cleanup(func() { _ = s.Close() })
+	now := time.Unix(1_800_000_000, 0).UTC()
+	since := now.AddDate(0, 0, -7).Unix()
+	for _, end := range []int64{now.Unix(), since + 1, now.Unix() + 1} {
+		if _, err := s.InsertSession(Session{StartTs: end - 60, EndTs: end, Valid: true}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	opt := historyOptions{Days: 7, Limit: 1, Type: "all", View: historyViewRecords}
+	first, err := buildHistoryDoc(s, opt, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if first.Summary.Sessions != 2 || first.Summary.Since != since || first.Trends != nil ||
+		first.NextBefore != now.Unix() || len(first.Events) != 1 || first.Events[0].TS != now.Unix() {
+		t.Fatalf("首屏查询范围不正确：%+v", first)
+	}
+	trendDoc, err := buildHistoryDoc(s, historyOptions{Days: 7, Type: "all", View: historyViewTrends}, now)
+	if err != nil || len(trendDoc.Events) != 0 || trendDoc.Trends == nil || len(trendDoc.Trends.Sessions) != 2 || trendDoc.HasMore {
+		t.Fatalf("趋势响应应不包含事件分页：%+v，%v", trendDoc, err)
+	}
+	mustExec(t, s, `DROP TABLE samples`)
+	mustExec(t, s, `DROP TABLE daily`)
+	opt.View, opt.Before, opt.Since = historyViewPage, first.NextBefore, first.Summary.Since
+	for _, nextNow := range []time.Time{now.AddDate(0, 0, 1), time.Unix(since-1, 0)} {
+		page, err := buildHistoryDoc(s, opt, nextNow)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if page.Summary != nil || page.Trends != nil || page.HasMore || len(page.Events) != 1 || page.Events[0].TS != since+1 {
+			t.Fatalf("加载更早应沿用首屏时间范围，只返回事件及游标：%+v", page)
+		}
 	}
 }
 

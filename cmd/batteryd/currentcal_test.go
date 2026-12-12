@@ -59,7 +59,7 @@ func TestLearnCurrentScale(t *testing.T) {
 func TestLearnCurrentScaleFromSessionEvents(t *testing.T) {
 	r := newPipeRig(t)
 	// 原始积分 2,001,720µA·s、电量计 1,074,000µAh（比值约 1.93×10³）
-	scale, learned := r.p.learnCurrentScaleFromSession(2_001_720, 1_074_000)
+	scale, learned := r.p.learnCurrentScaleFromSession(r.st, 2_001_720, 1_074_000)
 	if !learned || scale != 1000 {
 		t.Fatalf("学到刻度 = (%v, %v), want (1000, true)", scale, learned)
 	}
@@ -75,7 +75,7 @@ func TestLearnCurrentScaleFromSessionEvents(t *testing.T) {
 	}
 
 	// 同一刻度再学一次：不重复落盘/落事件，也不触发本会话重算
-	if scale, learned = r.p.learnCurrentScaleFromSession(2_001_720, 1_074_000); learned || scale != 1000 {
+	if scale, learned = r.p.learnCurrentScaleFromSession(r.st, 2_001_720, 1_074_000); learned || scale != 1000 {
 		t.Fatalf("重复学习 = (%v, %v), want (1000, false)", scale, learned)
 	}
 	if err := r.st.db.QueryRow(`SELECT count(*) FROM events WHERE kind='cur_cal'`).Scan(&n); err != nil {
@@ -86,7 +86,7 @@ func TestLearnCurrentScaleFromSessionEvents(t *testing.T) {
 	}
 
 	// 比值 3.5 倍：不覆盖已学刻度，只落 cur_cal_fail 留痕
-	if scale, learned = r.p.learnCurrentScaleFromSession(5_000_000*3600, 17_500_000); learned || scale != 0 {
+	if scale, learned = r.p.learnCurrentScaleFromSession(r.st, 5_000_000*3600, 17_500_000); learned || scale != 0 {
 		t.Fatalf("异常比值 = (%v, %v), want (0, false)", scale, learned)
 	}
 	if got, ok := kvString(t, r.st, kvCurrentScale); !ok || got != "1000" {
@@ -665,7 +665,7 @@ func TestCurrentScaleChangeRequiresConfirmation(t *testing.T) {
 	const rawUAs = int64(5_000_000) * 3600
 	const counterUAh = int64(5_000_000)
 	for i := 1; i <= curScaleConfirmSessions; i++ {
-		scale, learned := r.p.learnCurrentScaleFromSession(rawUAs, counterUAh)
+		scale, learned := r.p.learnCurrentScaleFromSession(r.st, rawUAs, counterUAh)
 		if i < curScaleConfirmSessions {
 			if learned {
 				t.Fatalf("第 %d 次会话不应立即改写已学刻度", i)
@@ -710,21 +710,21 @@ func TestCurrentScaleCandidateResetByMatchingSession(t *testing.T) {
 		t.Fatal(err)
 	}
 	// 一次 ×1 候选（1/3）。
-	if _, learned := r.p.learnCurrentScaleFromSession(5_000_000*3600, 5_000_000); learned {
+	if _, learned := r.p.learnCurrentScaleFromSession(r.st, 5_000_000*3600, 5_000_000); learned {
 		t.Fatal("单次候选不应采纳")
 	}
 	if got := kvInt(r.st, kvCurrentScaleCandN); got != 1 {
 		t.Fatalf("候选次数 = %d, want 1", got)
 	}
 	// 再来一次与旧刻度一致的会话（比值 1000）⇒ 清空候选。
-	if _, learned := r.p.learnCurrentScaleFromSession(3_600_000, 1_000_000); learned {
+	if _, learned := r.p.learnCurrentScaleFromSession(r.st, 3_600_000, 1_000_000); learned {
 		t.Fatal("与旧刻度一致不应触发采纳")
 	}
 	if got := kvInt(r.st, kvCurrentScaleCandN); got != 0 {
 		t.Fatalf("匹配旧刻度后候选次数应清零, got %d", got)
 	}
 	// 重新开始计数：一次 ×1 只到 1/3。
-	if _, learned := r.p.learnCurrentScaleFromSession(5_000_000*3600, 5_000_000); learned {
+	if _, learned := r.p.learnCurrentScaleFromSession(r.st, 5_000_000*3600, 5_000_000); learned {
 		t.Fatal("候选重新计数后不应立即采纳")
 	}
 	if got := kvInt(r.st, kvCurrentScaleCandN); got != 1 {
@@ -735,7 +735,7 @@ func TestCurrentScaleCandidateResetByMatchingSession(t *testing.T) {
 // 首次学习（库中无旧刻度）仍立即生效，否则新机前几个会话没有标尺。
 func TestCurrentScaleFirstLearnImmediate(t *testing.T) {
 	r := newPipeRig(t)
-	scale, learned := r.p.learnCurrentScaleFromSession(3_600_000, 1_000_000)
+	scale, learned := r.p.learnCurrentScaleFromSession(r.st, 3_600_000, 1_000_000)
 	if !learned || scale != 1000 {
 		t.Fatalf("首次学习应立即采纳 ×1000, got (%v,%v)", scale, learned)
 	}

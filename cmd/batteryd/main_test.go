@@ -78,17 +78,18 @@ func TestTickStoreFailureWrappedAsSettleError(t *testing.T) {
 	r.put(30, 6000000, 4200000)
 	r.step("Charging")
 
-	_ = r.st.Close()
+	mustExec(t, r.st, `CREATE TRIGGER fail_session_insert BEFORE INSERT ON sessions
+		BEGIN SELECT RAISE(ABORT, 'session write failed'); END`)
 	r.put(30, 500000, 4300000)
 	var se *SettleError
-	// 去抖期内不触库；3 拍后进入结算路径才会写库失败
+	// 去抖结束后才写入会话记录。
 	_, err := r.p.Tick("Discharging")
 	if err != nil {
-		t.Fatalf("去抖第 1 拍不应触库, got %v", err)
+		t.Fatalf("去抖第 1 拍不应进入结算, got %v", err)
 	}
 	_, err = r.p.Tick("Discharging")
 	if err != nil {
-		t.Fatalf("去抖第 2 拍不应触库, got %v", err)
+		t.Fatalf("去抖第 2 拍不应进入结算, got %v", err)
 	}
 	_, err = r.p.Tick("Discharging")
 	if !errors.As(err, &se) {

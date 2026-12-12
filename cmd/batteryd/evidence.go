@@ -3,6 +3,7 @@ package main
 import (
 	"database/sql"
 	"fmt"
+	"strconv"
 )
 
 // MetricStatus 是后端对健康度可用性的唯一判断。前端只负责把这个枚举翻译成
@@ -27,23 +28,23 @@ const (
 	recentEvidenceSessions   = 20
 )
 
-// CapacityEvidence 是健康度结论的可追溯依据。JSON 字段采用 mAh / Unix 秒，
-// 与 WebUI 现有展示单位一致；缺失字段省略，不把“没有”伪装成 0。
-//
-// session_ids 用 start_ts-end_ts 标识会话（sessions 表没有独立公开 id）；
-// 最多保留最近 recentEvidenceSessions 条有效会话，避免 JSON 随历史无限膨胀。
+// session_ids 保留旧时间标识，session_record_ids 使用历史接口的记录 ID。
+// source 是最近采信充电会话的电量来源，update_source 是当前估算的最近更新渠道。
 type CapacityEvidence struct {
-	ValueMah           *int64   `json:"value_mah,omitempty"`
-	DesignMah          *int64   `json:"design_mah,omitempty"`
-	Source             string   `json:"source,omitempty"`
-	Status             string   `json:"status,omitempty"`
-	UpdatedAt          *int64   `json:"updated_at,omitempty"`
-	SampleCount        int64    `json:"sample_count,omitempty"`
-	SessionIDs         []string `json:"session_ids,omitempty"`
-	AlgorithmVersion   string   `json:"algorithm_version,omitempty"`
-	CalibrationVersion string   `json:"calibration_version,omitempty"`
-	BatteryEpoch       string   `json:"battery_epoch,omitempty"`
-	BatterySince       int64    `json:"battery_since"`
+	ValueMah           *int64         `json:"value_mah,omitempty"`
+	DesignMah          *int64         `json:"design_mah,omitempty"`
+	Source             string         `json:"source,omitempty"`
+	UpdateSource       estimateOrigin `json:"update_source,omitempty"`
+	LastChargeAt       int64          `json:"last_charge_at,omitempty"`
+	Status             string         `json:"status,omitempty"`
+	UpdatedAt          *int64         `json:"updated_at,omitempty"`
+	SampleCount        int64          `json:"sample_count,omitempty"`
+	SessionIDs         []string       `json:"session_ids,omitempty"`
+	SessionRecordIDs   []string       `json:"session_record_ids,omitempty"`
+	AlgorithmVersion   string         `json:"algorithm_version,omitempty"`
+	CalibrationVersion string         `json:"calibration_version,omitempty"`
+	BatteryEpoch       string         `json:"battery_epoch,omitempty"`
+	BatterySince       int64          `json:"battery_since"`
 }
 
 // metricStatusFor 是健康度状态的纯函数版本：顺序固定为
@@ -55,10 +56,10 @@ func metricStatusFor(d Design, snap Snapshot, now int64) string {
 	if snap.EstUAh == nil {
 		return metricLearning
 	}
-	if snap.Quality != nil && !snap.Quality.OK {
+	if snap.EstUpdated <= 0 || (snap.Quality != nil && !snap.Quality.OK) {
 		return metricUncertain
 	}
-	if snap.EstUpdated > 0 && now-snap.EstUpdated > metricStaleAfterSec {
+	if now-snap.EstUpdated > metricStaleAfterSec {
 		return metricStale
 	}
 	return metricReady
@@ -111,53 +112,73 @@ func buildCapacityEvidence(d Design, snap Snapshot, gen, since int64, sessionIDs
 	return ev
 }
 
-// loadCapacityEvidence 在同一份读快照中读取档案和估算依据。时间只精确到秒，
-// 以档案起点之后开账的会话作为新电池证据。
 func (s *Store) loadCapacityEvidence(d Design, snap *Snapshot, now int64) error {
-	return s.withTx(func(tx *sql.Tx) error {
-		gen, _, err := txKVInt(tx, kvBatteryGen)
-		if err != nil {
-			return err
-		}
-		since, _, err := txKVInt(tx, kvBatteryGenTs)
-		if err != nil {
-			return err
-		}
-		ids, err := readEstimateEvidence(tx, snap, since)
-		if err != nil {
-			return err
-		}
-		snap.Evidence = buildCapacityEvidence(d, *snap, gen, since, ids, now)
-		return nil
-	})
+	return s.withTx(func(tx *sql.Tx) error { return loadCapacityEvidence(tx, d, snap, now) })
 }
 
-func readEstimateEvidence(tx *sql.Tx, snap *Snapshot, since int64) ([]string, error) {
-	ema, _, err := txKVInt(tx, kvKeyEmaUAh)
-	if err != nil || ema <= 0 {
-		return nil, err
+func loadCapacityEvidence(tx *sql.Tx, d Design, snap *Snapshot, now int64) error {
+	gen, err := readBatteryGeneration(tx)
+	if err != nil {
+		return err
 	}
-	samples, _, err := txKVInt(tx, kvKeySamples)
-	if err != nil || samples <= 0 {
-		return nil, err
+	since, err := readNonnegativeKVInt(tx, kvBatteryGenTs)
+	if err != nil {
+		return err
+	}
+	if err := readEstimateValue(tx, snap); err != nil {
+		return err
+	}
+	var provenance estimateProvenance
+	var legacyIDs, ids []string
+	if snap.EstUAh != nil {
+		provenance, err = loadEstimateProvenance(tx, *snap.EstUAh, since)
+		if err != nil {
+			return err
+		}
+		snap.EstUpdated = provenance.UpdatedAt
+		snap.EstSource = string(provenance.ChargeSource)
+		legacyIDs, ids, err = estimateSessionIDs(tx, since, provenance.ChargeAt)
+		if err != nil {
+			return err
+		}
+	}
+	snap.Evidence = buildCapacityEvidence(d, *snap, gen, since, legacyIDs, now)
+	if snap.Evidence != nil {
+		snap.Evidence.UpdateSource = provenance.UpdateSource
+		snap.Evidence.LastChargeAt = provenance.ChargeAt
+		snap.Evidence.SessionRecordIDs = ids
+	}
+	return nil
+}
+
+func readEstimateValue(tx *sql.Tx, snap *Snapshot) error {
+	ema, err := readNonnegativeKVInt(tx, kvKeyEmaUAh)
+	if err != nil || ema == 0 {
+		return err
+	}
+	samples, err := readNonnegativeKVInt(tx, kvKeySamples)
+	if err != nil || samples == 0 {
+		return err
 	}
 	snap.EstUAh, snap.Samples = &ema, samples
-	if err := tx.QueryRow(`SELECT COALESCE(MAX(ts), 0) FROM estimates WHERE ts > ?`, since).Scan(&snap.EstUpdated); err != nil {
-		return nil, err
-	}
-	rows, err := queryAll(tx, `SELECT `+sessionColumns+` FROM sessions
+	return nil
+}
+
+func estimateSessionIDs(tx *sql.Tx, since, chargeAt int64) (legacy, ids []string, err error) {
+	rows, err := tx.Query(`SELECT id, start_ts, end_ts FROM sessions
 		WHERE valid = 1 AND start_ts > ? AND end_ts <= ? ORDER BY end_ts DESC, id DESC LIMIT ?`,
-		scanSession, since, snap.EstUpdated, recentEvidenceSessions)
-	if err != nil || len(rows) == 0 {
-		return nil, err
+		since, chargeAt, recentEvidenceSessions)
+	if err != nil {
+		return nil, nil, err
 	}
-	snap.EstSource = "integral"
-	if rows[0].CounterUAh > 0 {
-		snap.EstSource = "counter"
+	defer rows.Close()
+	for rows.Next() {
+		var id, start, end int64
+		if err := rows.Scan(&id, &start, &end); err != nil {
+			return nil, nil, err
+		}
+		legacy = append(legacy, fmt.Sprintf("%d-%d", start, end))
+		ids = append(ids, strconv.FormatInt(id, 10))
 	}
-	ids := make([]string, 0, len(rows))
-	for _, row := range rows {
-		ids = append(ids, fmt.Sprintf("%d-%d", row.StartTs, row.EndTs))
-	}
-	return ids, nil
+	return legacy, ids, rows.Err()
 }

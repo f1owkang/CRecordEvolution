@@ -66,9 +66,8 @@ func TestRestStreakResetsAcrossChargeCycles(t *testing.T) {
 // 守护进程立即退出（静息放电每 60s 写一次，一次 SQLITE_BUSY 就会永久停采）。
 func TestRestPointWriteFailureIsNotFatal(t *testing.T) {
 	r := newPipeRig(t)
-	if err := r.st.Close(); err != nil {
-		t.Fatalf("关闭 store: %v", err)
-	}
+	mustExec(t, r.st, `CREATE TRIGGER fail_rest_point_insert BEFORE INSERT ON rest_points
+		BEGIN SELECT RAISE(ABORT, 'rest point write failed'); END`)
 	var lastErr error
 	for i := 0; i < 3; i++ {
 		r.put(50, 20_000, 3_800_000)
@@ -117,7 +116,7 @@ func TestCounterHolePersistsAcrossRestart(t *testing.T) {
 		t.Fatalf("恢复 counterAccUAh = %d, want 1400000", r.p.sess.counterAccUAh)
 	}
 	// 结算走裁决：hole ⇒ 回退电流积分，sessions.cc 必须为 0。
-	counterUAh, _ := r.p.adjudicateCounter(&r.p.sess, &Session{StartCap: 20, EndCap: 60})
+	counterUAh, _ := r.p.adjudicateCounter(r.st, &r.p.sess, &Session{StartCap: 20, EndCap: 60})
 	if counterUAh != 0 {
 		t.Fatalf("counterHole 会话应回退积分（cc=0），got %d", counterUAh)
 	}
@@ -374,7 +373,10 @@ func TestReloadDesignPicksUpManualOverride(t *testing.T) {
 	st := openTestStore(t, filepath.Join(dir, "battery.db"))
 	t.Cleanup(func() { _ = st.Close() })
 	a := &app{moddir: dir, st: st, fs: SysFS{Base: filepath.Join(dir, "sys")}}
-	p := NewPipeline(a.fs, st, NewStable(st), 0, 1, time.Now)
+	p, err := NewPipeline(a.fs, st, NewStable(st), 0, 1, time.Now)
+	if err != nil {
+		t.Fatal(err)
+	}
 	dataDir := filepath.Join(dir, "data")
 	if err := writeDesignOverride(dataDir, 3220); err != nil {
 		t.Fatalf("写覆盖: %v", err)

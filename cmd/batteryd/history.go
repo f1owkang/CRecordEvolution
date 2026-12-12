@@ -1,6 +1,7 @@
 package main
 
 import (
+	"database/sql"
 	"encoding/json"
 	"fmt"
 	"slices"
@@ -18,6 +19,9 @@ const (
 	historyMaxLimit     = 50
 	historyMaxDays      = 90
 	historyTrendLimit   = 120
+	historyViewRecords  = "records"
+	historyViewTrends   = "trends"
+	historyViewPage     = "page"
 )
 
 // historyOptions 为 history 子命令的解析后参数（范围/分页/类型筛选）。
@@ -25,6 +29,8 @@ type historyOptions struct {
 	Days           int
 	Limit          int
 	Before         int64
+	Since          int64
+	View           string
 	Type           string // all | charge | discharge
 	CurrentBattery bool
 }
@@ -78,13 +84,13 @@ type archiveEntry struct {
 
 // historyDoc 为 `batteryd history` 的 JSON 输出结构。
 type historyDoc struct {
-	Protocol     int            `json:"protocol"`
-	Events       []historyEvent `json:"events"`
-	HasMore      bool           `json:"has_more"`
-	NextBefore   int64          `json:"next_before,omitempty"`
-	Summary      historySummary `json:"summary"`
-	Trends       historyTrends  `json:"trends"`
-	BatterySince *int64         `json:"battery_since,omitempty"`
+	Protocol     int             `json:"protocol"`
+	Events       []historyEvent  `json:"events"`
+	HasMore      bool            `json:"has_more"`
+	NextBefore   int64           `json:"next_before,omitempty"`
+	Summary      *historySummary `json:"summary,omitempty"`
+	Trends       *historyTrends  `json:"trends,omitempty"`
+	BatterySince *int64          `json:"battery_since,omitempty"`
 }
 
 // parseHistoryArgs 解析 history 子命令参数并校验取值范围。
@@ -125,6 +131,17 @@ func parseHistoryArgs(args []string) (historyOptions, error) {
 				return opt, fmt.Errorf("history: --before 必须是非负整数")
 			}
 			opt.Before = n
+		case "--view":
+			if val != historyViewRecords && val != historyViewTrends && val != historyViewPage {
+				return opt, fmt.Errorf("history: --view 必须是 records/trends/page")
+			}
+			opt.View = val
+		case "--since":
+			n, err := strconv.ParseInt(val, 10, 64)
+			if err != nil || n <= 0 {
+				return opt, fmt.Errorf("history: --since 必须是正整数")
+			}
+			opt.Since = n
 		case "--type":
 			if val != "all" && val != "charge" && val != "discharge" {
 				return opt, fmt.Errorf("history: --type 必须是 all/charge/discharge")
@@ -133,6 +150,15 @@ func parseHistoryArgs(args []string) (historyOptions, error) {
 		default:
 			return opt, fmt.Errorf("history: 未知参数 %s", arg)
 		}
+	}
+	if opt.View == historyViewPage && opt.Before == 0 {
+		return opt, fmt.Errorf("history: page 需要 --before")
+	}
+	if opt.Since != 0 && (opt.View != historyViewPage || opt.Since >= opt.Before) {
+		return opt, fmt.Errorf("history: --since 仅用于指定更早记录页的起点，且必须小于 --before")
+	}
+	if opt.CurrentBattery && opt.View != "" {
+		return opt, fmt.Errorf("history: --current-battery 已限定为当前电池趋势")
 	}
 	return opt, nil
 }
@@ -143,13 +169,13 @@ func runHistory(args []string) error {
 	if err != nil {
 		return err
 	}
-	a, err := newAppReadOnly()
+	st, err := openReadOnlyModuleStore()
 	if err != nil {
 		return err
 	}
-	defer a.st.Close()
+	defer st.Close()
 
-	doc, err := buildHistoryDoc(a.st, opt, localNow())
+	doc, err := buildHistoryDoc(st, opt, localNow())
 	if err != nil {
 		return err
 	}
@@ -161,28 +187,75 @@ func runHistory(args []string) error {
 	return nil
 }
 
-// buildHistoryDoc 合并充电/放电事件，按时间倒序分页并附带摘要与趋势点。
-//
-// 过滤、排序与游标分页全部下推到 SQLite——
-//  1. HistoryEventBoundaries 只取前 limit 个「类型+时间戳」边界；
-//  2. 同秒事件全部并入本页，下一页从严格小于该秒开始；
-//  3. 只把本页范围内的完整行读回 Go（不再读整个 90 天范围的全量会话）；
-//  4. 摘要走 SQL 聚合（HistoryStats），趋势只取最近 N 条。
 func buildHistoryDoc(st *Store, opt historyOptions, now time.Time) (*historyDoc, error) {
-	since := now.AddDate(0, 0, -opt.Days).Unix()
-	until := now.Unix()
-	if opt.CurrentBattery {
-		start := batteryGenStart(st)
-		trends, err := loadHistoryTrends(st, max(since, start+1), start)
-		return &historyDoc{Protocol: jsonProtocolVersion, Events: []historyEvent{}, Trends: trends, BatterySince: &start}, err
-	}
-
-	stats, err := st.HistoryStats(since)
+	var doc *historyDoc
+	err := st.withTx(func(tx *sql.Tx) error {
+		var err error
+		doc, err = readHistoryDoc(tx, opt, now)
+		return err
+	})
 	if err != nil {
 		return nil, err
 	}
+	return doc, nil
+}
+
+func readHistoryDoc(tx *sql.Tx, opt historyOptions, now time.Time) (*historyDoc, error) {
+	since := now.AddDate(0, 0, -opt.Days).Unix()
+	if opt.Since != 0 {
+		since = opt.Since
+	}
+	until := now.Unix()
+	queries := storeReader{tx}
+	doc := &historyDoc{Protocol: jsonProtocolVersion, Events: []historyEvent{}}
+	if opt.CurrentBattery {
+		start, err := readNonnegativeKVInt(tx, kvBatteryGenTs)
+		if err != nil {
+			return nil, err
+		}
+		trends, err := loadHistoryTrends(queries, max(since, start+1), until, start)
+		doc.BatterySince, doc.Summary, doc.Trends = &start, &historySummary{}, &trends
+		return doc, err
+	}
+
+	if opt.View != historyViewPage {
+		summary, err := buildHistorySummary(queries, opt.Days, since, until)
+		if err != nil {
+			return nil, err
+		}
+		doc.Summary = &summary
+	}
+	if opt.View != historyViewTrends {
+		before := opt.Before
+		if opt.View != historyViewPage {
+			before = until + 1
+			if opt.Before > 0 {
+				before = min(before, opt.Before)
+			}
+		}
+		events, nextBefore, err := readHistoryPage(queries, since, before, opt)
+		if err != nil {
+			return nil, err
+		}
+		doc.Events, doc.NextBefore, doc.HasMore = events, nextBefore, nextBefore > 0
+	}
+	if opt.View == "" || opt.View == historyViewTrends {
+		trends, err := loadHistoryTrends(queries, since, until, 0)
+		if err != nil {
+			return nil, err
+		}
+		doc.Trends = &trends
+	}
+	return doc, nil
+}
+
+func buildHistorySummary(queries storeReader, days int, since, until int64) (historySummary, error) {
+	stats, err := queries.HistoryStats(since, until)
+	if err != nil {
+		return historySummary{}, err
+	}
 	summary := historySummary{
-		Days: opt.Days, Since: since, Until: until,
+		Days: days, Since: since, Until: until,
 		Sessions: int(stats.Sessions), ValidSessions: int(stats.ValidSessions),
 		Discharges: int(stats.Discharges), Samples: stats.Samples,
 		NewestTs: stats.NewestTs, OldestTs: stats.OldestTs,
@@ -192,19 +265,22 @@ func buildHistoryDoc(st *Store, opt historyOptions, now time.Time) (*historyDoc,
 		summary.AvgMah = (stats.ChargeUAh / stats.ValidSessions) / 1000
 		summary.AvgSecs = stats.SecsSum / stats.ValidSessions
 	}
+	return summary, nil
+}
 
+func readHistoryPage(st storeReader, since, before int64, opt historyOptions) ([]historyEvent, int64, error) {
 	page := []historyEvent{}
 	hasMore := false
 	nextBefore := int64(0)
-	bounds, err := st.HistoryEventBoundaries(since, opt.Before, opt.Type, opt.Limit)
+	bounds, err := st.HistoryEventBoundaries(since, before, opt.Type, opt.Limit)
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	if len(bounds) > 0 {
 		// 本页下界（含）就是本页第 limit 条边界的时间戳；同秒事件全部并入。
 		cutoff := bounds[len(bounds)-1].TS
 		if hasMore, err = st.HistoryEventBefore(since, cutoff, opt.Type); err != nil {
-			return nil, err
+			return nil, 0, err
 		}
 		if hasMore {
 			nextBefore = cutoff
@@ -212,13 +288,13 @@ func buildHistoryDoc(st *Store, opt historyOptions, now time.Time) (*historyDoc,
 		var sessRows []Session
 		var disRows []DischargeRow
 		if opt.Type != "discharge" {
-			if sessRows, err = st.SessionsEndingBetween(cutoff, opt.Before); err != nil {
-				return nil, err
+			if sessRows, err = st.SessionsEndingBetween(cutoff, before); err != nil {
+				return nil, 0, err
 			}
 		}
 		if opt.Type != "charge" {
-			if disRows, err = st.DischargeEndingBetween(cutoff, opt.Before); err != nil {
-				return nil, err
+			if disRows, err = st.DischargeEndingBetween(cutoff, before); err != nil {
+				return nil, 0, err
 			}
 		}
 		page = make([]historyEvent, 0, len(sessRows)+len(disRows))
@@ -230,8 +306,8 @@ func buildHistoryDoc(st *Store, opt historyOptions, now time.Time) (*historyDoc,
 			de := convDischarge(dr)
 			page = append(page, historyEvent{Kind: "discharge", TS: de.TS, Discharge: &de})
 		}
-		// 同一秒内按 kind 固定排序，保证分页游标与展示顺序稳定。
-		sort.Slice(page, func(i, j int) bool {
+		// 同秒同类记录保留数据库返回的 ID 顺序。
+		sort.SliceStable(page, func(i, j int) bool {
 			if page[i].TS != page[j].TS {
 				return page[i].TS > page[j].TS
 			}
@@ -239,26 +315,15 @@ func buildHistoryDoc(st *Store, opt historyOptions, now time.Time) (*historyDoc,
 		})
 	}
 
-	trends, err := loadHistoryTrends(st, since, 0)
-	if err != nil {
-		return nil, err
-	}
-	return &historyDoc{
-		Protocol:   jsonProtocolVersion,
-		Events:     page,
-		HasMore:    hasMore,
-		NextBefore: nextBefore,
-		Summary:    summary,
-		Trends:     trends,
-	}, nil
+	return page, nextBefore, nil
 }
 
 // loadHistoryTrends 读取各类趋势点并统一为时间升序；每类最多 historyTrendLimit
 // 点，LIMIT 下推到 SQL（会话/放电不再先拉全量再在 Go 里截断）。
-func loadHistoryTrends(st *Store, since, batteryStart int64) (historyTrends, error) {
+func loadHistoryTrends(st storeReader, since, until, batteryStart int64) (historyTrends, error) {
 	tr := historyTrends{}
 
-	sessRows, err := st.SessionsSinceLimit(since, historyTrendLimit)
+	sessRows, err := st.SessionsSinceLimit(since, until, historyTrendLimit)
 	if err != nil {
 		return tr, err
 	}
@@ -268,7 +333,7 @@ func loadHistoryTrends(st *Store, since, batteryStart int64) (historyTrends, err
 	tr.Sessions = convSessions(sessRows)
 	reverseInPlace(tr.Sessions)
 
-	disRows, err := st.DischargeSinceLimit(since, historyTrendLimit)
+	disRows, err := st.DischargeSinceLimit(since, until, historyTrendLimit)
 	if err != nil {
 		return tr, err
 	}
@@ -278,21 +343,21 @@ func loadHistoryTrends(st *Store, since, batteryStart int64) (historyTrends, err
 	tr.Discharge = convDischarges(disRows)
 	reverseInPlace(tr.Discharge)
 
-	restRows, err := st.RestPointsSince(since, historyTrendLimit)
+	restRows, err := st.RestPointsSince(since, until, historyTrendLimit)
 	if err != nil {
 		return tr, err
 	}
 	tr.RestPoints = convRestPoints(restRows)
 	reverseInPlace(tr.RestPoints)
 
-	ccctRows, err := st.CCCTSince(since, historyTrendLimit)
+	ccctRows, err := st.CCCTSince(since, until, historyTrendLimit)
 	if err != nil {
 		return tr, err
 	}
 	tr.Ccct = convCCCT(ccctRows)
 	reverseInPlace(tr.Ccct)
 
-	icaRows, err := st.ICAPeaksSince(since, historyTrendLimit)
+	icaRows, err := st.ICAPeaksSince(since, until, historyTrendLimit)
 	if err != nil {
 		return tr, err
 	}
@@ -307,7 +372,7 @@ func loadHistoryTrends(st *Store, since, batteryStart int64) (historyTrends, err
 	}
 	reverseInPlace(tr.IcaPeaks)
 
-	estRows, err := st.EstimatesSince(since, historyTrendLimit)
+	estRows, err := st.EstimatesSince(since, until, historyTrendLimit)
 	if err != nil {
 		return tr, err
 	}
@@ -320,7 +385,7 @@ func loadHistoryTrends(st *Store, since, batteryStart int64) (historyTrends, err
 		return tr, err
 	}
 	dailyRows = slices.DeleteFunc(dailyRows, func(r DailyRow) bool {
-		return r.TS <= batteryStart || r.UAh <= 0
+		return r.TS <= batteryStart || r.TS > until || r.UAh <= 0
 	})
 	for _, row := range dailyRows {
 		if tr.ArchiveLatest == nil || row.TS >= tr.ArchiveLatest.TS {

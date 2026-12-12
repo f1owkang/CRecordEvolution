@@ -1,6 +1,7 @@
 package main
 
 import (
+	"database/sql"
 	"encoding/json"
 	"fmt"
 	"math"
@@ -62,36 +63,51 @@ type sessionScreenSummary struct {
 }
 
 // 旧调用省略类型时保持充电优先。
-func parseSessionArgs(args []string) (int64, string, error) {
-	if len(args) < 1 || len(args) > 2 {
-		return 0, "", fmt.Errorf("用法: batteryd session <end_ts> [charge|discharge]")
+func parseSessionArgs(args []string) (endTs int64, kind string, id int64, err error) {
+	if len(args) < 1 || len(args) > 3 {
+		return 0, "", 0, fmt.Errorf("用法: batteryd session <end_ts> [charge [id]|discharge]")
 	}
-	ts, err := strconv.ParseInt(args[0], 10, 64)
-	if err != nil || ts <= 0 {
-		return 0, "", fmt.Errorf("session: end_ts 必须是正整数")
+	endTs, err = strconv.ParseInt(args[0], 10, 64)
+	if err != nil || endTs <= 0 {
+		return 0, "", 0, fmt.Errorf("session: end_ts 必须是正整数")
 	}
-	kind := ""
-	if len(args) == 2 {
+	if len(args) >= 2 {
 		kind = args[1]
 		if kind != "charge" && kind != "discharge" {
-			return 0, "", fmt.Errorf("session: 类型必须是 charge 或 discharge")
+			return 0, "", 0, fmt.Errorf("session: 类型必须是 charge 或 discharge")
 		}
 	}
-	return ts, kind, nil
+	if len(args) == 3 {
+		id, err = strconv.ParseInt(args[2], 10, 64)
+		if err != nil || id <= 0 || kind != "charge" {
+			return 0, "", 0, fmt.Errorf("session: id 必须是充电记录的正整数标识")
+		}
+	}
+	return endTs, kind, id, nil
 }
 
 // buildSessionDetail 读取指定结束时刻的充电/放电记录与该时段采样。只读：
 // 供 WebUI 详情使用；未找到记录时返回错误。
 func buildSessionDetail(st *Store, endTs int64, kind string) (*sessionDetailDoc, error) {
-	return buildSessionDetailWithSampleLimit(st, endTs, kind, sessionSampleLimit)
+	return buildSessionDetailWithSampleLimit(st, endTs, kind, 0, sessionSampleLimit)
 }
 
-func buildSessionDetailWithSampleLimit(st *Store, endTs int64, kind string, sampleLimit int) (*sessionDetailDoc, error) {
+func buildSessionDetailWithSampleLimit(st *Store, endTs int64, kind string, id int64, sampleLimit int) (*sessionDetailDoc, error) {
+	var doc *sessionDetailDoc
+	err := st.withTx(func(tx *sql.Tx) error {
+		var err error
+		doc, err = readSessionDetail(storeReader{tx}, endTs, kind, id, sampleLimit)
+		return err
+	})
+	return doc, err
+}
+
+func readSessionDetail(st storeReader, endTs int64, kind string, id int64, sampleLimit int) (*sessionDetailDoc, error) {
 	var sess *Session
 	var dis *DischargeRow
 	var err error
 	if kind != "discharge" {
-		sess, err = st.SessionByEnd(endTs)
+		sess, err = st.LookupChargeSession(endTs, id)
 		if err != nil {
 			return nil, err
 		}
@@ -270,16 +286,16 @@ func sessionSampleGaps(rows []SampleRow, maxGapSecs, guideGapSecs int64) ([]stri
 // runSession 只读打开数据库，输出会话详情
 // JSON（记录 + 采样曲线 + 原因）。
 func runSession(args []string) error {
-	ts, kind, err := parseSessionArgs(args)
+	ts, kind, id, err := parseSessionArgs(args)
 	if err != nil {
 		return err
 	}
-	a, err := newAppReadOnly()
+	st, err := openReadOnlyModuleStore()
 	if err != nil {
 		return err
 	}
-	defer a.st.Close()
-	doc, err := buildSessionDetail(a.st, ts, kind)
+	defer st.Close()
+	doc, err := buildSessionDetailWithSampleLimit(st, ts, kind, id, sessionSampleLimit)
 	if err != nil {
 		return err
 	}

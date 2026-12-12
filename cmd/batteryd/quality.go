@@ -110,12 +110,12 @@ func (p *Pipeline) checkQuality() {
 	}
 }
 
-type qualityStore interface {
+type eventKVStore interface {
 	KVStore
 	InsertEvent(kind, detail string) error
 }
 
-func (p *Pipeline) checkQualityWithStore(st qualityStore, now int64) string {
+func (p *Pipeline) checkQualityWithStore(st eventKVStore, now int64) string {
 	mid := impliedForQuality(st, kvMidImpliedUAh, kvMidImpliedTs, "mid", now)
 	dis := impliedForQuality(st, kvDisImpliedUAh, kvDisImpliedTs, "dis", now)
 	// σ 只有 ML 通道有效：stable 读到残留 kv 会污染质量评价，按通道过滤。
@@ -159,7 +159,7 @@ func (p *Pipeline) checkQualityWithStore(st qualityStore, now int64) string {
 // impliedForQuality 读取一路隐含容量并做时效装配：过期的按缺失（0）返回并落
 // quality_stale 事件；缺时间戳的旧库回填当前时间（宽限 retainDays 天）并说明。
 // 值本身缺失（≤0）时什么都不做。返回时效判定供分维度质量评价复用。
-func impliedForQuality(st qualityStore, valueKey, tsKey, name string, now int64) impliedFreshness {
+func impliedForQuality(st eventKVStore, valueKey, tsKey, name string, now int64) impliedFreshness {
 	f := judgeImpliedFreshness(kvInt(st, valueKey), kvInt(st, tsKey), now, retainDays)
 	switch {
 	case f.MissingTS:

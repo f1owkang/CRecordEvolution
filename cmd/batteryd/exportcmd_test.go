@@ -89,7 +89,7 @@ func TestBuildExportCSVAndJSON(t *testing.T) {
 	if err != nil || len(rows) != 3 {
 		t.Fatalf("CSV 行数 = %d, err=%v", len(rows), err)
 	}
-	if len(rows[0]) != 18 || rows[1][0] != "charge" || rows[2][0] != "discharge" {
+	if len(rows[0]) != 19 || rows[0][18] != "record_id" || rows[1][0] != "charge" || rows[2][0] != "discharge" {
 		t.Fatalf("CSV 结构不符: header=%v rows=%v", rows[0], rows[1:])
 	}
 	if rows[1][13] != "3000000" || rows[1][14] != "2160000000" {
@@ -106,6 +106,9 @@ func TestBuildExportCSVAndJSON(t *testing.T) {
 	if len(doc.Sessions) != 1 || len(doc.Discharges) != 1 || len(doc.Estimates) != 1 || len(doc.Daily) != 1 {
 		t.Fatalf("导出计数不符: %d/%d/%d/%d",
 			len(doc.Sessions), len(doc.Discharges), len(doc.Estimates), len(doc.Daily))
+	}
+	if rows[1][18] != intStr(doc.Sessions[0].ID) || rows[2][18] != intStr(doc.Discharges[0].TS) {
+		t.Fatalf("CSV 记录标识应与 JSON 一致：%v", rows[1:])
 	}
 	b, err := json.Marshal(doc)
 	if err != nil || !strings.Contains(string(b), `"sessions":[`) {

@@ -1,136 +1,212 @@
 package main
 
 import (
-	"database/sql"
 	"errors"
 	"path/filepath"
 	"testing"
+	"time"
 )
 
-// 结算暂存区：commit 之前所有写入都只在内存，库里看不到；commit 一次落盘。
-func TestSettlementBufferInvisibleUntilCommit(t *testing.T) {
-	st := openTestStore(t, filepath.Join(t.TempDir(), "battery.db"))
-	defer st.Close()
-
-	st.beginSettlement("uid-1")
-	if err := st.KVSet("ema_ua", "4000000"); err != nil {
-		t.Fatalf("KVSet: %v", err)
+func TestChargeSettlementPreservesEndAcrossRestart(t *testing.T) {
+	r := newPipeRig(t)
+	for _, capVal := range []int64{30, 36, 42, 48, 54, 60} {
+		r.put(capVal, 6_000_000, 4_200_000)
+		r.step("Charging")
 	}
-	if v, ok := st.KVGet("ema_ua"); !ok || v != "4000000" {
-		t.Fatalf("暂存期应读到自己刚写的值, got (%q,%v)", v, ok)
+	uid, start, acc := r.p.sess.uid, r.p.sess.startTs, r.p.sess.accUAs
+	mustExec(t, r.st, `CREATE TRIGGER fail_charge_commit BEFORE INSERT ON sessions
+		BEGIN SELECT RAISE(ABORT, 'session write failed'); END`)
+	for i := 1; i < notChargDebounce; i++ {
+		r.step("Discharging")
 	}
-	// 绕过 Store 直接查库：暂存值不应落盘。
-	var raw string
-	if err := st.db.QueryRow(`SELECT v FROM kv WHERE k='ema_ua'`).Scan(&raw); !errors.Is(err, sql.ErrNoRows) {
-		t.Fatalf("提交前不应写库, err=%v raw=%q", err, raw)
+	r.cur = r.cur.Add(time.Minute)
+	end := r.cur.Unix()
+	if _, err := r.p.Tick("Discharging"); err == nil {
+		t.Fatal("应在写入历史记录时失败")
 	}
-	if _, err := st.InsertSession(Session{StartTs: 10, EndTs: 20, Valid: true}); err != nil {
-		t.Fatalf("InsertSession(暂存): %v", err)
+	if n := countRows(t, r.st, "sessions"); n != 0 {
+		t.Fatalf("失败后留下了 %d 条会话", n)
 	}
-	if n := countRows(t, st, "sessions"); n != 0 {
-		t.Fatalf("提交前 sessions 行数 = %d, want 0", n)
+	path := dischargeTestStorePath(t, r.st)
+	if err := r.st.Close(); err != nil {
+		t.Fatal(err)
 	}
-	if err := st.CommitSettlement(); err != nil {
-		t.Fatalf("CommitSettlement: %v", err)
+	r.st = openTestStore(t, path)
+	t.Cleanup(func() { _ = r.st.Close() })
+	r.est = NewStable(r.st)
+	mustExec(t, r.st, `DROP TRIGGER fail_charge_commit`)
+	r.cur = r.cur.Add(2 * time.Hour)
+	r.rebuildPipeline()
+	if r.p.sess.endTs != end || r.p.sess.uid != uid {
+		t.Fatalf("重启后待结算记录未恢复：%+v", r.p.sess)
 	}
-	if n := countRows(t, st, "sessions"); n != 1 {
-		t.Fatalf("提交后 sessions 行数 = %d, want 1", n)
+	r.put(70, 5_000_000, 4_300_000)
+	if !r.step("Charging").SessionSettled {
+		t.Fatal("重新插电时应先完成上一条结算")
 	}
-	wantKV(t, st, "ema_ua", "4000000")
-	if n := countRows(t, st, "settled_sessions"); n != 1 {
-		t.Fatalf("提交后应有 1 条结算标识, got %d", n)
+	got := onlySession(t, r.st)
+	if got.EndTs != end || got.Duration != end-start || got.EndCap != 60 || got.AccUAs != acc || got.AvgI != acc/(end-start) {
+		t.Fatalf("结算重试改变了会话统计：%+v", got)
+	}
+	wantKV(t, r.st, kvSessEndTs, "0")
+	r.rebuildPipeline()
+	r.step("Charging")
+	if r.p.sess.uid == uid || !r.p.sess.active || countRows(t, r.st, "sessions") != 1 {
+		t.Fatal("后续采样应开启新会话，旧会话只提交一次")
 	}
 }
 
-// 结算失败（此处模拟数据库不可用）时整体回滚：不会留下「模型已更新、会话行
-// 没写」的分叉，重启后仍可按未结算状态重算。
+func TestChargeWritesRejectPreviousBatteryGeneration(t *testing.T) {
+	r := newPipeRig(t)
+	r.p.sess = sessionState{active: true, startTs: tickBaseTs, uid: "old"}
+	cli := openTestStore(t, dischargeTestStorePath(t, r.st))
+	t.Cleanup(func() { _ = cli.Close() })
+	if _, err := cli.NewBatteryProfile(tickBaseTs + 1); err != nil {
+		t.Fatal(err)
+	}
+	commitErr := r.st.withChargeSettlement(r.p.batteryGen, "old", func(tx *chargeSettlement) error {
+		t.Error("旧档案不应进入结算")
+		return tx.insertSession(Session{StartTs: tickBaseTs, EndTs: tickBaseTs + 60})
+	})
+	for _, err := range []error{commitErr, r.p.persistSession(), r.p.chargeThroughput(2_000_000)} {
+		if !errors.Is(err, errBatteryProfileChanged) {
+			t.Fatalf("旧档案写操作应被拒绝：%v", err)
+		}
+	}
+	if countRows(t, r.st, "sessions") != 0 || kvInt(r.st, kvSessActive) != 0 || kvInt(r.st, kvChargedTotal) != 0 {
+		t.Fatal("旧档案的写入影响了新电池")
+	}
+}
+
+func TestSettlementWritesInvisibleUntilCommit(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "battery.db")
+	st := openTestStore(t, path)
+	t.Cleanup(func() { _ = st.Close() })
+	reader, err := OpenStoreReadOnly(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = reader.Close() })
+
+	err = st.withChargeSettlement(0, "uid-1", func(tx *chargeSettlement) error {
+		if err := tx.KVSet(kvKeyEmaUAh, "4000000"); err != nil {
+			return err
+		}
+		if got := kvInt(tx, kvKeyEmaUAh); got != 4_000_000 {
+			t.Fatalf("结算事务内应读到写入的容量，实际 %d", got)
+		}
+		if err := tx.insertSession(Session{StartTs: 10, EndTs: 20, Valid: true}); err != nil {
+			return err
+		}
+		if _, ok := reader.KVGet(kvKeyEmaUAh); ok || countRows(t, reader, "sessions") != 0 {
+			t.Fatal("独立读连接在提交前不应看到结算结果")
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantKV(t, reader, kvKeyEmaUAh, "4000000")
+	if countRows(t, reader, "sessions") != 1 || countRows(t, reader, "settled_sessions") != 1 {
+		t.Fatal("提交后应同时可见会话与结算标识")
+	}
+}
+
 func TestSettlementRollsBackWholeCommit(t *testing.T) {
-	dbPath := filepath.Join(t.TempDir(), "battery.db")
-	st := openTestStore(t, dbPath)
-	if err := st.KVSet("ema_ua", "4000000"); err != nil {
-		t.Fatalf("预置 kv: %v", err)
+	st := openTestStore(t, filepath.Join(t.TempDir(), "battery.db"))
+	t.Cleanup(func() { _ = st.Close() })
+	if err := st.KVSetMany([][2]string{
+		{kvKeyEmaUAh, "4000000"}, {kvSessUid, "uid-rollback"}, {kvSessActive, "1"}, {kvSessEndTs, "20"},
+	}); err != nil {
+		t.Fatal(err)
 	}
-
-	st.beginSettlement("uid-rollback")
-	if err := st.KVSet("ema_ua", "9999999"); err != nil {
-		t.Fatalf("KVSet: %v", err)
+	mustExec(t, st, `CREATE TRIGGER fail_settled_insert BEFORE INSERT ON settled_sessions
+		BEGIN SELECT RAISE(ABORT, 'settlement write failed'); END`)
+	err := st.withChargeSettlement(0, "uid-rollback", func(tx *chargeSettlement) error {
+		if err := tx.KVSet(kvKeyEmaUAh, "9999999"); err != nil {
+			return err
+		}
+		if err := tx.insertSession(Session{StartTs: 10, EndTs: 20, Valid: true}); err != nil {
+			return err
+		}
+		if err := tx.insertEstimate(20, 5_000_000, estimateIntegral); err != nil {
+			return err
+		}
+		return tx.InsertEvent("cur_cal", "should-rollback")
+	})
+	if err == nil {
+		t.Fatal("结算标识写入失败应返回错误")
 	}
-	if _, err := st.InsertSession(Session{StartTs: 10, EndTs: 20, Valid: true}); err != nil {
-		t.Fatalf("InsertSession: %v", err)
-	}
-	if err := st.InsertEstimate(20, 5_000_000); err != nil {
-		t.Fatalf("InsertEstimate: %v", err)
-	}
-	if err := st.InsertEvent("cur_cal", "should-rollback"); err != nil {
-		t.Fatalf("InsertEvent: %v", err)
-	}
-	// 关掉底层连接让事务无法开始：模拟提交失败。
-	if err := st.Close(); err != nil {
-		t.Fatalf("Close: %v", err)
-	}
-	if err := st.CommitSettlement(); err == nil {
-		t.Fatal("数据库不可用时提交应返回错误")
-	}
-
-	// 重开库：整次结算没有任何部分写入。
-	st2 := openTestStore(t, dbPath)
-	defer st2.Close()
-	wantKV(t, st2, "ema_ua", "4000000")
-	if n := countRows(t, st2, "sessions"); n != 0 {
-		t.Fatalf("回滚后 sessions 行数 = %d, want 0", n)
-	}
-	if n := countRows(t, st2, "estimates"); n != 0 {
-		t.Fatalf("回滚后 estimates 行数 = %d, want 0", n)
-	}
-	if n := countRows(t, st2, "events"); n != 0 {
-		t.Fatalf("回滚后 events 行数 = %d, want 0", n)
-	}
-	if n := countRows(t, st2, "settled_sessions"); n != 0 {
-		t.Fatalf("回滚后不应留结算标识, got %d", n)
+	wantKV(t, st, kvKeyEmaUAh, "4000000")
+	wantKV(t, st, kvSessActive, "1")
+	wantKV(t, st, kvSessEndTs, "20")
+	for _, table := range []string{"sessions", "estimates", "daily", "events", "settled_sessions"} {
+		if n := countRows(t, st, table); n != 0 {
+			t.Fatalf("回滚后 %s 留下 %d 行", table, n)
+		}
 	}
 }
 
-// 会话唯一标识保证幂等：同一会话重复提交（异常恢复路径）不会写第二行，也不会
-// 把估算器状态再次推进。
+func TestSettlementPropagatesIgnoredStateFailure(t *testing.T) {
+	st := openTestStore(t, filepath.Join(t.TempDir(), "battery.db"))
+	t.Cleanup(func() { _ = st.Close() })
+	mustExec(t, st, `CREATE TRIGGER fail_calibration_state BEFORE INSERT ON kv
+		WHEN NEW.k = 'cur_scale'
+		BEGIN SELECT RAISE(ABORT, 'calibration state write failed'); END`)
+	err := st.withChargeSettlement(0, "uid-state-error", func(tx *chargeSettlement) error {
+		_ = tx.KVSet(kvCurrentScale, "1")
+		return tx.insertSession(Session{StartTs: 10, EndTs: 20})
+	})
+	if err == nil || countRows(t, st, "sessions") != 0 || countRows(t, st, "settled_sessions") != 0 {
+		t.Fatalf("刻度状态写入失败应回滚整次结算，实际错误：%v", err)
+	}
+}
+
 func TestSettlementIdempotentByUID(t *testing.T) {
 	st := openTestStore(t, filepath.Join(t.TempDir(), "battery.db"))
-	defer st.Close()
-
-	st.beginSettlement("uid-dup")
-	if err := st.KVSet("ema_ua", "4000000"); err != nil {
-		t.Fatalf("KVSet: %v", err)
+	t.Cleanup(func() { _ = st.Close() })
+	const uid = "uid-dup"
+	if err := st.withChargeSettlement(0, uid, func(tx *chargeSettlement) error {
+		if err := tx.KVSet(kvKeyEmaUAh, "4000000"); err != nil {
+			return err
+		}
+		return tx.insertSession(Session{StartTs: 10, EndTs: 20, Valid: true})
+	}); err != nil {
+		t.Fatalf("首次提交：%v", err)
 	}
-	if _, err := st.InsertSession(Session{StartTs: 10, EndTs: 20, Valid: true}); err != nil {
-		t.Fatalf("InsertSession: %v", err)
+	if err := st.KVSetMany([][2]string{{kvSessUid, "next"}, {kvSessActive, "1"}}); err != nil {
+		t.Fatal(err)
 	}
-	if err := st.CommitSettlement(); err != nil {
-		t.Fatalf("首次提交: %v", err)
+	err := st.withChargeSettlement(0, uid, func(tx *chargeSettlement) error {
+		t.Error("已提交的会话不能再次执行估算")
+		return tx.insertSession(Session{StartTs: 10, EndTs: 30, Valid: true})
+	})
+	if !errors.Is(err, errSettlementCommitted) {
+		t.Fatalf("重复提交返回 %v", err)
 	}
-
-	// 重放同一 uid：不同模型值与会话行都不得落库。
-	st.beginSettlement("uid-dup")
-	if err := st.KVSet("ema_ua", "9999999"); err != nil {
-		t.Fatalf("KVSet(重放): %v", err)
-	}
-	if _, err := st.InsertSession(Session{StartTs: 10, EndTs: 30, Valid: true}); err != nil {
-		t.Fatalf("InsertSession(重放): %v", err)
-	}
-	if err := st.CommitSettlement(); !errors.Is(err, errSettlementCommitted) {
-		t.Fatalf("重复提交应返回 errSettlementCommitted, got %v", err)
-	}
-	if n := countRows(t, st, "sessions"); n != 1 {
-		t.Fatalf("重放后 sessions 行数 = %d, want 1", n)
-	}
-	wantKV(t, st, "ema_ua", "4000000")
-	if n := countRows(t, st, "settled_sessions"); n != 1 {
-		t.Fatalf("重放后结算标识 = %d, want 1", n)
+	wantKV(t, st, kvKeyEmaUAh, "4000000")
+	wantKV(t, st, kvSessActive, "1")
+	if countRows(t, st, "sessions") != 1 || countRows(t, st, "settled_sessions") != 1 {
+		t.Fatal("重试只能保留首次提交的结果")
 	}
 }
 
 // 采样管线端到端：结算提交后会话行、估算点、估算器 kv、active=0 与唯一标识
 // 同时存在，且标识与会话状态里持久化的 uid 一致。
 func TestPipelineSettlementCommitsUID(t *testing.T) {
-	r := newPipeRig(t)
+	t.Run("stable", func(t *testing.T) {
+		r := newPipeRig(t)
+		assertPipelineSettlement(t, r)
+	})
+	t.Run("ml", func(t *testing.T) {
+		r := newPipeRig(t)
+		r.p.SetEstimator(NewLearning(r.st, 1))
+		assertPipelineSettlement(t, r)
+	})
+}
+
+func assertPipelineSettlement(t *testing.T, r *pipeRig) {
+	t.Helper()
 	for k := int64(1); k <= 17; k++ {
 		r.put(15+5*k, 6000000, 4200000)
 		r.step("Charging")
@@ -148,6 +224,7 @@ func TestPipelineSettlementCommitsUID(t *testing.T) {
 		t.Fatalf("estimates = %d, want 1", n)
 	}
 	wantKV(t, r.st, "sess_active", "0")
+	wantKV(t, r.st, kvKeySamples, "1")
 	var uid string
 	if err := r.st.db.QueryRow(`SELECT uid FROM settled_sessions`).Scan(&uid); err != nil {
 		t.Fatalf("读取结算标识: %v", err)

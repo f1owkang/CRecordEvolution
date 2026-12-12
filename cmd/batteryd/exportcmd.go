@@ -123,7 +123,7 @@ func buildExportCSV(st *Store, since int64) ([]byte, int, error) {
 	header := []string{
 		"kind", "ts", "start_ts", "end_ts", "start_cap", "end_cap", "valid", "invalid_reason",
 		"est_mah", "temp_avg", "temp_min", "temp_max", "c_rate", "counter_uah", "acc_uas",
-		"secs", "uah_mah", "implied_mah",
+		"secs", "uah_mah", "implied_mah", "record_id",
 	}
 	if err := w.Write(header); err != nil {
 		return nil, 0, err
@@ -148,6 +148,7 @@ func buildExportCSV(st *Store, since int64) ([]byte, int, error) {
 		row[13] = intStr(s.CounterUAh)
 		row[14] = intStr(s.AccUAs)
 		row[15] = intStr(s.EndTs - s.StartTs)
+		row[18] = intStr(s.ID)
 		if err := rec(row...); err != nil {
 			return nil, 0, err
 		}
@@ -163,6 +164,7 @@ func buildExportCSV(st *Store, since int64) ([]byte, int, error) {
 		row[7] = d.InvalidReason
 		row[15] = intStr(d.Secs)
 		row[16] = intStr(e.Mah)
+		row[18] = intStr(d.TS)
 		if e.Implied != nil {
 			row[17] = intStr(*e.Implied)
 		}

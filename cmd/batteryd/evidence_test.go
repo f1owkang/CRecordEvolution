@@ -26,6 +26,7 @@ func TestMetricStatusFor(t *testing.T) {
 		{"有设计无采信估算", design, Snapshot{}, metricLearning},
 		{"四路互检不一致", design, bad, metricUncertain},
 		{"估算超过两周未更新", design, old, metricStale},
+		{"估算更新时间缺失", design, Snapshot{EstUAh: &est}, metricUncertain},
 		{"正常", design, fresh, metricReady},
 	}
 	for _, c := range cases {
@@ -145,6 +146,83 @@ func TestCapacityEvidenceAfterBatteryReplacement(t *testing.T) {
 	if err != nil || len(health.Trends.Sessions) != 1 || health.Trends.Sessions[0].StartTs != newRow.StartTs ||
 		len(health.Trends.Archive) != 1 || health.Trends.Archive[0].TS != newRow.EndTs {
 		t.Fatalf("健康观测只应含当前档案：%+v，%v", health, err)
+	}
+}
+
+func TestCapacityEvidenceSurvivesPruning(t *testing.T) {
+	st := openTestStore(t, filepath.Join(t.TempDir(), "battery.db"))
+	t.Cleanup(func() { _ = st.Close() })
+	const ts = int64(1_800_000_000)
+	const now = ts + 91*86400
+	if err := st.InsertEstimate(ts, 5_000_000); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.KVSetMany([][2]string{{kvKeyEmaUAh, "5000000"}, {kvKeySamples, "1"}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.PruneBefore(now - 90*86400); err != nil {
+		t.Fatal(err)
+	}
+	var snap Snapshot
+	if err := st.loadCapacityEvidence(Design{HasDesign: true, DesignMah: 5000}, &snap, now); err != nil {
+		t.Fatal(err)
+	}
+	if snap.Evidence.Status != metricStale || snap.EstUpdated != ts {
+		t.Fatalf("清理明细后仍应保留原估算时间及过期状态：%+v", snap.Evidence)
+	}
+}
+
+func TestCapacityEvidenceTracksCalibratedValue(t *testing.T) {
+	st := openTestStore(t, filepath.Join(t.TempDir(), "battery.db"))
+	t.Cleanup(func() { _ = st.Close() })
+	const chargeAt = int64(1_800_000_000)
+	const dischargeAt = chargeAt + 85*86400
+	const now = chargeAt + 91*86400
+	if err := st.withChargeSettlement(0, "charge", func(tx *chargeSettlement) error {
+		if err := tx.KVSet(kvKeyEmaUAh, "5000000"); err != nil {
+			return err
+		}
+		if err := tx.KVSet(kvKeySamples, "1"); err != nil {
+			return err
+		}
+		if err := tx.insertSession(Session{StartTs: chargeAt - 3600, EndTs: chargeAt, CounterUAh: 2_000_000, Valid: true}); err != nil {
+			return err
+		}
+		return tx.insertEstimate(chargeAt, 5_000_000, estimateCounter)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	const designUAh = int64(5_000_000)
+	implied := int64(4_000_000)
+	if err := st.withBatteryProfile(0, func(tx batteryProfileTx) error {
+		_, err := calibrateDischarge(tx, DischargeRow{TS: dischargeAt, StartCap: 90, EndCap: 50, Implied: &implied}, designUAh)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	check := func(wantIDs []string) {
+		t.Helper()
+		var snap Snapshot
+		if err := st.loadCapacityEvidence(Design{HasDesign: true, DesignMah: designUAh / 1000}, &snap, now); err != nil {
+			t.Fatal(err)
+		}
+		ev := snap.Evidence
+		if ev == nil || ev.ValueMah == nil || *ev.ValueMah != 4900 || ev.UpdateSource != estimateDischarge ||
+			ev.Source != "counter" || ev.LastChargeAt != chargeAt || snap.EstUpdated != dischargeAt ||
+			ev.Status != metricReady || !slices.Equal(ev.SessionRecordIDs, wantIDs) {
+			t.Fatalf("容量、更新来源和充电证据不匹配：%+v", ev)
+		}
+	}
+	check([]string{"1"})
+	if err := st.PruneBefore(now - 90*86400); err != nil {
+		t.Fatal(err)
+	}
+	check(nil)
+	if _, err := st.NewBatteryProfile(now); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := st.KVGet(kvEstimateProvenance); ok {
+		t.Fatal("换档后应清除旧估算出处")
 	}
 }
 

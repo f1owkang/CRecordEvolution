@@ -251,6 +251,13 @@ func TestBuildLiveInfoPartialAndMissing(t *testing.T) {
 		t.Fatalf("无参考容量时 eta 应省略: %+v", live.Charging)
 	}
 
+	if err := st.KVSet(kvSessEndTs, "950"); err != nil {
+		t.Fatal(err)
+	}
+	if live := a.buildLiveInfo(1000); live == nil || live.Charging != nil {
+		t.Fatalf("已结束但等待落库的会话不应继续显示充电进度：%+v", live)
+	}
+
 	// sess_active!=1 时不输出 charging
 	if err := st.KVSet(kvSessActive, "0"); err != nil {
 		t.Fatal(err)

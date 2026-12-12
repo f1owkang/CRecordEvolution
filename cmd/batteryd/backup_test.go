@@ -276,7 +276,7 @@ func TestBackupPathWithURICharacters(t *testing.T) {
 	if _, err := db.Exec(schemaDDL); err != nil {
 		t.Fatal(err)
 	}
-	insertSnapshotSession(t, &Store{db: db}, 1000)
+	insertSnapshotSession(t, storeFromDB(db), 1000)
 	if err := db.Close(); err != nil {
 		t.Fatal(err)
 	}

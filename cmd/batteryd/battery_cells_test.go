@@ -249,6 +249,38 @@ func TestBatteryProfileSummary(t *testing.T) {
 
 // 运行中换电池：daemon 检测到 battery_gen 变化后必须丢弃旧电池的半场会话，
 // 不能把两块电池的电量结算进同一条历史行。
+func TestPipelinePreservesActiveSessionOnInvalidBatteryGeneration(t *testing.T) {
+	r := newPipeRig(t)
+	if _, err := r.st.NewBatteryProfile(1_699_999_999); err != nil {
+		t.Fatal(err)
+	}
+	r.put(30, 1_000_000, 4_000_000)
+	r.step("Charging")
+	uid := r.p.sess.uid
+	if err := r.st.KVSet(kvBatteryGen, "invalid"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.p.Tick("Discharging"); err == nil {
+		t.Fatal("档案号损坏时应返回错误")
+	}
+	if !r.p.sess.active || r.p.sess.uid != uid || r.p.batteryGen != 1 {
+		t.Fatalf("读取档案失败后活动会话发生变化：%+v", r.p.sess)
+	}
+	wantKV(t, r.st, kvSessActive, "1")
+	if _, err := NewPipeline(r.fs, r.st, r.est, testDesignUAh, 1, r.p.now); err == nil {
+		t.Fatal("启动时应拒绝损坏的档案号")
+	}
+	wantKV(t, r.st, kvSessActive, "1")
+	if err := r.st.KVSet(kvBatteryGen, "1"); err != nil {
+		t.Fatal(err)
+	}
+	r.put(31, 1_000_000, 4_000_000)
+	r.step("Charging")
+	if r.p.sess.uid != uid {
+		t.Fatal("档案恢复后应继续原会话")
+	}
+}
+
 func TestPipelineResetsSessionOnBatteryProfileChange(t *testing.T) {
 	r := newPipeRig(t)
 	// 先完成一个会话，确保库里已有一条历史行。

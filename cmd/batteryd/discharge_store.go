@@ -158,11 +158,13 @@ func calibrateDischarge(tx batteryProfileTx, row DischargeRow, designUAh int64) 
 		return "", err
 	}
 	blended := emaBlend(ema, implied, 0)
+	if err := saveCalibratedEstimate(tx, ema, blended, row.TS, estimateDischarge); err != nil {
+		return "", err
+	}
 	for _, pair := range []struct {
 		key   string
 		value int64
 	}{
-		{kvKeyEmaUAh, blended},
 		{kvDisImpliedUAh, implied},
 		{kvDisImpliedTs, row.TS},
 	} {

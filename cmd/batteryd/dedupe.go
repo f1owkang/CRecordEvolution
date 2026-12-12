@@ -75,6 +75,10 @@ func (s *Store) DuplicatesScanned() bool { return kvInt(s, kvDupScanTs) > 0 }
 
 // DupRepairInfo 读取历史清理结果；从未清理过返回 nil（JSON 省略该字段）。
 func (s *Store) DupRepairInfo() *dupRepairInfo {
+	return readDupRepairInfo(s)
+}
+
+func readDupRepairInfo(s KVStore) *dupRepairInfo {
 	ts := kvInt(s, kvDupRepairTs)
 	if ts <= 0 {
 		return nil

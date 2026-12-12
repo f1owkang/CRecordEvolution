@@ -243,6 +243,10 @@ func liveDirection(status string, sessActive bool) int {
 // buildLiveInfo 组装实时节点与进行中充电会话。四个实时节点全读不到时返回 nil
 // （json 里 live 整体省略）；单个节点读不到只省略对应字段。
 func (a *app) buildLiveInfo(now int64) *liveInfo {
+	return a.buildLiveInfoFor(a.st, now)
+}
+
+func (a *app) buildLiveInfoFor(state KVStore, now int64) *liveInfo {
 	info := &liveInfo{}
 	any := false
 
@@ -253,8 +257,9 @@ func (a *app) buildLiveInfo(now int64) *liveInfo {
 	// 进行中充电会话：既决定 charging 字段，也参与电流方向判定（尾段 status 可能
 	// 已不是 Charging，但会话仍在涨电）。
 	active := false
-	if v, ok := a.st.KVGet(kvSessActive); ok && v == "1" {
-		active = true
+	if v, ok := state.KVGet(kvSessActive); ok && v == "1" {
+		end, exists := state.KVGet(kvSessEndTs)
+		active = !exists || end == "0"
 	}
 	dir := liveDirection(info.Status, active)
 	capVal := int64(0)
@@ -279,7 +284,7 @@ func (a *app) buildLiveInfo(now int64) *liveInfo {
 		// 必须复用既有归一链路（已学刻度优先，未校准退回 charge_full 锚点/
 		// 幅值启发式），禁止把原始读数当 µA 下发
 		scale := 0.0
-		if txt, has := a.st.KVGet(kvCurrentScale); has {
+		if txt, has := state.KVGet(kvCurrentScale); has {
 			scale = parseCurrentScale(txt)
 		}
 		ua := normalizeCurrentUA(raw, readFull(), scale)
@@ -303,12 +308,12 @@ func (a *app) buildLiveInfo(now int64) *liveInfo {
 	}
 
 	if active {
-		startTs := kvInt(a.st, kvSessStartTs)
-		ch := &liveCharging{StartTs: startTs, StartCap: kvInt(a.st, kvSessStartCap)}
+		startTs := kvInt(state, kvSessStartTs)
+		ch := &liveCharging{StartTs: startTs, StartCap: kvInt(state, kvSessStartCap)}
 		if info.Cap != nil {
 			ch.Cap = info.Cap
 		}
-		acc := kvInt(a.st, kvSessCounterAccUAh) // kv sess_cc_acc，µAh
+		acc := kvInt(state, kvSessCounterAccUAh) // kv sess_cc_acc，µAh
 		if acc > 0 {
 			ch.AccUAh = &acc
 		}

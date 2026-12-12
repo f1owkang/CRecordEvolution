@@ -168,7 +168,7 @@ func (s *Store) RepairDailyBackfill() error {
 }
 
 // DailyEstimates 取最近 limit 天的档案，按日期升序返回（老→新，图表方向）。
-func (s *Store) DailyEstimates(limit int) ([]DailyRow, error) {
+func (s storeReader) DailyEstimates(limit int) ([]DailyRow, error) {
 	rows, err := queryAll(s.db, `SELECT `+dailyColumns+` FROM daily ORDER BY day DESC LIMIT ?`,
 		scanDaily, limit)
 	if err != nil {

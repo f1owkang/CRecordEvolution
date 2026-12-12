@@ -1,6 +1,7 @@
 package main
 
 import (
+	"database/sql"
 	"encoding/json"
 	"path/filepath"
 	"reflect"
@@ -10,16 +11,87 @@ import (
 )
 
 func TestParseSessionArgs(t *testing.T) {
-	if ts, kind, err := parseSessionArgs([]string{"1800000000"}); err != nil || ts != 1_800_000_000 || kind != "" {
+	if ts, kind, id, err := parseSessionArgs([]string{"1800000000"}); err != nil || ts != 1_800_000_000 || kind != "" || id != 0 {
 		t.Fatalf("parseSessionArgs = (%d,%v)", ts, err)
 	}
-	if _, kind, err := parseSessionArgs([]string{"1800000000", "discharge"}); err != nil || kind != "discharge" {
+	if _, kind, id, err := parseSessionArgs([]string{"1800000000", "discharge"}); err != nil || kind != "discharge" || id != 0 {
 		t.Fatalf("parseSessionArgs discharge = (%q,%v)", kind, err)
 	}
-	for _, args := range [][]string{nil, {"abc"}, {"0"}, {"-1"}, {"1", "2"}} {
-		if _, _, err := parseSessionArgs(args); err == nil {
+	if ts, kind, id, err := parseSessionArgs([]string{"1800000000", "charge", "9007199254740993"}); err != nil || ts != 1_800_000_000 || kind != "charge" || id != 9_007_199_254_740_993 {
+		t.Fatalf("无法解析记录标识：(%d,%q,%d,%v)", ts, kind, id, err)
+	}
+	for _, args := range [][]string{nil, {"abc"}, {"0"}, {"-1"}, {"1", "2"}, {"1", "discharge", "2"}, {"1", "charge", "0"}} {
+		if _, _, _, err := parseSessionArgs(args); err == nil {
 			t.Fatalf("非法参数 %v 应报错", args)
 		}
+	}
+}
+
+func TestSessionDetailSelectsEachSameSecondCharge(t *testing.T) {
+	s := openTestStore(t, filepath.Join(t.TempDir(), "session.db"))
+	t.Cleanup(func() { _ = s.Close() })
+	const end = int64(1_800_000_000)
+	starts := map[int64]int64{}
+	for _, start := range []int64{end - 3600, end - 1800} {
+		id, err := s.InsertSession(Session{StartTs: start, EndTs: end, StartCap: 10, EndCap: 50})
+		if err != nil {
+			t.Fatal(err)
+		}
+		starts[id] = start
+	}
+	page, err := buildHistoryDoc(s, historyOptions{Days: 7, Limit: 1, Type: "charge"}, time.Unix(end+1, 0))
+	if err != nil || len(page.Events) != 2 {
+		t.Fatalf("同秒会话应一起返回：%+v, %v", page, err)
+	}
+	for _, event := range page.Events {
+		id := event.Charge.ID
+		doc, err := buildSessionDetailWithSampleLimit(s, event.TS, "charge", id, sessionSampleLimit)
+		if err != nil || doc.Charge.ID != id || doc.Charge.StartTs != starts[id] {
+			t.Fatalf("会话 #%d 详情错误：%+v, %v", id, doc, err)
+		}
+		if _, err := buildSessionDetailWithSampleLimit(s, event.TS-1, "charge", id, sessionSampleLimit); err == nil {
+			t.Fatalf("会话 #%d 不应匹配错误的结束时刻", id)
+		}
+	}
+	legacy, err := buildSessionDetail(s, end, "charge")
+	if err != nil || legacy.Charge.StartTs != end-1800 {
+		t.Fatalf("旧调用应读取最新写入的同秒会话：%+v, %v", legacy, err)
+	}
+}
+
+func TestSessionDetailReadSnapshotDuringSampleBackfill(t *testing.T) {
+	st := openTestStore(t, filepath.Join(t.TempDir(), "battery.db"))
+	t.Cleanup(func() { _ = st.Close() })
+	const end = int64(1_800_000_000)
+	id, err := st.InsertSession(Session{StartTs: end - 60, EndTs: end, Valid: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.InsertSample(end, 2_000, 4_000_000, 80, 0); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.withTx(func(tx *sql.Tx) error {
+		reader := storeReader{tx}
+		if _, err := reader.LookupChargeSession(end, id); err != nil {
+			return err
+		}
+		if _, err := st.ScaleSamplesUAInRange(end-60, end, 1000); err != nil {
+			return err
+		}
+		doc, err := readSessionDetail(reader, end, "charge", id, sessionSampleLimit)
+		if err != nil {
+			return err
+		}
+		if len(doc.Samples) != 1 || doc.Samples[0].UA == nil || *doc.Samples[0].UA != 2_000 {
+			t.Fatalf("读取详情途中提交的回填不应改变快照：%+v", doc.Samples)
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	doc, err := buildSessionDetailWithSampleLimit(st, end, "charge", id, sessionSampleLimit)
+	if err != nil || len(doc.Samples) != 1 || doc.Samples[0].UA == nil || *doc.Samples[0].UA != 2_000_000 {
+		t.Fatalf("新详情请求应读到已提交的刻度回填：%+v，%v", doc, err)
 	}
 }
 
@@ -128,7 +200,7 @@ func TestSessionScreenSummaryUsesStoredSamples(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	thin, err := buildSessionDetailWithSampleLimit(s, end, "charge", 2)
+	thin, err := buildSessionDetailWithSampleLimit(s, end, "charge", 0, 2)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"database/sql"
 	"errors"
 	"fmt"
 	"io"
@@ -163,7 +164,7 @@ type app struct {
 	version   string
 	fs        SysFS
 	st        *Store
-	est       Estimator
+	est       sessionEstimator
 	designUAh int64
 	// designInfo 记录可信设计容量的来源与裁决明细（issue #14），仅 diag 输出。
 	designInfo DesignChoice
@@ -230,26 +231,24 @@ func newApp() (*app, error) { return newAppMode(openWrite) }
 // newAppReadOnly 供 WebUI 的只读查询命令使用。
 func newAppReadOnly() (*app, error) { return newAppMode(openRead) }
 
-func newAppMode(mode openMode) (*app, error) {
+func openReadOnlyModuleStore() (*Store, error) {
 	exe, err := os.Executable()
 	if err != nil {
 		return nil, fmt.Errorf("定位可执行文件失败：%w", err)
 	}
-	moddir := deriveModdir(exe)
-	dataDir := filepath.Join(moddir, "data")
+	return openModuleStore(filepath.Join(deriveModdir(exe), "data"), openRead)
+}
+
+func openModuleStore(dataDir string, mode openMode) (*Store, error) {
 	if err := os.MkdirAll(dataDir, 0o755); err != nil {
 		return nil, fmt.Errorf("创建数据目录失败：%w", err)
 	}
-	// 语言偏好文件（安装器/WebUI 写入 zh/en）；存在时优先于系统语言，
-	// 让安装时的选择也作用于模块描述与 once 输出。
-	setUILangPrefFile(filepath.Join(dataDir, "lang"))
 	dbPath := filepath.Join(dataDir, "battery.db")
 	var st *Store
+	var err error
 	if mode == openRead {
 		st, err = OpenStoreReadOnly(dbPath)
 		if errors.Is(err, fs.ErrNotExist) || errors.Is(err, errStoreUninitialized) {
-			// 首次查询时 daemon 可能还没建库：bootstrap 一次空库，此后仍只读。
-			// 建库只发生在文件不存在/schema 不完整时，不会与 daemon 的写事务重叠。
 			st, err = OpenStore(dbPath)
 		}
 	} else {
@@ -258,6 +257,21 @@ func newAppMode(mode openMode) (*app, error) {
 	if err != nil {
 		return nil, fmt.Errorf("打开数据库失败：%w", err)
 	}
+	return st, nil
+}
+
+func newAppMode(mode openMode) (*app, error) {
+	exe, err := os.Executable()
+	if err != nil {
+		return nil, fmt.Errorf("定位可执行文件失败：%w", err)
+	}
+	moddir := deriveModdir(exe)
+	dataDir := filepath.Join(moddir, "data")
+	st, err := openModuleStore(dataDir, mode)
+	if err != nil {
+		return nil, err
+	}
+	setUILangPrefFile(filepath.Join(dataDir, "lang"))
 	allowWrite := mode == openWrite
 	if allowWrite {
 		// ICA 相对峰高基准跨版本迁移：旧口径把恒流段之间的长间隙计入主峰，基准
@@ -316,7 +330,7 @@ func newAppMode(mode openMode) (*app, error) {
 	// 电压的阈值（CCCT 窗口、ICA 搜索域、ML 归一化）需相应缩放。
 	initCCCTVoltage(cellCount)
 	initICAVoltage(cellCount)
-	var est Estimator = NewStable(st)
+	var est sessionEstimator = NewStable(st)
 	if channel == "ml" {
 		est = NewLearning(st, cellCount)
 	}
@@ -580,29 +594,35 @@ func (a *app) refresh() error {
 	// 描述只需要设计容量与实测/温度等少量字段：走轻量快照，避免每次状态翻转
 	// 都算一遍日级趋势、质量互检和最近 200 条估算（那些只供 WebUI 的 json）。
 	d := a.basics()
-	return a.refreshWith(d, a.descriptionSnapshot())
+	snap, err := a.descriptionSnapshot()
+	if err != nil {
+		return err
+	}
+	return a.refreshWith(d, snap)
 }
 
 // descriptionSnapshot 组装 module.prop 描述所需的最小字段集，不做趋势/历史
 // 查询；与 stats() 的口径（估算、循环当量、内阻、温度、σ）保持一致。
-func (a *app) descriptionSnapshot() Snapshot {
+func (a *app) descriptionSnapshot() (Snapshot, error) {
 	snap := Snapshot{
 		Version:    a.version,
 		CycleEquiv: cycleEquiv(kvInt(a.st, kvChargedTotal), a.designUAh),
 		RMoh:       a.rMoh(),
 	}
-	if ema, samples, ok := a.estimate(); ok {
-		snap.EstUAh = &ema
-		snap.Samples = samples
-	}
-	if channel == "ml" {
-		snap.SigmaMah = a.sigmaMah()
+	err := a.st.withTx(func(tx *sql.Tx) error {
+		if channel == "ml" {
+			snap.SigmaMah = sigmaMahFor(batteryProfileTx{tx})
+		}
+		return readEstimateValue(tx, &snap)
+	})
+	if err != nil {
+		return snap, fmt.Errorf("读取模块描述的容量估算：%w", err)
 	}
 	if tRaw, err := a.readIntNode("temp"); err == nil {
 		tempC := NormTempC(tRaw)
 		snap.TempC = &tempC
 	}
-	return snap
+	return snap, nil
 }
 
 func (a *app) refreshWith(d Design, snap Snapshot) error {
@@ -629,120 +649,15 @@ func (a *app) refreshPruned() error {
 	return a.refresh()
 }
 
-func (a *app) stats() (Design, Snapshot, error) {
-	d := a.basics()
-	snap := Snapshot{
-		Version:    a.version,
-		CycleEquiv: cycleEquiv(kvInt(a.st, kvChargedTotal), a.designUAh),
-		RMoh:       a.rMoh(),
-	}
-	// 通道互检：分维度质量评价。mid/dis 隐含容量先按保留窗口
-	// 过滤；校准状态取已学刻度或 charge_full 锚点，σ 仅 ML 通道有效。
-	fullUAh := int64(0)
-	if v, err := a.readIntNode("charge_full"); err == nil {
-		fullUAh = v
-	}
-	now := time.Now().Unix()
-	midF := impliedFreshnessFor(a.st, kvMidImpliedUAh, kvMidImpliedTs, now)
-	disF := impliedFreshnessFor(a.st, kvDisImpliedUAh, kvDisImpliedTs, now)
-	sigma := 0.0
-	if channel == "ml" {
-		if s := a.sigmaMah(); s != nil {
-			sigma = *s
-		}
-	}
-	calibrated := anchorScaleUA(fullUAh) != 0
-	if !calibrated {
-		if v, ok := a.st.KVGet(kvCurrentScale); ok {
-			calibrated = parseCurrentScale(v) > 0
-		}
-	}
-	snap.Quality = AssessQuality(QualityInput{
-		EmaUAh:     kvInt(a.st, kvKeyEmaUAh),
-		MidUAh:     midF.ValueUAh,
-		DisUAh:     disF.ValueUAh,
-		FullUAh:    fullUAh,
-		MidStale:   midF.Stale,
-		DisStale:   disF.Stale,
-		Calibrated: calibrated,
-		Samples:    kvInt(a.st, kvKeySamples),
-		SigmaMah:   sigma,
-	})
-	// 电流刻度校准诊断：采样节点、学习刻度、当前读数原始/归一值（设置页展示）
-	snap.Calib = a.calibInfo()
-	// 设备适配自检：节点、电芯拓扑、单位、设计容量来源与功能支持
-	snap.Device = a.deviceInfo(fullUAh, d, snap.Calib)
-	if err := a.st.loadCapacityEvidence(d, &snap, now); err != nil {
-		return d, snap, fmt.Errorf("读取容量证据失败：%w", err)
-	}
-	// 重复记录清理结果（issue #12）：从未清理过为 nil，设置页不显示。
-	snap.DupRepair = a.st.DupRepairInfo()
-	// σ 仅 ML 通道有效：stable 读到残留 kv 值会污染 once/json 出口（describe 另有硬 gate）
-	if channel == "ml" {
-		snap.SigmaMah = a.sigmaMah()
-	}
-	if tRaw, err := a.readIntNode("temp"); err == nil {
-		tempC := NormTempC(tRaw)
-		snap.TempC = &tempC
-	}
-	// 趋势三态：insufficient（数据不足）/stable（无显著变化）/significant（显著变化），判定见 trend.go。
-	// 优先使用每天一笔的长期档案；点数或跨度不足时退回最近估算点。
-	// 两条路径都由 FitTrend 限制日内密度并修正自相关。
-	var recent []TsVal
-	if rows, err := a.st.RecentEstimatesSince(batteryGenStart(a.st), 200); err == nil {
-		recent = rows
-		reverseInPlace(recent) // 旧→新
-	}
-	trendPts := a.dailyTrendPoints()
-	tr, trendOK := FitTrend(trendPts)
-	if len(trendPts) < trendMinPts || tr.State == TrendInsufficient {
-		tr, trendOK = FitTrend(recent)
-	}
-	if len(trendPts) > 0 || len(recent) > 0 {
-		snap.TrendState = string(tr.State)
-		if tr.State == TrendInsufficient {
-			span := tr.SpanDay
-			snap.TrendSpanDay = &span
-		}
-		if trendOK {
-			// FitTrend 斜率与 estimates/daily 同单位（µAh/周），换算为 mAh/周
-			v := tr.MahPerWeek / 1000
-			snap.TrendMahPerWeek = &v
-			// 趋势线投影到概览图表的时间轴（recent 首/末点），与图表共用
-			// 同一时间窗；日级趋势窗口更长时按长斜率外推，虚线不再与文字
-			// 显示的每周衰减量矛盾。
-			if len(recent) > 0 {
-				from := int64(tr.ValueAt(recent[0].TS)) / 1000
-				to := int64(tr.ValueAt(recent[len(recent)-1].TS)) / 1000
-				snap.TrendFromMah, snap.TrendToMah = &from, &to
-			}
-		}
-	}
-	return d, snap, nil
-}
-
-// dailyTrendPoints 把永久保留的日级容量档案转成趋势拟合点（µAh，旧→新）。
-// daily 每个本地日最多一行，日间依赖仍由趋势检验修正。
-// 只取当前电池档案起点之后的行：换电池后的趋势不能带旧电池的衰减。
-func (a *app) dailyTrendPoints() []TsVal {
-	rows, err := a.st.DailyEstimates(archiveQueryLimit)
-	if err != nil {
-		return nil
-	}
-	genStart := batteryGenStart(a.st)
-	pts := make([]TsVal, 0, len(rows))
-	for _, r := range rows {
-		if r.UAh > 0 && r.TS >= genStart {
-			pts = append(pts, TsVal{TS: r.TS, V: r.UAh})
-		}
-	}
-	return pts
-}
-
 // calibInfo 组装电流刻度校准诊断：采样节点路径、学习刻度（kv cur_scale）、
 // 单位标签与当前读数的原始/归一值，供 WebUI 设置页展示。
 // 节点全缺失且未校准时返回 nil（JSON 省略 calib）。
 func (a *app) calibInfo() *CalibInfo {
+	fullUAh, _ := a.readIntNode("charge_full")
+	return a.calibInfoFor(a.st, fullUAh)
+}
+
+func (a *app) calibInfoFor(state KVStore, fullUAh int64) *CalibInfo {
 	info := &CalibInfo{}
 	curPath, curErr := a.nodePath("current_now")
 	if curErr == nil {
@@ -752,24 +667,20 @@ func (a *app) calibInfo() *CalibInfo {
 		info.CounterNode = p
 	}
 	scale := 0.0
-	if txt, ok := a.st.KVGet(kvCurrentScale); ok {
+	if txt, ok := state.KVGet(kvCurrentScale); ok {
 		scale = parseCurrentScale(txt)
 	}
 	if scale > 0 {
 		info.Scale = &scale
 	}
 	// 校准版本与待确认候选：诊断展示，不参与归一计算。
-	if ver := kvInt(a.st, kvCurrentScaleVer); ver > 0 {
+	if ver := kvInt(state, kvCurrentScaleVer); ver > 0 {
 		info.ScaleVer = &ver
 	}
-	if cand := parseCurrentScale(kvText(a.st, kvCurrentScaleCand)); cand > 0 {
+	if cand := parseCurrentScale(kvText(state, kvCurrentScaleCand)); cand > 0 {
 		info.CandScale = &cand
-		n := kvInt(a.st, kvCurrentScaleCandN)
+		n := kvInt(state, kvCurrentScaleCandN)
 		info.CandN = &n
-	}
-	fullUAh := int64(0)
-	if v, err := a.readIntNode("charge_full"); err == nil {
-		fullUAh = v
 	}
 	if anchor := anchorScaleUA(fullUAh); anchor > 0 {
 		info.AnchorScale = &anchor
@@ -786,15 +697,6 @@ func (a *app) calibInfo() *CalibInfo {
 		return nil
 	}
 	return info
-}
-
-func (a *app) estimate() (int64, int64, bool) {
-	samples := kvInt(a.st, kvKeySamples)
-	ema := kvInt(a.st, kvKeyEmaUAh)
-	if samples <= 0 || ema <= 0 {
-		return 0, 0, false
-	}
-	return ema, samples, true
 }
 
 // resDisplayN 内阻显示取最近 N 条样本的中位数：单窗回归值受电流阶跃污染可达
@@ -832,7 +734,11 @@ func medianMoh(mos []float64) *float64 {
 
 // sigmaMah 从 kv 读置信区间；解析失败、≤0 或非有限值（学习期/种子重置）⇒ nil
 func (a *app) sigmaMah() *float64 {
-	v, ok := a.st.KVGet(kvKeyEmaSigma)
+	return sigmaMahFor(a.st)
+}
+
+func sigmaMahFor(state KVStore) *float64 {
+	v, ok := state.KVGet(kvKeyEmaSigma)
 	if !ok {
 		return nil
 	}
@@ -940,7 +846,10 @@ func runDaemon() error {
 	// 注入 localNow 而非 time.Now：Pipeline 用 p.now().Format 打决策点日志
 	// （如「[会话] 开始于」），time.Now 在设备上返回 UTC，会与 appendLog 的
 	// 本地时间戳差 8 小时；p.now().Unix() 取值不受影响
-	p := NewPipeline(a.fs, a.st, a.est, a.designUAh, a.cellCount, localNow)
+	p, err := NewPipeline(a.fs, a.st, a.est, a.designUAh, a.cellCount, localNow)
+	if err != nil {
+		return fmt.Errorf("恢复采样状态：%w", err)
+	}
 	p.Logf(a.appendLog)
 	lastStatus := ""
 	count := 0
@@ -1230,54 +1139,7 @@ func runJson() error {
 	}
 	defer a.st.Close()
 
-	d, snap, err := a.stats()
-	if err != nil {
-		return err
-	}
-	recent, err := a.st.RecentEstimatesSince(batteryGenStart(a.st), jsonEstimateLimit)
-	if err != nil {
-		return err
-	}
-	sessRows, err := a.st.RecentSessions(jsonRecentLimit)
-	if err != nil {
-		return err
-	}
-	restRows, err := a.st.RecentRestPoints(jsonRecentLimit)
-	if err != nil {
-		return err
-	}
-	ccctRows, err := a.st.RecentCCCT(jsonRecentLimit)
-	if err != nil {
-		return err
-	}
-	icaRows, err := a.st.RecentICAPeaks(jsonRecentLimit)
-	if err != nil {
-		return err
-	}
-	disRows, err := a.st.RecentDischarge(jsonRecentLimit)
-	if err != nil {
-		return err
-	}
-	sess := convSessions(sessRows)
-	rests := convRestPoints(restRows)
-	ccct := convCCCT(ccctRows)
-	icaPeaks := convICAPeaks(icaRows)
-	disch := convDischarges(disRows)
-	n, err := a.st.CountSamples()
-	if err != nil {
-		return err
-	}
-	sessN, err := a.st.CountSessions()
-	if err != nil {
-		return err
-	}
-	snap.SessionsN = sessN
-	snap.Device.Model = diagGetprop("ro.product.model")
-	now := localNow()
-	// live：实时节点 + 进行中会话；daemon：守护进程心跳。两者读不到时各自省略
-	live := a.buildLiveInfo(now.Unix())
-	daemon := a.daemonStatus(now.Unix())
-	b, err := RenderJSON(channel, d, snap, recent, sess, rests, ccct, icaPeaks, disch, live, daemon, n, now)
+	b, err := a.renderOverviewJSON(localNow())
 	if err != nil {
 		return err
 	}

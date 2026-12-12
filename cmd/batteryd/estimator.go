@@ -61,6 +61,20 @@ type Estimator interface {
 	OnSession(sr SettledSession) (EstUpdate, error)
 }
 
+type sessionEstimator interface {
+	estimateSession(state KVStore, sr SettledSession) (EstUpdate, error)
+}
+
+func (s Stable) estimateSession(state KVStore, sr SettledSession) (EstUpdate, error) {
+	s.kv = state
+	return s.OnSession(sr)
+}
+
+func (l Learning) estimateSession(state KVStore, sr SettledSession) (EstUpdate, error) {
+	l.kv = state
+	return l.OnSession(sr)
+}
+
 // RejectError 表示会话被门控拒绝（预期结果，不是系统错误）。
 type RejectError struct{ Result SessionResult }
 

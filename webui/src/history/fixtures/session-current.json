@@ -1,6 +1,7 @@
 {
   "protocol": 1,
   "charge": {
+    "id": "1",
     "start_ts": 1800000000,
     "end_ts": 1800000205,
     "start_cap": 40,

@@ -82,12 +82,6 @@ func insertDischargeRow(db execer, r DischargeRow) error {
 	return err
 }
 
-// RecentDischarge 取最近 limit 条放电会话（按 end_ts 倒序）。
-func (s *Store) RecentDischarge(limit int) ([]DischargeRow, error) {
-	return queryAll(s.db, `SELECT `+dischargeColumns+` FROM discharge
-		ORDER BY end_ts DESC LIMIT ?`, scanDischarge, limit)
-}
-
 func reasonOrNull(s string) any {
 	if s == "" {
 		return nil
@@ -124,7 +118,7 @@ func queryAll[T any](q rowQueryer, query string, scan func(*sql.Rows) (T, error)
 // 避免同一张表的两条查询各写一份列名、后续加列时只改一处造成 scan 错位。
 // 列顺序必须与对应的 scan* 函数一致。
 const (
-	sessionColumns = `start_ts,end_ts,start_cap,end_cap,ua,cc,avg_i,c_rate,
+	sessionColumns = `id,start_ts,end_ts,start_cap,end_cap,ua,cc,avg_i,c_rate,
 		temp_avg,valid,invalid_reason`
 	dischargeColumns = `end_ts, secs, uah, start_cap, end_cap, implied, invalid_reason`
 	restPointColumns = `ts, uv, cap`
@@ -210,7 +204,7 @@ func scanSession(rows *sql.Rows) (Session, error) {
 	var se Session
 	var v int64
 	var reason sql.NullString
-	if err := rows.Scan(&se.StartTs, &se.EndTs, &se.StartCap, &se.EndCap,
+	if err := rows.Scan(&se.ID, &se.StartTs, &se.EndTs, &se.StartCap, &se.EndCap,
 		&se.AccUAs, &se.CounterUAh, &se.AvgI, &se.CRate, &se.TempAvg, &v, &reason); err != nil {
 		return Session{}, err
 	}
@@ -221,58 +215,13 @@ func scanSession(rows *sql.Rows) (Session, error) {
 
 // Store 封装 SQLite 引擎：schema 初始化、幂等迁移与各表读写。
 type Store struct {
+	storeReader
 	db *sql.DB
-	// pending 非 nil 时处于一次会话结算中：kv/事件/会话行/估算点/样本回填先
-	// 暂存在内存，由 CommitSettlement 在同一个事务里一次性落盘。
-	// 结算中途进程被杀时事务未开始，库仍是「会话未结算」的一致状态，重启后
-	// 按持久化的会话状态重新结算；不会出现「模型学了、历史行没写」的分叉。
-	pending *settleBuffer
 }
 
-// settleBuffer 暂存一次结算的全部写入，直到 CommitSettlement 统一提交。
-type settleBuffer struct {
-	uid      string
-	kv       map[string]string
-	kvOrder  []string
-	events   []bufferedEvent
-	session  *Session
-	estimate *TsVal
-	backfill *settleBackfill
+func storeFromDB(db *sql.DB) *Store {
+	return &Store{storeReader: storeReader{db}, db: db}
 }
-
-// bufferedEvent 是结算期暂存的事件（诊断用，随结算事务一起落库）。
-type bufferedEvent struct {
-	Kind, Detail string
-	TS           int64
-}
-
-// settleBackfill 是电流刻度自校准后的区间回填：样本/内阻按 factor 缩放，
-// 与结算同事务提交，避免「样本回填了、会话行没写」或重复缩放。
-type settleBackfill struct {
-	OldScale, NewScale float64
-	From, To           int64
-	Factor             float64
-	// CalVer 回填后写进 samples.cal_ver 的校准版本（0=未知，保留原值）。
-	CalVer int64
-	// BaseNext/BaseValid/BaseNote：ica_peak_base 的缩放结论，提交时按样本回填
-	// 是否成功决定是否落盘。
-	BaseNext  float64
-	BaseValid bool
-	BaseNote  string
-}
-
-// errSettlementCommitted 表示该会话唯一标识已经结算过（事务内幂等判定）：
-// 调用方按「已落库」处理，不重复学习、不报错。
-var errSettlementCommitted = errors.New("会话已结算")
-
-// beginSettlement 进入结算暂存模式。uid 为本次会话唯一标识；空 uid 表示不做
-// 幂等判定（仅测试/旧调用路径），但仍然保证写入的原子性。
-func (s *Store) beginSettlement(uid string) {
-	s.pending = &settleBuffer{uid: uid, kv: map[string]string{}}
-}
-
-// abortSettlement 丢弃暂存（结算失败/被上层放弃时使用），保证不留下部分写入。
-func (s *Store) abortSettlement() { s.pending = nil }
 
 // execer 是 *sql.DB 与 *sql.Tx 共有的单语句执行入口，供多语句写复用同一段 SQL。
 type execer interface {
@@ -287,8 +236,8 @@ func (s *Store) withTx(fn func(*sql.Tx) error) error {
 	if err != nil {
 		return err
 	}
+	defer tx.Rollback()
 	if err := fn(tx); err != nil {
-		_ = tx.Rollback()
 		return err
 	}
 	return tx.Commit()
@@ -297,6 +246,7 @@ func (s *Store) withTx(fn func(*sql.Tx) error) error {
 // Session 为充电会话的落库/查询结构：AccUAs 为电流积分累计电量（µA·s），
 // CounterUAh 为会话期电量计差分电量（µAh，0=无电量计或未采信），AvgI 为平均电流（µA）。
 type Session struct {
+	ID                        int64
 	StartTs, EndTs            int64
 	StartCap, EndCap          int64
 	AccUAs, CounterUAh        int64
@@ -421,7 +371,7 @@ func OpenStore(path string) (*Store, error) {
 	// WAL：daemon 与 WebUI 的 batteryd json 并发读写同一库，WAL 显著降低锁竞争。
 	// 失败仅告警不阻断（回退默认 journal）。
 	_, _ = db.Exec("PRAGMA journal_mode=WAL;")
-	st := &Store{db: db}
+	st := storeFromDB(db)
 	// 旧库在线迁移：历史样本的电流量纲误判遗留一次性修正（幂等）
 	if err := st.repairSampleUnits(); err != nil {
 		_ = db.Close()
@@ -482,7 +432,7 @@ func OpenStoreReadOnly(path string) (*Store, error) {
 		_ = db.Close()
 		return nil, fmt.Errorf("%w（schema v%d < v%d）", errStoreUninitialized, version, currentSchemaVersion)
 	}
-	return &Store{db: db}, nil
+	return storeFromDB(db), nil
 }
 
 // IsReadOnly 供测试/诊断判断连接是否只读（query_only 生效）。
@@ -776,14 +726,8 @@ func (s *Store) Close() error {
 	return s.db.Close()
 }
 
-// KVGet 读取 kv 表字符串值；键不存在或出错时 ok=false。结算暂存期的写入
-// 先于库可见（同一结算内读到自己刚写的值）。
+// KVGet 在键不存在或查询出错时返回 ok=false。
 func (s *Store) KVGet(key string) (string, bool) {
-	if s.pending != nil {
-		if v, ok := s.pending.kv[key]; ok {
-			return v, true
-		}
-	}
 	var v string
 	if err := s.db.QueryRow(`SELECT v FROM kv WHERE k = ?`, key).Scan(&v); err != nil {
 		return "", false
@@ -791,15 +735,7 @@ func (s *Store) KVGet(key string) (string, bool) {
 	return v, true
 }
 
-// KVSet 写入或覆盖 kv 表字符串值；结算暂存期只写内存，提交时随事务落盘。
 func (s *Store) KVSet(key, val string) error {
-	if s.pending != nil {
-		if _, seen := s.pending.kv[key]; !seen {
-			s.pending.kvOrder = append(s.pending.kvOrder, key)
-		}
-		s.pending.kv[key] = val
-		return nil
-	}
 	_, err := s.db.Exec(`INSERT INTO kv(k, v) VALUES(?, ?)
 		ON CONFLICT(k) DO UPDATE SET v = excluded.v`, key, val)
 	return err
@@ -833,15 +769,12 @@ func boolToInt(b bool) int64 {
 	return 0
 }
 
-// InsertSession 写入一条充电会话，返回自增 id。结算暂存期只记录行，由
-// CommitSettlement 在事务里落盘（返回 id=0）。
 func (s *Store) InsertSession(sess Session) (int64, error) {
-	if s.pending != nil {
-		row := sess
-		s.pending.session = &row
-		return 0, nil
-	}
-	res, err := s.db.Exec(`INSERT INTO sessions(
+	return insertSession(s.db, sess)
+}
+
+func insertSession(db execer, sess Session) (int64, error) {
+	res, err := db.Exec(`INSERT INTO sessions(
 		start_ts,end_ts,start_cap,end_cap,ua,cc,avg_i,c_rate,
 		temp_min,temp_max,temp_avg,v_start,duration,valid,invalid_reason
 	) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
@@ -857,12 +790,7 @@ func (s *Store) InsertSession(sess Session) (int64, error) {
 // InsertEstimate 写入一条容量估算点（estUAh 单位 µAh，DB 列名历史遗留为 mah），
 // 同时并入当天的长期档案（daily）。两条写在同一个事务里：任何一条失败都整体
 // 回滚，避免「明细有、档案缺」的分叉（调用方会按结算失败处理）。
-// 结算暂存期只记录点，由 CommitSettlement 与模型/会话同事务落盘。
 func (s *Store) InsertEstimate(ts, estUAh int64) error {
-	if s.pending != nil {
-		s.pending.estimate = &TsVal{TS: ts, V: estUAh}
-		return nil
-	}
 	return s.withTx(func(tx *sql.Tx) error {
 		return insertEstimateTx(tx, ts, estUAh)
 	})
@@ -876,176 +804,17 @@ func insertEstimateTx(tx *sql.Tx, ts, estUAh int64) error {
 	return upsertDaily(tx, localDayKey(ts), ts, estUAh)
 }
 
-// scheduleBackfill 记录一次结算期样本回填（与结算同事务提交）。返回 false
-// 表示当前不在结算暂存期，调用方退回「立即写入」的老路径。
-func (s *Store) scheduleBackfill(oldScale, newScale float64, from, to int64, factor float64) bool {
-	if s.pending == nil {
-		return false
-	}
-	s.pending.backfill = &settleBackfill{
-		OldScale: oldScale, NewScale: newScale, From: from, To: to, Factor: factor,
-		CalVer: kvInt(s, kvCurrentScaleVer),
-	}
-	return true
-}
-
-// setBackfillBase 记录 ica_peak_base 的缩放结论（是否修正、新值与备注）。
-// 真正写库推迟到 CommitSettlement：只有样本回填成功才应修正基准（否则基准
-// 与样本不同刻度，rel 失真）。
-func (s *Store) setBackfillBase(next float64, ok bool, note string) {
-	if s.pending == nil || s.pending.backfill == nil {
-		return
-	}
-	s.pending.backfill.BaseNext = next
-	s.pending.backfill.BaseValid = ok
-	s.pending.backfill.BaseNote = note
-}
-
-// CommitSettlement 把一次会话结算的全部写入放在同一个事务里提交：会话行
-// （有效/被拒）、估算点 + 日档案、估算器与自校准的 kv、样本/内阻回填、事件、
-// 会话唯一标识。任何一条失败整体回滚，调用方收到错误并按结算失败处理，重启后
-// 会话仍是「未结算」状态、可安全重算——不会出现前面描述的
-// 「模型学了、历史行没写」的分叉，也不会重复学习。
-//
-// uid 已存在时返回 errSettlementCommitted（事务回滚，不写任何数据）。
-func (s *Store) CommitSettlement() error {
-	buf := s.pending
-	if buf == nil {
-		return errors.New("没有待提交的结算")
-	}
-	s.pending = nil
-	return s.withTx(func(tx *sql.Tx) error {
-		if buf.uid != "" {
-			var one int
-			err := tx.QueryRow(`SELECT 1 FROM settled_sessions WHERE uid = ?`, buf.uid).Scan(&one)
-			if err == nil {
-				return errSettlementCommitted
-			}
-			if !errors.Is(err, sql.ErrNoRows) {
-				return err
-			}
-		}
-		if buf.session != nil {
-			if err := insertSessionTx(tx, *buf.session); err != nil {
-				return err
-			}
-		}
-		if buf.estimate != nil {
-			if err := insertEstimateTx(tx, buf.estimate.TS, buf.estimate.V); err != nil {
-				return err
-			}
-		}
-		for _, key := range buf.kvOrder {
-			if _, err := tx.Exec(`INSERT INTO kv(k, v) VALUES(?, ?)
-				ON CONFLICT(k) DO UPDATE SET v = excluded.v`, key, buf.kv[key]); err != nil {
-				return err
-			}
-		}
-		if b := buf.backfill; b != nil {
-			if err := commitBackfill(tx, b); err != nil {
-				return err
-			}
-		}
-		for _, ev := range buf.events {
-			if _, err := tx.Exec(`INSERT INTO events(ts, kind, detail) VALUES(?, ?, ?)`,
-				ev.TS, ev.Kind, ev.Detail); err != nil {
-				return err
-			}
-		}
-		if buf.uid != "" {
-			if _, err := tx.Exec(`INSERT INTO settled_sessions(uid, ts) VALUES(?, ?)`,
-				buf.uid, time.Now().Unix()); err != nil {
-				return err
-			}
-		}
-		return nil
-	})
-}
-
-// commitBackfill 在结算事务内回填电流刻度：样本失败即跳过内阻与基准修正（与
-// 旧实现一致：基准必须与样本同刻度），但只记事件、不回滚会话本身——丢记录
-// 比回填不完整严重得多。
-func commitBackfill(tx *sql.Tx, b *settleBackfill) error {
-	nSamples, err := scaleSamplesWithMeta(tx, b.From, b.To, b.Factor, b.OldScale, b.NewScale, b.CalVer)
-	if err != nil {
-		return insertEventTx(tx, "cur_backfill_fail", "samples 回填失败："+err.Error())
-	}
-	nRes, rerr := scaleResistanceIn(tx, b.From, b.To, 1/b.Factor)
-	if rerr != nil {
-		if err := insertEventTx(tx, "cur_backfill_fail", "resistance 回填失败："+rerr.Error()); err != nil {
-			return err
-		}
-	}
-	note := b.BaseNote
-	if b.BaseValid {
-		if _, err := tx.Exec(`INSERT INTO kv(k, v) VALUES(?, ?)
-			ON CONFLICT(k) DO UPDATE SET v = excluded.v`,
-			kvICAPeakBase, strconv.FormatFloat(b.BaseNext, 'f', -1, 64)); err != nil {
-			note = "ica_peak_base 回填失败"
-		}
-	}
-	detail := fmt.Sprintf("刻度 %g→%g 回填本会话 samples %d 条、resistance %d 条；%s",
-		b.OldScale, b.NewScale, nSamples, nRes, note)
-	return insertEventTx(tx, "cur_backfill", detail)
-}
-
 // insertEventTx 在给定事务内写一条事件（结算事务内复用）。
-func insertEventTx(tx *sql.Tx, kind, detail string) error {
+func insertEventTx(tx execer, kind, detail string) error {
 	_, err := tx.Exec(`INSERT INTO events(ts, kind, detail) VALUES(?, ?, ?)`,
 		time.Now().Unix(), kind, detail)
 	return err
-}
-
-// insertSessionTx 在给定事务内插入会话行（结算事务也复用它）。
-func insertSessionTx(tx *sql.Tx, sess Session) error {
-	_, err := tx.Exec(`INSERT INTO sessions(
-		start_ts,end_ts,start_cap,end_cap,ua,cc,avg_i,c_rate,
-		temp_min,temp_max,temp_avg,v_start,duration,valid,invalid_reason
-	) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
-		sess.StartTs, sess.EndTs, sess.StartCap, sess.EndCap, sess.AccUAs, sess.CounterUAh, sess.AvgI, sess.CRate,
-		sess.TempMin, sess.TempMax, sess.TempAvg, sess.VStart, sess.Duration, boolToInt(sess.Valid),
-		sql.NullString{String: sess.InvalidReason, Valid: sess.InvalidReason != ""})
-	return err
-}
-
-// RecentEstimates 取最近 limit 条容量估算（值单位 µAh，按 ts 倒序）。
-func (s *Store) RecentEstimates(limit int) ([]TsVal, error) {
-	return queryAll(s.db, `SELECT `+estimateColumns+` FROM estimates ORDER BY ts DESC LIMIT ?`,
-		scanTsVal, limit)
-}
-
-// RecentEstimatesSince 取 since 之后（含）的最近 limit 条估算。换电池后档案
-// 起点之前的估算属于旧电池，不能参与当前趋势/剩余寿命预测；
-// since<=0 表示不筛选。
-func (s *Store) RecentEstimatesSince(since int64, limit int) ([]TsVal, error) {
-	if since <= 0 {
-		return s.RecentEstimates(limit)
-	}
-	return queryAll(s.db, `SELECT `+estimateColumns+` FROM estimates
-		WHERE ts >= ? ORDER BY ts DESC LIMIT ?`, scanTsVal, since, limit)
 }
 
 // InsertResistance 写入一条内阻回归样本（mo 单位 mΩ）。
 func (s *Store) InsertResistance(ts int64, mo float64) error {
 	_, err := s.db.Exec(`INSERT OR REPLACE INTO resistance(ts, mo) VALUES(?, ?)`, ts, mo)
 	return err
-}
-
-// RecentResistance 返回最近 limit 条内阻样本值（按 ts 降序，即最新在前），
-// 供显示层做稳健统计（中位数），单条离群不影响口径。
-func (s *Store) RecentResistance(limit int) ([]float64, error) {
-	return queryAll(s.db, `SELECT mo FROM resistance ORDER BY ts DESC LIMIT ?`,
-		scanResistance, limit)
-}
-
-// RecentResistanceSince 取 since 之后（含）的内阻样本；换电池后旧电池的内阻
-// 基准不参与当前显示。since<=0 表示不筛选。
-func (s *Store) RecentResistanceSince(since int64, limit int) ([]float64, error) {
-	if since <= 0 {
-		return s.RecentResistance(limit)
-	}
-	return queryAll(s.db, `SELECT mo FROM resistance WHERE ts >= ? ORDER BY ts DESC LIMIT ?`,
-		scanResistance, since, limit)
 }
 
 // InsertRestPoint 写入一个静置点（uv 单位 µV，cap 为显示电量 %）。
@@ -1057,33 +826,6 @@ func (s *Store) InsertRestPoint(ts, uv, cap int64) error {
 // RestPoint 为静置点一行：UV 为静置电压（µV），Cap 为显示电量（%）。
 type RestPoint struct {
 	TS, UV, Cap int64
-}
-
-// RecentSessions 取最近 limit 条充电会话（按 end_ts 倒序）。
-func (s *Store) RecentSessions(limit int) ([]Session, error) {
-	return queryAll(s.db, `SELECT `+sessionColumns+` FROM sessions
-		ORDER BY end_ts DESC LIMIT ?`, scanSession, limit)
-}
-
-// SessionByEnd 按结束时刻取一条充电会话；同秒多条重复行时取最后写入的一条。
-// 未找到返回 (nil, nil)。
-func (s *Store) SessionByEnd(endTs int64) (*Session, error) {
-	rows, err := queryAll(s.db, `SELECT `+sessionColumns+` FROM sessions
-		WHERE end_ts = ? ORDER BY id DESC LIMIT 1`, scanSession, endTs)
-	if err != nil || len(rows) == 0 {
-		return nil, err
-	}
-	return &rows[0], nil
-}
-
-// DischargeByEnd 按结束时刻取一条放电会话；未找到返回 (nil, nil)。
-func (s *Store) DischargeByEnd(endTs int64) (*DischargeRow, error) {
-	rows, err := queryAll(s.db, `SELECT `+dischargeColumns+` FROM discharge
-		WHERE end_ts = ? LIMIT 1`, scanDischarge, endTs)
-	if err != nil || len(rows) == 0 {
-		return nil, err
-	}
-	return &rows[0], nil
 }
 
 // LatestValidSession 取最近一条有效充电会话（估算来源/最近更新时间展示用）。
@@ -1103,22 +845,8 @@ func (s *Store) LatestEstimateTs() (int64, error) {
 	return ts, err
 }
 
-// RecentRestPoints 取最近 limit 个静置点（按 ts 倒序）。
-func (s *Store) RecentRestPoints(limit int) ([]RestPoint, error) {
-	return queryAll(s.db, `SELECT `+restPointColumns+` FROM rest_points ORDER BY ts DESC LIMIT ?`,
-		scanRestPoint, limit)
-}
-
-// InsertEvent 写入一条内部事件（detail 为中文排障明细）。结算暂存期只记录，
-// 随结算事务一起落盘。
 func (s *Store) InsertEvent(kind, detail string) error {
-	if s.pending != nil {
-		s.pending.events = append(s.pending.events, bufferedEvent{Kind: kind, Detail: detail, TS: time.Now().Unix()})
-		return nil
-	}
-	_, err := s.db.Exec(`INSERT INTO events(ts, kind, detail) VALUES(?, ?, ?)`,
-		time.Now().Unix(), kind, detail)
-	return err
+	return insertEventTx(s.db, kind, detail)
 }
 
 // EventCountsSince 按 kind 统计 ts >= since 的事件数，供诊断摘要展示（不含
@@ -1227,32 +955,11 @@ func insertSampleRow(db execer, r SampleRow) error {
 	return err
 }
 
-// CountSamples 统计 samples 表总行数。
-func (s *Store) CountSamples() (int64, error) {
-	var n int64
-	err := s.db.QueryRow(`SELECT COUNT(*) FROM samples`).Scan(&n)
-	return n, err
-}
-
-// CountSessions 统计 sessions 表总行数；设置页「会话数」用它，不能用
-// RecentSessions(limit) 的切片长度（否则恒等于 limit）。
-func (s *Store) CountSessions() (int64, error) {
-	var n int64
-	err := s.db.QueryRow(`SELECT COUNT(*) FROM sessions`).Scan(&n)
-	return n, err
-}
-
 // SamplesRange 返回 [from, to] 内原有采信路径写入的采样，按 ts 升序。
 func (s *Store) SamplesRange(from, to int64) ([]SampleRow, error) {
 	return queryAll(s.db, `SELECT `+sampleColumns+` FROM samples
 		WHERE ts BETWEEN ? AND ? AND (flags & ?) = 0 ORDER BY ts`,
 		scanSample, from, to, sampleFlagDetailOnly)
-}
-
-// SessionSamplesRange 亦包含用来显示失败读数和充电去抖期的样本。
-func (s *Store) SessionSamplesRange(from, to int64) ([]SampleRow, error) {
-	return queryAll(s.db, `SELECT `+sampleColumns+` FROM samples
-		WHERE ts BETWEEN ? AND ? ORDER BY ts`, scanSample, from, to)
 }
 
 // checkScaleFactor 校验按区间缩放的比例：必须为正的有限值，否则拒绝执行
@@ -1384,12 +1091,6 @@ func (s *Store) InsertCCCT(ts, vwLo, vwHi, secs int64) error {
 	return err
 }
 
-// RecentCCCT 取最近 limit 条 CCCT 记录（按 ts 倒序）。
-func (s *Store) RecentCCCT(limit int) ([]CcctRow, error) {
-	return queryAll(s.db, `SELECT `+ccctColumns+` FROM ccct ORDER BY ts DESC LIMIT ?`,
-		scanCCCT, limit)
-}
-
 // ICAPeakRow 为 ica_peaks 表一行：会话结束时刻、主峰位置（µV）与相对峰高。
 type ICAPeakRow struct {
 	TS, PeakUV int64
@@ -1403,12 +1104,6 @@ func (s *Store) InsertICAPeak(ts, peakUV int64, peakHRel float64) error {
 	return err
 }
 
-// RecentICAPeaks 取最近 limit 条 ICA 主峰（按会话结束时刻倒序）。
-func (s *Store) RecentICAPeaks(limit int) ([]ICAPeakRow, error) {
-	return queryAll(s.db, `SELECT `+icaPeakColumns+` FROM ica_peaks
-		ORDER BY session_end_ts DESC LIMIT ?`, scanICAPeak, limit)
-}
-
 // SessionsSince 返回 end_ts >= since 的全部充电会话（新→旧）。
 func (s *Store) SessionsSince(since int64) ([]Session, error) {
 	return queryAll(s.db, `SELECT `+sessionColumns+` FROM sessions
@@ -1419,165 +1114,6 @@ func (s *Store) SessionsSince(since int64) ([]Session, error) {
 func (s *Store) DischargeSince(since int64) ([]DischargeRow, error) {
 	return queryAll(s.db, `SELECT `+dischargeColumns+` FROM discharge
 		WHERE end_ts >= ? ORDER BY end_ts DESC`, scanDischarge, since)
-}
-
-// SessionsSinceLimit 返回 end_ts >= since 的最近 limit 条充电会话（新→旧），
-// 供历史页趋势图使用：趋势只需要最近 N 点，不拉全量行。
-func (s *Store) SessionsSinceLimit(since int64, limit int) ([]Session, error) {
-	return queryAll(s.db, `SELECT `+sessionColumns+` FROM sessions
-		WHERE end_ts >= ? ORDER BY end_ts DESC LIMIT ?`, scanSession, since, limit)
-}
-
-// DischargeSinceLimit 返回 end_ts >= since 的最近 limit 条放电会话（新→旧）。
-func (s *Store) DischargeSinceLimit(since int64, limit int) ([]DischargeRow, error) {
-	return queryAll(s.db, `SELECT `+dischargeColumns+` FROM discharge
-		WHERE end_ts >= ? ORDER BY end_ts DESC LIMIT ?`, scanDischarge, since, limit)
-}
-
-// HistoryBoundary 是合并事件流中的一行「类型 + 时间戳」，只用于分页边界。
-type HistoryBoundary struct {
-	Kind string
-	TS   int64
-}
-
-// HistoryEventBoundaries 把历史事件的过滤、排序、游标与 LIMIT 全部下推到
-// SQLite：返回倒序合并流的前 limit 个「类型+时间戳」，调用方
-// 用最后一个时间戳作为本页下界，再只取该页范围内的完整行。before<=0 表示无
-// 上界；typ 为 all/charge/discharge。
-func (s *Store) HistoryEventBoundaries(since, before int64, typ string, limit int) ([]HistoryBoundary, error) {
-	return queryAll(s.db, `
-SELECT kind, ts FROM (
-  SELECT 'charge' AS kind, end_ts AS ts FROM sessions WHERE end_ts >= ?
-  UNION ALL
-  SELECT 'discharge' AS kind, end_ts AS ts FROM discharge WHERE end_ts >= ?
-)
-WHERE (? <= 0 OR ts < ?) AND (? = 'all' OR kind = ?)
-ORDER BY ts DESC, kind ASC LIMIT ?`,
-		func(rows *sql.Rows) (HistoryBoundary, error) {
-			var b HistoryBoundary
-			err := rows.Scan(&b.Kind, &b.TS)
-			return b, err
-		},
-		since, since, before, before, typ, typ, limit)
-}
-
-// HistoryEventBefore 判断在 cutoff 之前（严格小于）是否还有符合类型筛选的
-// 事件：用于计算 has_more，不需要把下一批行读出来。
-func (s *Store) HistoryEventBefore(since, cutoff int64, typ string) (bool, error) {
-	var one int
-	err := s.db.QueryRow(`
-SELECT EXISTS(
-  SELECT 1 FROM (
-    SELECT 'charge' AS kind, end_ts AS ts FROM sessions WHERE end_ts >= ?
-    UNION ALL
-    SELECT 'discharge' AS kind, end_ts AS ts FROM discharge WHERE end_ts >= ?
-  )
-  WHERE ts < ? AND (? = 'all' OR kind = ?)
-)`, since, since, cutoff, typ, typ).Scan(&one)
-	return one == 1, err
-}
-
-// SessionsEndingBetween 返回 end_ts ∈ [lower, before) 的充电会话（before<=0
-// 表示无上界）；行数被调用方限制在「一页 + 同秒事件」范围内。
-func (s *Store) SessionsEndingBetween(lower, before int64) ([]Session, error) {
-	if before > 0 {
-		return queryAll(s.db, `SELECT `+sessionColumns+` FROM sessions
-			WHERE end_ts >= ? AND end_ts < ? ORDER BY end_ts DESC, id DESC`,
-			scanSession, lower, before)
-	}
-	return queryAll(s.db, `SELECT `+sessionColumns+` FROM sessions
-		WHERE end_ts >= ? ORDER BY end_ts DESC, id DESC`, scanSession, lower)
-}
-
-// DischargeEndingBetween 返回 end_ts ∈ [lower, before) 的放电会话（before<=0
-// 表示无上界）。discharge.end_ts 是主键，同一秒至多一行。
-func (s *Store) DischargeEndingBetween(lower, before int64) ([]DischargeRow, error) {
-	if before > 0 {
-		return queryAll(s.db, `SELECT `+dischargeColumns+` FROM discharge
-			WHERE end_ts >= ? AND end_ts < ? ORDER BY end_ts DESC`,
-			scanDischarge, lower, before)
-	}
-	return queryAll(s.db, `SELECT `+dischargeColumns+` FROM discharge
-		WHERE end_ts >= ? ORDER BY end_ts DESC`, scanDischarge, lower)
-}
-
-// HistoryStats 是历史摘要的 SQL 聚合结果：会话/有效会话/放电/采样计数、
-// 有效会话充入总量（µAh）、有效会话时长总和（秒）与范围内最新/最旧时间戳。
-type HistoryStats struct {
-	Sessions      int64
-	ValidSessions int64
-	Discharges    int64
-	Samples       int64
-	ChargeUAh     int64
-	SecsSum       int64
-	NewestTs      int64
-	OldestTs      int64
-}
-
-// HistoryStats 用聚合查询计算范围内摘要，避免把全部会话行读进 Go 再累加。
-func (s *Store) HistoryStats(since int64) (HistoryStats, error) {
-	var st HistoryStats
-	err := s.db.QueryRow(`
-SELECT COUNT(*),
-       COALESCE(SUM(CASE WHEN valid = 1 THEN 1 ELSE 0 END), 0),
-       COALESCE(SUM(CASE WHEN valid = 1 THEN end_ts - start_ts ELSE 0 END), 0),
-       COALESCE(SUM(CASE WHEN valid = 1 THEN
-           CASE WHEN cc > 0 THEN cc
-                WHEN ua / 3600 > 0 THEN ua / 3600
-                ELSE 0 END
-         ELSE 0 END), 0)
-FROM sessions WHERE end_ts >= ?`, since).
-		Scan(&st.Sessions, &st.ValidSessions, &st.SecsSum, &st.ChargeUAh)
-	if err != nil {
-		return st, err
-	}
-	if err := s.db.QueryRow(`SELECT COUNT(*) FROM discharge WHERE end_ts >= ?`, since).
-		Scan(&st.Discharges); err != nil {
-		return st, err
-	}
-	if st.Samples, err = s.CountSamplesSince(since); err != nil {
-		return st, err
-	}
-	if err := s.db.QueryRow(`
-SELECT COALESCE(MAX(ts), 0), COALESCE(MIN(ts), 0) FROM (
-  SELECT end_ts AS ts FROM sessions WHERE end_ts >= ?
-  UNION ALL
-  SELECT end_ts AS ts FROM discharge WHERE end_ts >= ?
-)`, since, since).Scan(&st.NewestTs, &st.OldestTs); err != nil {
-		return st, err
-	}
-	return st, nil
-}
-
-// RestPointsSince 返回 ts >= since 的最近 limit 条静置点（新→旧）。
-func (s *Store) RestPointsSince(since int64, limit int) ([]RestPoint, error) {
-	return queryAll(s.db, `SELECT `+restPointColumns+` FROM rest_points
-		WHERE ts >= ? ORDER BY ts DESC LIMIT ?`, scanRestPoint, since, limit)
-}
-
-// CCCTSince 返回 ts >= since 的最近 limit 条 CCCT 记录（新→旧）。
-func (s *Store) CCCTSince(since int64, limit int) ([]CcctRow, error) {
-	return queryAll(s.db, `SELECT `+ccctColumns+` FROM ccct
-		WHERE ts >= ? ORDER BY ts DESC LIMIT ?`, scanCCCT, since, limit)
-}
-
-// ICAPeaksSince 返回 session_end_ts >= since 的最近 limit 条 ICA 主峰（新→旧）。
-func (s *Store) ICAPeaksSince(since int64, limit int) ([]ICAPeakRow, error) {
-	return queryAll(s.db, `SELECT `+icaPeakColumns+` FROM ica_peaks
-		WHERE session_end_ts >= ? ORDER BY session_end_ts DESC LIMIT ?`, scanICAPeak, since, limit)
-}
-
-// EstimatesSince 返回 ts >= since 的最近 limit 条容量估算（新→旧）。
-func (s *Store) EstimatesSince(since int64, limit int) ([]TsVal, error) {
-	return queryAll(s.db, `SELECT `+estimateColumns+` FROM estimates
-		WHERE ts >= ? ORDER BY ts DESC LIMIT ?`, scanTsVal, since, limit)
-}
-
-// CountSamplesSince 统计 ts >= since 的采样行数。
-func (s *Store) CountSamplesSince(since int64) (int64, error) {
-	var n int64
-	err := s.db.QueryRow(`SELECT COUNT(*) FROM samples WHERE ts >= ?`, since).Scan(&n)
-	return n, err
 }
 
 // PruneBefore 删除各表早于 cutoffTs 的行，实现 90 天明细保留窗口。
