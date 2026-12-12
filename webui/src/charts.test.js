@@ -235,6 +235,23 @@ describe('svgEvidence 容量证据散点', () => {
     expect(svg).toMatch(/data-rej="1"[^>]*fill="none"/);
   });
 
+  it('容量接近时仍保留至少 200 mAh 纵轴跨度', () => {
+    const svg = svgEvidence(
+      [
+        { x: 1000, y: 4480 },
+        { x: 2000, y: 4530 },
+      ],
+      [],
+      320,
+      110,
+      {}
+    );
+    const ticks = Array.from(svg.matchAll(/<text[^>]*>(\d+)<\/text>/g), (match) =>
+      Number(match[1])
+    );
+    expect(ticks).toEqual([4650, 4400]);
+  });
+
   it('没有会话点但有基线时仍返回图；两者都为空返回空串', () => {
     const onlyBaseline = svgEvidence([], baseline, 320, 110, {});
     expect(onlyBaseline).toContain('<svg');

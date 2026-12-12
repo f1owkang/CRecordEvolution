@@ -902,16 +902,22 @@ html[data-theme='my']:not([data-black='1']) .health-evidence {
   outline-offset: 2px;
 }
 .health-adv-summary {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
   align-items: center;
-  gap: var(--space-sm);
+  gap: var(--space-xs) var(--space-sm);
+}
+.health-adv-summary > * {
+  max-width: 100%;
+  overflow-wrap: anywhere;
 }
 .health-adv-label {
   font-size: var(--text-body);
   font-weight: var(--weight-medium);
 }
 .health-adv-result {
+  margin-inline-start: auto;
   display: grid;
   gap: 2px;
   text-align: right;
@@ -999,6 +1005,10 @@ html[data-theme='my']:not([data-black='1']) .health-evidence {
   font-size: var(--text-label);
   line-height: 20px;
   color: var(--dim);
+}
+
+.charge-eta {
+  white-space: nowrap;
 }
 
 /* 指标格 / 面板 / 图表：概览页的 2 列信息卡与下方图表区共用同一套卡片视觉 */
@@ -1172,22 +1182,24 @@ html[data-theme='my']:not([data-black='1']) .health-evidence {
 
 /* 历史页：记录时间轴 / 趋势视图 */
 .hist-toolbar {
-  display: grid;
-  grid-template-columns: auto minmax(0, 1fr) minmax(0, 1fr);
+  display: flex;
+  flex-wrap: wrap;
   gap: var(--space-sm);
   align-items: center;
 }
-/* 极窄屏退回两行：切换独占一行，两个下拉并排。 */
-@media (max-width: 359px) {
-  .hist-toolbar {
-    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
-  }
-  .hist-toolbar #hist_mode_seg {
-    grid-column: 1 / -1;
-  }
+.hist-toolbar #hist_mode_seg {
+  flex: 1 0 auto;
 }
-.hist-toolbar[data-mode='trends'] {
-  grid-template-columns: auto minmax(0, 1fr);
+.hist-filters {
+  display: grid;
+  grid-template-columns: minmax(0, 2fr) minmax(0, 3fr);
+  gap: var(--space-sm);
+  /* 为较长的英文类型保留空间，两个筛选一起换行。 */
+  flex: 999 0 min(100%, 11rem);
+}
+.hist-toolbar[data-mode='trends'] .hist-filters {
+  grid-template-columns: minmax(0, 1fr);
+  flex-basis: min(100%, 5rem);
 }
 .about-hero {
   border-radius: var(--radius-md) var(--radius-md) 0 0;
@@ -1516,6 +1528,9 @@ html[data-theme='my']:not([data-black='1']) .health-evidence {
    右侧读数会被圆角裁掉。 */
 .sd-sheet {
   --sheet-surface: var(--md-sys-color-surface-container-high);
+  --sheet-gutter: 24px;
+  --sheet-gutter-left: calc(var(--sheet-gutter) + var(--inset-left));
+  --sheet-gutter-right: calc(var(--sheet-gutter) + var(--inset-right));
 }
 /* 弹层定位：Material 的 dialog 用宿主 margin（原生 dialog 是 margin:inherit）居中；
    全局 reset 把宿主 margin 清 0 后它会贴在左上角。这里改成占满宽度的底部面板：
@@ -1532,7 +1547,7 @@ md-dialog.sd-sheet {
 .sd-toolbar {
   align-items: center;
   gap: var(--space-sm);
-  padding: 20px 24px 12px;
+  padding: 20px var(--sheet-gutter-right) 12px var(--sheet-gutter-left);
   text-align: start;
 }
 .sd-grip {
@@ -1567,7 +1582,7 @@ md-dialog.sd-sheet {
 
 .sd-scroll {
   min-width: 0;
-  padding: 8px 24px 24px;
+  padding: 8px var(--sheet-gutter-right) calc(24px + var(--inset-bottom)) var(--sheet-gutter-left);
 }
 .sd-body {
   padding-top: var(--space-md);
@@ -1594,7 +1609,7 @@ md-dialog.sd-sheet {
   color: var(--mute);
 }
 .sd-status.is-ok {
-  color: var(--ok, var(--mute));
+  color: var(--state-ok);
 }
 .sd-facts {
   display: grid;
@@ -1622,9 +1637,9 @@ md-dialog.sd-sheet {
   position: sticky;
   top: 0;
   z-index: var(--z-local);
-  /* 内容区有 24px 内边距；吸顶的时间控制条要横贯整条弹层，所以向外抵消。 */
-  margin-inline: -24px;
-  padding: var(--space-sm) 24px;
+  margin-left: calc(-1 * var(--sheet-gutter-left));
+  margin-right: calc(-1 * var(--sheet-gutter-right));
+  padding: var(--space-sm) var(--sheet-gutter-right) var(--space-sm) var(--sheet-gutter-left);
   border-bottom: 1px solid var(--border-soft);
   background: var(--sheet-surface);
 }

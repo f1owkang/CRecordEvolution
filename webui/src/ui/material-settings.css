@@ -38,8 +38,8 @@
 
 #page_settings [data-section='appearance'] > md-outlined-card {
   display: grid;
-  gap: var(--space-md);
-  padding: var(--space-lg);
+  gap: var(--space-sm);
+  padding: var(--space-md);
 }
 
 .md-setting-field {

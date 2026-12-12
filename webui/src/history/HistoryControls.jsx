@@ -15,7 +15,6 @@ const RECORD_FILTERS = [
 function CompactSelect({ id, label, value, options, onChange }) {
   const { t } = useTr();
   const [open, setOpen] = useState(false);
-  const rootRef = useRef(null);
   const buttonRef = useRef(null);
   const menuRef = useRef(null);
   const current = options.find((option) => option.value === value) || options[0];
@@ -64,7 +63,9 @@ function CompactSelect({ id, label, value, options, onChange }) {
   return (
     <div
       class="cselect"
-      ref={rootRef}
+      onFocusOut={(event) => {
+        if (open && !event.currentTarget.contains(event.relatedTarget)) close(false);
+      }}
       onKeyDown={(event) => {
         if (event.key !== 'Escape' || !open) return;
         event.preventDefault();
@@ -89,7 +90,11 @@ function CompactSelect({ id, label, value, options, onChange }) {
       </button>
       {open && (
         <>
-          <div class="cselect-scrim" onClick={() => close(true)} />
+          <div
+            class="cselect-scrim"
+            onPointerDown={(event) => event.preventDefault()}
+            onClick={() => close(true)}
+          />
           <ul
             ref={menuRef}
             class="cselect-menu"
@@ -120,8 +125,6 @@ function CompactSelect({ id, label, value, options, onChange }) {
   );
 }
 
-// 历史页工具条：一行里放「记录/趋势」切换 + 时间范围 + 记录类型。
-// 窄屏（<360px）退回两行，避免三个控件互相挤压。
 function HistoryControls({ mode, days, filter, onMode, onDays, onFilter }) {
   const { t } = useTr();
   // 按钮里用紧凑写法（30d / 30天），菜单仍用完整标签；否则英文「30 d」在窄按钮里会被截断。
@@ -145,22 +148,24 @@ function HistoryControls({ mode, days, filter, onMode, onDays, onFilter }) {
         ]}
         onChange={onMode}
       />
-      <CompactSelect
-        id="hist_days_select"
-        label={t('hist_range_label')}
-        value={String(days)}
-        options={rangeOptions}
-        onChange={(value) => onDays(Number(value))}
-      />
-      {mode === 'records' && (
+      <div class="hist-filters">
         <CompactSelect
-          id="hist_filter_select"
-          label={t('hist_record_type_label')}
-          value={filter}
-          options={typeOptions}
-          onChange={onFilter}
+          id="hist_days_select"
+          label={t('hist_range_label')}
+          value={String(days)}
+          options={rangeOptions}
+          onChange={(value) => onDays(Number(value))}
         />
-      )}
+        {mode === 'records' && (
+          <CompactSelect
+            id="hist_filter_select"
+            label={t('hist_record_type_label')}
+            value={filter}
+            options={typeOptions}
+            onChange={onFilter}
+          />
+        )}
+      </div>
     </div>
   );
 }

@@ -118,8 +118,20 @@ function sessionDetailSeries(rows) {
   }));
 }
 
-function sessionDetailChart(rows, config, selected, domain) {
-  return svgTsLine(rows, 600, 150, config.color, config.field, config.ref, selected, domain);
+function sessionDetailChart(rows, config, selected, domain, renderedWidth) {
+  return svgTsLine(
+    rows,
+    600,
+    150,
+    config.color,
+    config.field,
+    config.ref,
+    selected,
+    domain,
+    false,
+    false,
+    renderedWidth
+  );
 }
 
 // 序列读数统一走这里：SOC 用整数，电流/电压/功率保留各自小数位。

@@ -98,7 +98,17 @@ function ChargeCard(props) {
           })}
         </div>
       ) : null}
-      {model.metaText ? <div class="charge-meta">{model.metaText}</div> : null}
+      {(model.metaText || model.etaText) && (
+        <div class="charge-meta">
+          {model.metaText}
+          {model.etaText && (
+            <>
+              {model.metaText && ' '}
+              <span class="charge-eta">{(model.metaText ? '· ' : '') + model.etaText}</span>
+            </>
+          )}
+        </div>
+      )}
     </Card>
   );
 }

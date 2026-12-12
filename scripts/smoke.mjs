@@ -1105,19 +1105,22 @@ try {
   );
   const toolbarLayout = await page.locator('#page_history .hist-toolbar').evaluate((el) => {
     const bounds = el.getBoundingClientRect();
-    const items = [...el.children];
+    const labels = [...el.querySelectorAll('.cselect-value')];
     return {
-      count: items.length,
-      height: Math.round(bounds.height),
-      fits: items.every((item) => {
-        const box = item.getBoundingClientRect();
-        return box.left >= bounds.left - 1 && box.right <= bounds.right + 1;
+      count: labels.length,
+      fits: labels.every((label) => {
+        const box = label.getBoundingClientRect();
+        return (
+          box.left >= bounds.left - 1 &&
+          box.right <= bounds.right + 1 &&
+          label.scrollWidth <= label.clientWidth
+        );
       }),
     };
   });
   check(
-    toolbarLayout.count === 3 && toolbarLayout.fits && toolbarLayout.height <= 52,
-    '历史：切换、时间范围、类型排成一行且完整可见',
+    toolbarLayout.count === 2 && toolbarLayout.fits,
+    '历史：时间范围和记录类型完整可见',
     JSON.stringify(toolbarLayout)
   );
   // 按钮的可读名称必须带上当前值（读屏只读名称，紧凑写法本身没有语义）；
@@ -1173,6 +1176,15 @@ try {
     targets.select >= 44 && targets.seg >= 40 && targets.visual === 40,
     '历史：下拉命中区 48dp、分段触控目标 ≥40px',
     JSON.stringify(targets)
+  );
+  const daysButton = page.locator('#hist_days_select');
+  await daysButton.press('ArrowDown');
+  await page.locator('.cselect-menu [aria-selected="true"]:focus').waitFor();
+  await page.keyboard.press('Tab');
+  check(
+    (await page.locator('#hist_filter_select:focus').count()) === 1 &&
+      (await page.locator('.cselect-menu').count()) === 0,
+    '历史：Tab 移到记录类型时关闭时间范围菜单'
   );
   const historyToggles = page.locator('#page_history .tl-toggle');
   const sessionPreview = page.locator('#page_history .tl-preview');
@@ -2976,12 +2988,35 @@ try {
       `会话：${lang} 对话框槽位内边距与关闭按钮贴右`,
       JSON.stringify(sheetPadding)
     );
+    const firstAxis = session.locator('.sd-chart svg text').first();
+    const readAxisSize = (text) =>
+      parseFloat(getComputedStyle(text).fontSize) * text.getScreenCTM().a;
+    const narrowAxisSize = await firstAxis.evaluate(readAxisSize);
+    check(Math.abs(narrowAxisSize - 12) < 0.2, `会话：${lang} 窄屏刻度为 12px`);
     const slider = session.locator('md-slider.sd-scrubber input');
     await slider.press('ArrowLeft');
     check((await slider.inputValue()) === '3', `会话：${lang} 官方采样滑块支持键盘操作`);
     await session
       .locator('dialog')
       .screenshot({ path: join(SHOTS, `session-curves-narrow-${lang}.png`) });
+    if (lang === 'en') {
+      await narrowPage.setViewportSize({ width: 844, height: 390 });
+      await narrowPage.addStyleTag({
+        content:
+          ':root{--safe-area-inset-left:48px;--safe-area-inset-right:28px;--safe-area-inset-bottom:48px}',
+      });
+      await narrowPage.waitForFunction(() => {
+        const text = document.querySelector('.sd-chart svg text');
+        return (
+          Math.abs(parseFloat(getComputedStyle(text).fontSize) * text.getScreenCTM().a - 12) < 0.2
+        );
+      });
+      const padding = await session.locator('.sd-scroll').evaluate((el) => {
+        const style = getComputedStyle(el);
+        return [style.paddingLeft, style.paddingRight, style.paddingBottom].join('/');
+      });
+      check(padding === '72px/52px/72px', '会话：横屏刻度为 12px 且内容避开三侧安全区', padding);
+    }
     await session.locator('.sd-close').click();
     await session.waitFor({ state: 'hidden' });
     await narrow.close();

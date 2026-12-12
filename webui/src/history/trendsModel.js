@@ -218,8 +218,7 @@ function buildTrendModel(trends, t, lang, sel, opts) {
     const diff = latestEst.mah - capRows[capRows.length - 2].mah;
     estDelta = t('hist_est_delta', { n: (diff >= 0 ? '+' : '') + fmtGroup(diff) });
   }
-  // 容量读数行给「可见点数 + 日期 + 纵轴范围」，有效/未采信数量由图例与开关
-  // 承载，避免同一行重复计数。范围用可见点 + 基线计算，和图上画出的量程一致。
+  // 摘要给出实际数据范围。图中另有纵轴刻度，足以显示更宽的量程。
   const visibleY = evidenceRows.map(function (row) {
     return row.y;
   });

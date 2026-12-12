@@ -400,14 +400,16 @@ function svgEvidence(points, baseline, w, h, opts) {
   });
   const tx = minMax(xs);
   const ty = minMax(ys);
-  // 顶部多留一点空：最高值贴边时容易被误读成标题旁的装饰点；底部仍留 5%。
-  function evidenceYPad(p) {
-    return 0.1 + p * 0.85;
-  }
+  const mid = (ty.min + ty.max) / 2;
+  const yMin = Math.max(0, Math.floor(Math.min(ty.min, mid - 100) / 50) * 50);
+  const yMax = Math.ceil(Math.max(ty.max, mid + 100, yMin + 200) / 50) * 50;
+  const plotTop = 0.16;
+  const plotBottom = 0.9;
+  const plotWidth = 0.88;
   function toXY(p) {
     return {
-      x: spanPad(normPt(Number(p.x), tx.min, tx.max)),
-      y: evidenceYPad(normPt(Number(p.y), ty.min, ty.max)),
+      x: plotWidth * spanPad(normPt(Number(p.x), tx.min, tx.max)),
+      y: 1 - plotBottom + (plotBottom - plotTop) * normPt(Number(p.y), yMin, yMax),
     };
   }
   let baselinePath = '';
@@ -469,7 +471,19 @@ function svgEvidence(points, baseline, w, h, opts) {
       cy +
       '" r="12" fill="transparent"/>';
   }
-  return svgOpen(w, h) + chartBase(w, h) + baselinePath + dots + ring + '</svg>';
+  const size = axisFontSize(w);
+  const axes = [
+    [yMax, plotTop],
+    [yMin, plotBottom],
+  ]
+    .map(([value, position]) => {
+      const y = position * h;
+      return (
+        chartBase(plotWidth * w, y + 0.5) + axisText(value, w - 1, y + size * 0.35, 'end', size)
+      );
+    })
+    .join('');
+  return svgOpen(w, h) + axes + baselinePath + dots + ring + '</svg>';
 }
 
 // sessions delta 条形：每条会话一个 <rect>，高度按 delta_pct 占比；仅 1 条也渲染。
@@ -532,7 +546,7 @@ function svgBars(data, w, h, color, sel, dimColor) {
 // domain 给出时强制使用同一时间横轴（会话详情的统一时间轴：某条序列缺采样点时，
 // 游标仍与其它图对齐）；仅 1 点渲染单点（含参考线）。
 // 缺值与 gaps_before 将折线和填充同时分段。sel 有效时绘制垂直游标，compact 只保留轮廓线和单点。
-function svgTsLine(data, w, h, color, key, refY, sel, domain, compact, noAxis) {
+function svgTsLine(data, w, h, color, key, refY, sel, domain, compact, noAxis, renderedWidth) {
   const rows = (Array.isArray(data) ? data : [])
     .filter((row) => row?.ts != null && row.ts !== '' && Number.isFinite(Number(row.ts)))
     .sort((a, b) => Number(a.ts) - Number(b.ts));
@@ -642,7 +656,7 @@ function svgTsLine(data, w, h, color, key, refY, sel, domain, compact, noAxis) {
   }
   // 纵轴刻度：量程上限贴着折线最高点、下限贴着基线，右对齐到图右边缘。
   // 取「最高点的 y 抬半行，不低于基线 + 1 行」；单点时上下行都落在该点。
-  const size = axisFontSize(w);
+  const size = renderedWidth ? (AXIS_LABEL_PX * w) / renderedWidth : axisFontSize(w);
   const maxY = 1 - spanPad(1);
   const minY = 1 - spanPad(0);
   const topY = Math.max(maxY * h + Number(size) / 2, minY * h - 2 * Number(size));

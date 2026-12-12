@@ -112,10 +112,8 @@ function buildChargeModel(doc, lang, t) {
     statusText,
     statusClass: active ? 'meas' : 'kernel',
     metrics,
-    // 会话进度与预计充满合并成一行；任一段缺失时只保留其余段落。
-    metaText: active
-      ? [chargeSessionText(live, t), chargeEtaText(live, t)].filter(Boolean).join(' · ') || null
-      : null,
+    metaText: active ? chargeSessionText(live, t) : null,
+    etaText: active ? chargeEtaText(live, t) : null,
   };
 }
 

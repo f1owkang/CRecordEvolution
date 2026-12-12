@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'preact/hooks';
 import { useTr } from '../ui/index.js';
 import { Icon } from '../ui/components.jsx';
 import { Card } from '../ui/material.jsx';
@@ -63,6 +63,8 @@ function SessionScreen({ summary, timeDomain, selectedTs, t }) {
 
 function SessionCharts({ samples, screenSummary, screenDomain, lang, t }) {
   const [index, setIndex] = useState(samples.length - 1);
+  const [chartWidth, setChartWidth] = useState(0);
+  const chartsRef = useRef(null);
   const selected = samples[index] || samples[samples.length - 1];
   const time = fmtTs(lang, selected.ts, true);
   const screenText =
@@ -76,8 +78,17 @@ function SessionCharts({ samples, screenSummary, screenDomain, lang, t }) {
   // 同一横轴包含会话首尾的缺口。旧 JSON 的时间轴仍按首末采样点确定。
   const timeDomain = screenDomain || { min: samples[0].ts, max: samples[samples.length - 1].ts };
   const series = useMemo(() => sessionDetailSeries(samples), [samples]);
+  useLayoutEffect(() => {
+    const chart = chartsRef.current.querySelector('.sd-chart .chart');
+    if (!chart) return;
+    const measure = () => setChartWidth(chart.getBoundingClientRect().width);
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(chart);
+    return () => observer.disconnect();
+  }, [series]);
   return (
-    <div class="sd-charts">
+    <div class="sd-charts" ref={chartsRef}>
       <p class="sd-chart-hint">
         {t('sd_chart_hint')}
         {samples.some((sample) => sample.guide_before === true) && ` ${t('sd_gap_guide')}`}
@@ -133,7 +144,7 @@ function SessionCharts({ samples, screenSummary, screenDomain, lang, t }) {
             </div>
             <ChartSurface
               className="chart"
-              html={sessionDetailChart(samples, config, pointIndex, timeDomain)}
+              html={sessionDetailChart(samples, config, pointIndex, timeDomain, chartWidth)}
               count={config.points.length}
               scrubbable={config.points.length > 1}
               onSelect={selectPoint}
