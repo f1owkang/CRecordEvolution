@@ -176,8 +176,10 @@ function evidenceModel(doc, estimate, healthState, lang, t) {
   const age = hasEstimate
     ? (useAge && overviewAgeText(Number(ageSec), t)) || (currentUpdate && fmtTs(lang, updated))
     : '';
-  const source = evidence?.source ?? (profiled ? null : doc?.est_source);
-  const sourceKey = source === 'counter' || source === 'integral' ? source : 'unknown';
+  const source = evidence?.update_source ?? evidence?.source ?? (profiled ? null : doc?.est_source);
+  const calibrated = source === 'mid' || source === 'discharge';
+  const sourceKey =
+    calibrated || source === 'counter' || source === 'integral' ? source : 'unknown';
   const versions = [];
   if (evidence?.algorithm_version) {
     versions.push(t('health_algorithm', { v: evidence.algorithm_version }));
@@ -196,6 +198,7 @@ function evidenceModel(doc, estimate, healthState, lang, t) {
     samples: isPositive(samples) ? fmtGroup(samples) : '',
     updated: age || '',
     source: hasEstimate ? t('health_source_' + sourceKey) : '',
+    ...(calibrated ? { sourceLabel: t('health_evidence_update_source') } : {}),
     note:
       healthState === 'learning'
         ? t('health_evidence_learning')

@@ -268,7 +268,7 @@ function HealthDisclosure({ className, label, children }) {
 }
 
 function HealthEvidence({ evidence, t }) {
-  const { source, note, samples, updated, versions } = evidence;
+  const { source, sourceLabel, note, samples, updated, versions } = evidence;
   if (!source && !note && !samples && !updated && !versions.length) return null;
   return (
     <Card class="panel health-card health-evidence" aria-labelledby="health-evidence-title">
@@ -277,7 +277,7 @@ function HealthEvidence({ evidence, t }) {
       </h2>
       {source && (
         <dl class="health-evidence-source">
-          <dt>{t('health_evidence_source')}</dt>
+          <dt>{sourceLabel ?? t('health_evidence_source')}</dt>
           <dd>{source}</dd>
         </dl>
       )}

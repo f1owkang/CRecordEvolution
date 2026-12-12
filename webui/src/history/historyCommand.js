@@ -39,14 +39,21 @@ function buildHistoryCmd(params) {
     normalizeType(p.type);
   const before = normalizeBefore(p.before);
   if (before) cmd += ' --before ' + before;
+  if (p.view === 'records' || p.view === 'trends' || (p.view === 'page' && before)) {
+    cmd += ' --view ' + p.view;
+  }
+  const since = normalizeBefore(p.since);
+  if (p.view === 'page' && since && since < before) cmd += ' --since ' + since;
   return cmd;
 }
 
-// session 命令拼装：end_ts 必须是安全正整数后填进固定模板，其余输入直接拒绝。
-function buildSessionCmd(ts, kind) {
+function buildSessionCmd(ts, kind, id) {
   if (!Number.isSafeInteger(ts) || ts <= 0) return '';
   if (kind !== 'charge' && kind !== 'discharge') return '';
-  return CMD_SESSION + ' ' + ts + ' ' + kind;
+  const cmd = CMD_SESSION + ' ' + ts + ' ' + kind;
+  if (id == null) return cmd;
+  if (kind !== 'charge' || typeof id !== 'string' || !/^[1-9][0-9]{0,18}$/.test(id)) return '';
+  return cmd + ' ' + id;
 }
 
 // 事件身份：kind + 结束时刻不足以唯一标识一条记录——同一秒结束的两条会话
@@ -55,6 +62,7 @@ function buildSessionCmd(ts, kind) {
 // discharge.secs+start_cap）区分；字段缺失时退回 kind:ts（兼容旧 payload）。
 function historyEventKey(event) {
   const base = event.kind + ':' + event.ts;
+  if (event.charge?.id != null) return base + ':id:' + event.charge.id;
   if (event.charge) {
     return base + ':c' + (event.charge.start_ts != null ? event.charge.start_ts : '');
   }
@@ -79,20 +87,18 @@ function mergeHistoryEvents(previous, next) {
     merged.push(event);
   });
   return {
+    ...previous,
     events: merged,
     has_more: next.has_more,
     next_before: next.next_before,
-    summary: next.summary,
-    trends: next.trends,
   };
 }
 
-// history 结果 → {doc} 或 {error:{key,vars}}：共用 core.parseJsonResult 的
-// errno/stdout/JSON/结构校验，再补一层「events 必须是数组」。
-function parseHistoryResult(result) {
-  const parsed = parseJsonResult(result, { events: 'array', summary: 'object' });
-  if (parsed.error) return parsed;
-  return parsed;
+function parseHistoryResult(result, view) {
+  const fields = { events: 'array' };
+  if (view !== 'page') fields.summary = 'object';
+  if (view === 'trends') fields.trends = 'object';
+  return parseJsonResult(result, fields);
 }
 
 // 纯映射：失败返回统一错误模型 {key, vars}（err_run/err_noout/err_json/err_struct），

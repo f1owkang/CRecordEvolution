@@ -100,6 +100,28 @@ describe('buildHealthModel 健康页', () => {
     });
   });
 
+  it('用本次校准解释估算更新，兼容最近充电来源字段', () => {
+    const evidence = {
+      battery_since: 0,
+      value_mah: 4900,
+      source: 'counter',
+      update_source: 'discharge',
+      updated_at: 1701000000,
+    };
+    const model = buildHealthModel(
+      doc({ evidence, est_updated: evidence.updated_at }),
+      null,
+      'zh',
+      t
+    );
+    expect(model.evidence).toMatchObject({
+      updated: '2 小时前',
+      sourceLabel: '最近估算更新来源',
+      source: '放电差分校准',
+      note: '当前估算最近一次更新采用了放电期间的电量计差分。',
+    });
+  });
+
   it('当前电池的容量、健康度和估算依据使用同一证据快照', () => {
     const battery_since = 1690000000;
     const updated_at = 1701000000;

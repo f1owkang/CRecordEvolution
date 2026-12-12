@@ -429,6 +429,7 @@ window.__crHistoryFail = false;
 function crHistoryDoc(cmd) {
   var type = (/--type\\s+(\\w+)/.exec(cmd) || [])[1] || 'all';
   var before = Number((/--before\\s+(\\d+)/.exec(cmd) || [])[1] || 0);
+  var view = (/--view\\s+(\\w+)/.exec(cmd) || [])[1] || '';
   // 第一页返回 D.events，带 before 游标的第二页返回更早的 D.olderEvents。
   if (cmd.indexOf('--current-battery') >= 0) {
     var start = D.json.evidence && D.json.evidence.battery_since;
@@ -444,11 +445,11 @@ function crHistoryDoc(cmd) {
   var list = before ? D.olderEvents : D.events;
   var events = list.filter(function (ev) { return type === 'all' || ev.kind === type; });
   return {
-    events: events,
-    has_more: !before,
-    next_before: before ? undefined : D.nextBefore,
-    summary: D.summary,
-    trends: D.trends
+    events: view === 'trends' ? [] : events,
+    has_more: view !== 'trends' && !before,
+    next_before: before || view === 'trends' ? undefined : D.nextBefore,
+    summary: view === 'page' ? undefined : D.summary,
+    trends: view === '' || view === 'trends' ? D.trends : undefined
   };
 }
 window.ksu = {

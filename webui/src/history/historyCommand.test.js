@@ -22,6 +22,19 @@ describe('buildSessionCmd 会话详情命令', () => {
     expect(buildSessionCmd(1700000000, 'charge')).toBe(CMD_SESSION + ' 1700000000 charge');
     expect(buildSessionCmd(1700000000, 'discharge')).toBe(CMD_SESSION + ' 1700000000 discharge');
   });
+  it('保留同秒会话的完整 SQLite 记录标识', () => {
+    const first = { kind: 'charge', ts: 200, charge: { start_ts: 100, id: '9007199254740992' } };
+    const second = { ...first, charge: { ...first.charge, id: '9007199254740993' } };
+    expect(historyEventKey(first)).not.toBe(historyEventKey(second));
+    expect(buildSessionCmd(first.ts, first.kind, first.charge.id)).toBe(
+      CMD_SESSION + ' 200 charge 9007199254740992'
+    );
+    expect(buildSessionCmd(second.ts, second.kind, second.charge.id)).toBe(
+      CMD_SESSION + ' 200 charge 9007199254740993'
+    );
+    expect(buildSessionCmd(200, 'charge', '1\n')).toBe('');
+    expect(buildSessionCmd(200, 'discharge', '1')).toBe('');
+  });
   it('非安全整数/非正数/注入值直接拒绝，不拼命令', () => {
     [0, -1, 1.5, NaN, Infinity, '1700000000', '1; id', null, undefined, 2 ** 60].forEach(
       function (bad) {
@@ -54,6 +67,15 @@ describe('buildHistoryCmd 参数白名单', () => {
     expect(buildHistoryCmd({ days: null, type: null })).toBe(DEFAULT_CMD);
   });
 
+  it('追加分页复用首屏时间范围，视图和时间只接受已知格式', () => {
+    expect(buildHistoryCmd({ view: 'page', before: 200, since: 100 })).toBe(
+      DEFAULT_CMD + ' --before 200 --view page --since 100'
+    );
+    expect(buildHistoryCmd({ view: 'trends', since: 100 })).toBe(DEFAULT_CMD + ' --view trends');
+    expect(buildHistoryCmd({ view: 'page', since: '100; id' })).toBe(DEFAULT_CMD);
+    expect(buildHistoryCmd({ view: 'page; id' })).toBe(DEFAULT_CMD);
+  });
+
   it('游标只接受安全正整数，非法值按无游标处理', () => {
     const unsafe = [0, -1, 1.5, '123', NaN, Infinity, Number.MAX_SAFE_INTEGER + 2, null, undefined];
     unsafe.forEach(function (before) {
@@ -80,6 +102,15 @@ describe('mapHistoryError / parseHistoryResult 错误模型', () => {
     const result = { errno: 0, stdout: okDoc({ events: [{ kind: 'charge', ts: 1 }] }), stderr: '' };
     expect(mapHistoryError(result)).toBeNull();
     expect(parseHistoryResult(result).doc.events).toHaveLength(1);
+  });
+
+  it('追加页只需事件数组，趋势响应必须含图表数据', () => {
+    const page = { errno: 0, stdout: JSON.stringify({ events: [], has_more: false }) };
+    expect(parseHistoryResult(page, 'page').doc.events).toEqual([]);
+    expect(parseHistoryResult(page, 'records').error.key).toBe('err_struct');
+    expect(
+      parseHistoryResult({ ...page, stdout: okDoc({ trends: null }) }, 'trends').error?.key
+    ).toBe('err_struct');
   });
 
   it('errno 非 0 映射成 err_run（带 stderr 细节，不显示裸 errno）', () => {
@@ -171,7 +202,7 @@ describe('historyEventKey / mergeHistoryEvents 事件身份', () => {
   it('完全相同的重叠事件只保留首次出现的一份', () => {
     const event = { kind: 'charge', ts: 100, charge: { start_ts: 10, end_ts: 100 } };
     const merged = mergeHistoryEvents(
-      { events: [event], has_more: true, next_before: 100, summary: {}, trends: {} },
+      { events: [event], has_more: true, next_before: 100, summary: { since: 5 }, trends: {} },
       {
         events: [event, event],
         has_more: false,
@@ -181,8 +212,8 @@ describe('historyEventKey / mergeHistoryEvents 事件身份', () => {
       }
     );
     expect(merged.events).toEqual([event]);
-    expect(merged.summary).toEqual({ n: 1 });
-    expect(merged.trends).toEqual({ t: 2 });
+    expect(merged.summary).toEqual({ since: 5 });
+    expect(merged.trends).toEqual({});
     expect(merged.has_more).toBe(false);
   });
 

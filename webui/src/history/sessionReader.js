@@ -8,7 +8,9 @@ function matchesSession(doc, { kind, ts, charge, discharge }) {
   if (kind === 'charge') {
     const record = doc?.charge;
     return (
-      record?.end_ts === ts && (charge?.start_ts == null || record.start_ts === charge.start_ts)
+      record?.end_ts === ts &&
+      (charge?.id == null || record.id === charge.id) &&
+      (charge?.start_ts == null || record.start_ts === charge.start_ts)
     );
   }
   const record = doc?.discharge;
@@ -31,7 +33,7 @@ function createSessionReader(read = runJsonDoc) {
   }
 
   return function readSession(event) {
-    const cmd = buildSessionCmd(event?.ts, event?.kind);
+    const cmd = buildSessionCmd(event?.ts, event?.kind, event?.charge?.id);
     if (!cmd) return Promise.resolve(DETAIL_ERROR);
     const cached = cache.get(cmd);
     if (cached && matchesSession(cached.doc, event)) {

@@ -59,8 +59,8 @@ function useHistoryData({ active, reloadKey, days, filter, mode, onReset }) {
       }
       const token = tracker.begin(!!reset);
       const type = mode === 'records' ? filter : 'all';
-      // 参数已过白名单/数值校验，拼进固定模板，不会透传任意字符串。
-      const cmd = buildHistoryCmd({ days: days, type: type, before: before });
+      const view = reset ? mode : 'page';
+      const cmd = buildHistoryCmd({ days, type, before, view, since: previous?.summary?.since });
       if (reset) {
         setLoading(true);
         setErr(null);
@@ -72,7 +72,7 @@ function useHistoryData({ active, reloadKey, days, filter, mode, onReset }) {
         (result) => {
           // 过期响应（旧代际或旧参数键）：不落地、也不清掉新请求的在途状态。
           if (!tracker.settle(token)) return;
-          const parsed = parseHistoryResult(result);
+          const parsed = parseHistoryResult(result, view);
           if (parsed.error) {
             fail(parsed.error, reset);
             return;

@@ -8,6 +8,7 @@ import {
   fmtTemp,
   fmtTs,
 } from '../core.js';
+import { historyEventKey } from './historyCommand.js';
 
 // 记录里的 SOC 用「0~100% 轴上的区间条」表示：充放电都只占其中一段，既看得出
 // 本次移动了多少个百分点，也看得出发生在电池的哪一段（顶部 80~100% 的读数本来
@@ -139,7 +140,9 @@ function groupEventsByDay(events) {
       groupMap.set(day, group);
       groups.push(group);
     }
-    groupMap.get(day).events.push({ event: event, key: event.kind + ':' + event.ts + ':' + index });
+    const key =
+      event.charge?.id != null ? historyEventKey(event) : event.kind + ':' + event.ts + ':' + index;
+    groupMap.get(day).events.push({ event, key });
   });
   return groups;
 }
