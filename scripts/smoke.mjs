@@ -46,6 +46,22 @@ async function pagerIndex(page) {
   });
 }
 
+async function touchSwipe(session, from, to) {
+  const send = (type, touchPoints) =>
+    session.send('Input.dispatchTouchEvent', { type, touchPoints });
+  await send('touchStart', [from]);
+  for (let i = 1; i <= 12; i++) {
+    await send('touchMove', [
+      {
+        x: from.x + ((to.x - from.x) * i) / 12,
+        y: from.y + ((to.y - from.y) * i) / 12,
+      },
+    ]);
+    await sleep(16);
+  }
+  await send('touchEnd', []);
+}
+
 // 截图前回到顶部，避免 Playwright 的 fullPage 把 fixed 底栏画在滚动后的位置
 async function shot(page, name) {
   await appScrollTo(page, 0);
@@ -322,6 +338,34 @@ try {
     '初读：历史失败可重试，空记录正常结束加载'
   );
   await sparseContext.close();
+
+  const touchContext = await browser.newContext({
+    viewport: { width: 390, height: 844 },
+    isMobile: true,
+    hasTouch: true,
+  });
+  await touchContext.addInitScript(HOST_STUB(SMOKE_DATA));
+  const touchPage = await touchContext.newPage();
+  await touchPage.goto(base + '/', { waitUntil: 'domcontentloaded' });
+  await touchPage.waitForSelector('#page_overview .hero-line');
+  const touch = await touchContext.newCDPSession(touchPage);
+  for (const [id, from, to] of [
+    ['health', 350, 40],
+    ['history', 350, 40],
+    ['settings', 350, 40],
+    ['history', 40, 350],
+    ['health', 40, 350],
+    ['overview', 40, 350],
+  ]) {
+    await sleep(150);
+    await touchSwipe(touch, { x: from, y: 340 }, { x: to, y: 340 });
+    await touchPage.waitForSelector(`#page_${id}.is-active`, { timeout: 5000 });
+  }
+  check(true, '触摸：四页可双向横滑');
+  await touchSwipe(touch, { x: 190, y: 680 }, { x: 190, y: 360 });
+  await touchPage.waitForFunction(() => document.querySelector('#page_overview').scrollTop > 100);
+  check((await pagerIndex(touchPage)) === 0, '触摸：纵向滚动留在当前页');
+  await touchContext.close();
 
   const context = await browser.newContext({
     locale: 'en-US',

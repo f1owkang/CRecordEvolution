@@ -334,15 +334,10 @@ body {
   background: var(--bg);
   scroll-snap-type: x mandatory;
   scrollbar-width: none;
-  /* 横向翻页由原生滚动承担；组件内部的横向手势（采样时间滑块的拖动、底栏拖动、
-     已选图表上的 seekbar 式拖动）要优先于翻页，否则拖滑块会连带翻页。touch-action
-     只能在滚动容器自己身上生效，写在 md-slider 上是无效的。 */
-  touch-action: pan-y;
 }
 #app.is-single {
   overflow-x: hidden;
   scroll-snap-type: none;
-  touch-action: auto;
 }
 #app::-webkit-scrollbar {
   width: 0;
