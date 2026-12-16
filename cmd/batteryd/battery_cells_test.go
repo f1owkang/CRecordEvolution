@@ -62,6 +62,20 @@ func TestDetectCells(t *testing.T) {
 	}
 }
 
+func TestIssue20PhysicalOverrideKeepsPerCellVoltage(t *testing.T) {
+	s := newTestSysFS(t)
+	writeFile(t, filepath.Join(s.Base, "battery", "voltage_now"), "4490000\n")
+	dataDir := t.TempDir()
+	design := DesignChoice{UAh: 6_500_000, SysfsUAh: 6_500_000, Mismatch: true}
+	if got := detectCells(s, dataDir, design); got.Physical != 0 || got.Report != 1 {
+		t.Fatalf("没有物理电芯证据时应保留未知状态，得到 %+v", got)
+	}
+	writeFile(t, filepath.Join(dataDir, cellsFile), "2\n")
+	if got := detectCells(s, dataDir, design); got.Physical != 2 || got.Report != 1 {
+		t.Fatalf("指定物理双电芯后应保留单芯电压口径，得到 %+v", got)
+	}
+}
+
 // 人工配置优先于自动识别：data/voltage_cells 覆盖上报口径，data/cells 覆盖
 // 物理电芯数（双电芯但只上报单芯电压的机型用 voltage 1 + cells 2）。
 func TestDetectCellsManualOverrides(t *testing.T) {
