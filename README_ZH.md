@@ -36,7 +36,7 @@ WebUI 四页（概览 / 健康 / 历史 / 设置）一览。截图中的电池�
 - **概览**看实时电量、状态、充电进度和充满预估，也显示设备型号及设备上报的电池技术与型号。健康卡标注状态、样本数与更新时间。
 - **健康**看近期容量走势、永久日档案、四路容量互检、最近一次估算的依据以及 ICA／CCCT 等观测。
 - **历史**按 7／30／90 天筛选充放电，按需展开未采信估算，可预览或打开五条同步的会话曲线。完整曲线在数据可用时还会显示屏幕状态。
-- **界面**使用 Material 3 控件，支持横滑切页、折叠顶栏、深浅色、纯黑、宿主取色、预设和自定义强调色、系统字体及中英双语。
+- **界面**默认使用 Material 3 控件，可在设置 → 外观切换可选的 HyperOS 4 风格，支持横滑切页、折叠顶栏、深浅色、纯黑、宿主取色、预设和自定义强调色、系统字体及中英双语。
 - **完全离线**，无遥测，记录与学习数据留在设备。
 
 ## 安装
@@ -117,6 +117,7 @@ CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -trimpath -ldflags "-s -w" -o bin
 
 <a href="https://github.com/f1owkang"><img src="https://github.com/f1owkang.png" width="50" height="50" alt="f1owkang"></a>
 <a href="https://github.com/hcnk3HrzQe"><img src="https://github.com/hcnk3HrzQe.png" width="50" height="50" alt="hcnk3HrzQe"></a>
+<a href="https://github.com/diemaxxing"><img src="https://github.com/diemaxxing.png" width="50" height="50" alt="diemaxxing"></a>
 
 </div>
 

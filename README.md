@@ -36,7 +36,7 @@ The four WebUI pages (Overview / Health / History / Settings) at a glance. The b
 - **Overview** shows live charge, progress and time to full, plus the device model and any battery technology or model reported by the device. The health card gives status, accepted samples and update age.
 - **Health** shows a recent capacity trend, a permanent daily archive, four capacity checks, the evidence behind the latest estimate, and observations such as ICA and CCCT.
 - **History** filters charge and discharge by 7/30/90 days, reveals rejected estimates on demand, and previews or opens five synchronized session curves. Full curves include screen state when available.
-- **Interface** uses Material 3 components, with swipe paging, a collapsing header, light/dark/AMOLED themes, host colors, preset and custom accents, a system font option, and English/Chinese.
+- **Interface** uses Material 3 components by default and offers an optional HyperOS 4 style under Settings → Appearance, with swipe paging, a collapsing header, light/dark/AMOLED themes, host colors, preset and custom accents, a system font option, and English/Chinese.
 - **Fully offline**, with zero telemetry and on-device records and learning data.
 
 ## Installation
@@ -117,6 +117,7 @@ When reporting a battery or estimate issue, attach the redacted `batteryd diag` 
 
 <a href="https://github.com/f1owkang"><img src="https://github.com/f1owkang.png" width="50" height="50" alt="f1owkang"></a>
 <a href="https://github.com/hcnk3HrzQe"><img src="https://github.com/hcnk3HrzQe.png" width="50" height="50" alt="hcnk3HrzQe"></a>
+<a href="https://github.com/diemaxxing"><img src="https://github.com/diemaxxing.png" width="50" height="50" alt="diemaxxing"></a>
 
 </div>
 

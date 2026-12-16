@@ -249,7 +249,7 @@ const LANGS = {
     about_license: '开源许可',
     about_license_value: 'GPL-2.0-only',
     about_third_party: '第三方组件',
-    about_third_party_value: 'Preact、Material Web、Phosphor Icons',
+    about_third_party_value: 'Preact、Material Web、Material Symbols、Phosphor Icons',
     settings_webui: '界面',
     settings_webui_value: '管理器内置 WebUI',
 
@@ -678,7 +678,7 @@ const LANGS = {
     about_license: 'License',
     about_license_value: 'GPL-2.0-only',
     about_third_party: 'Third-party',
-    about_third_party_value: 'Preact, Material Web, Phosphor Icons',
+    about_third_party_value: 'Preact, Material Web, Material Symbols, Phosphor Icons',
     settings_webui: 'Interface',
     settings_webui_value: 'Built-in manager WebUI',
 
