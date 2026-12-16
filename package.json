@@ -14,7 +14,7 @@
     "check:offline": "node scripts/check-offline.mjs",
     "check:size": "node scripts/check-size.mjs",
     "verify": "vite build && node scripts/check-offline.mjs && node scripts/check-size.mjs",
-    "smoke": "node scripts/smoke.mjs",
+    "smoke": "node scripts/smoke.mjs && node scripts/smoke-hyperos.mjs",
     "test:ui": "vitest run",
     "shots": "vite build && node scripts/screenshots.mjs",
     "format": "prettier --write \"webui/**/*.{js,jsx,css,html}\" \"scripts/**/*.mjs\" \"vite.config.js\"",

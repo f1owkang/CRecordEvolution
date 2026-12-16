@@ -192,9 +192,9 @@ html[data-style='hyperos'] .topbar-title {
 html[data-style='hyperos'] .page {
   gap: var(--space-lg);
   padding-top: calc(var(--inset-top) + 112px);
-  padding-bottom: calc(92px + var(--inset-bottom));
+  padding-bottom: var(--hx-nav-clearance);
   scroll-padding-top: calc(var(--inset-top) + 112px);
-  scroll-padding-bottom: calc(92px + var(--inset-bottom));
+  scroll-padding-bottom: var(--hx-nav-clearance);
 }
 
 html[data-style='hyperos'] .hx-card {

@@ -1,22 +1,41 @@
-/* HyperOS navigation: flat 64px dock, colour-only selection and a spring segmented thumb. */
+html[data-style='hyperos'] {
+  --hx-nav-height: 64px;
+  --hx-nav-gap: var(--space-md);
+  --hx-nav-clearance: calc(
+    var(--hx-nav-height) + var(--hx-nav-gap) + var(--inset-bottom) + var(--space-lg)
+  );
+}
 
 html[data-style='hyperos'] .dock {
-  background: var(--nav-bg);
-  box-shadow: 0 -1px 0 var(--border-soft);
+  bottom: calc(var(--inset-bottom) + var(--hx-nav-gap));
+  padding: 0 calc(var(--inset-right) + var(--space-lg)) 0 calc(var(--inset-left) + var(--space-lg));
+  background: transparent;
+  box-shadow: none;
+  pointer-events: none;
 }
 
 html[data-style='hyperos'] .dock-inner {
-  width: min(100%, 480px);
-  margin-inline: auto;
-  touch-action: none;
+  width: min(100%, 400px);
+  border-radius: 999px;
+  background: var(--nav-bg);
+  box-shadow:
+    0 4px 20px rgb(0 0 0 / 14%),
+    0 0 0 1px var(--border-soft);
+  pointer-events: auto;
+}
+
+html[data-style='hyperos'][data-scheme='dark'] .dock-inner {
+  box-shadow:
+    0 4px 20px rgb(0 0 0 / 32%),
+    0 0 0 1px var(--border);
 }
 
 html[data-style='hyperos'] .hx-nav {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
   width: 100%;
-  min-height: 64px;
-  padding: 0;
+  min-height: var(--hx-nav-height);
+  padding-inline: var(--space-sm);
 }
 
 html[data-style='hyperos'] .hx-nav-btn {
@@ -27,10 +46,10 @@ html[data-style='hyperos'] .hx-nav-btn {
   justify-content: center;
   gap: 2px;
   min-width: 0;
-  min-height: 64px;
+  min-height: var(--hx-nav-height);
   padding: 7px 2px 6px;
   border: 0;
-  border-radius: var(--radius-md);
+  border-radius: 999px;
   background: transparent;
   color: var(--mute);
   font: inherit;
