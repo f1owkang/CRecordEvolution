@@ -8,8 +8,14 @@ const LangCtx = createContext({
   },
 });
 
+const StyleCtx = createContext('md3');
+
 function useTr() {
   return useContext(LangCtx);
 }
 
-export { LangCtx, useTr };
+function useStyle() {
+  return useContext(StyleCtx);
+}
+
+export { LangCtx, useTr, StyleCtx, useStyle };

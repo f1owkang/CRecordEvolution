@@ -1,0 +1,258 @@
+/* HyperOS bottom sheet and sample scrubber. Kept outside hyperos.css so the
+   Material-only bundle never carries these rules. */
+
+html[data-style='hyperos'] dialog.hx-dialog:not([open]) {
+  display: none;
+}
+
+html[data-style='hyperos'] .hx-dialog.sd-sheet {
+  position: fixed;
+  inset: auto 0 0;
+  width: min(100%, 640px);
+  max-width: 640px;
+  min-width: 0;
+  height: calc(100% - var(--inset-top));
+  max-height: calc(100% - var(--inset-top));
+  margin: 0 auto;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-sheet) var(--radius-sheet) 0 0;
+  background: var(--card);
+  color: var(--fg);
+  box-shadow:
+    0 -8px 36px rgba(0, 0, 0, 0.24),
+    0 80px 0 0 var(--card);
+  overflow: hidden;
+  transform-origin: bottom center;
+}
+
+html[data-style='hyperos'] .hx-dialog.sd-sheet::backdrop {
+  background: rgba(0, 0, 0, 0.45);
+  backdrop-filter: blur(2px);
+  animation: hx-sheet-fade 0.2s ease-out backwards;
+}
+
+html[data-style='hyperos'] .hx-dialog.sd-sheet[open] {
+  display: flex;
+  flex-direction: column;
+  animation: hx-sheet-in 0.44s cubic-bezier(0.22, 0.82, 0.3, 1) backwards;
+  transition: transform 0.34s cubic-bezier(0.2, 0.82, 0.25, 1.12);
+}
+
+html[data-style='hyperos'] .hx-dialog.sd-sheet.is-dragging {
+  transition: none;
+}
+
+html[data-style='hyperos'] .sd-sheet {
+  --sheet-gutter: var(--space-lg);
+  --sheet-gutter-left: calc(var(--sheet-gutter) + var(--inset-left));
+  --sheet-gutter-right: calc(var(--sheet-gutter) + var(--inset-right));
+}
+
+html[data-style='hyperos'] .hx-dialog.sd-sheet .sd-toolbar {
+  position: relative;
+  display: block;
+  flex: none;
+  min-width: 0;
+  padding: 26px var(--sheet-gutter-right) var(--space-sm) var(--sheet-gutter-left);
+  text-align: center;
+}
+
+html[data-style='hyperos'] .hx-dialog.sd-sheet .sd-grip {
+  position: absolute;
+  top: 0;
+  left: 50%;
+  display: grid;
+  align-items: start;
+  justify-items: center;
+  width: 69px;
+  height: var(--touch-target);
+  min-height: var(--touch-target);
+  margin: 0;
+  padding-top: 10px;
+  border: 0;
+  background: none;
+  transform: translateX(-50%);
+  cursor: grab;
+  touch-action: none;
+  z-index: 1;
+}
+
+html[data-style='hyperos'] .hx-dialog.sd-sheet .sd-grip:active {
+  cursor: grabbing;
+}
+
+html[data-style='hyperos'] .hx-dialog.sd-sheet .sd-grip::before {
+  content: '';
+  width: 45px;
+  height: 4px;
+  border-radius: 999px;
+  background: var(--outline);
+  opacity: 0.6;
+}
+
+html[data-style='hyperos'] .hx-dialog.sd-sheet .sd-head {
+  display: grid;
+  grid-template-columns: var(--touch-target) minmax(0, 1fr) var(--touch-target);
+  align-items: center;
+  gap: 0;
+  width: 100%;
+  min-width: 0;
+}
+
+html[data-style='hyperos'] .hx-dialog.sd-sheet .sd-heading {
+  grid-column: 2;
+  min-width: 0;
+  text-align: center;
+}
+
+html[data-style='hyperos'] .hx-dialog.sd-sheet .sd-title {
+  display: block;
+  color: var(--fg);
+  font-size: var(--text-title-lg);
+  font-weight: var(--weight-medium);
+  line-height: 28px;
+  letter-spacing: -0.01em;
+  overflow-wrap: anywhere;
+}
+
+html[data-style='hyperos'] .hx-dialog.sd-sheet .sd-close {
+  grid-column: 3;
+  justify-self: end;
+  color: var(--mute);
+}
+
+html[data-style='hyperos'] .hx-dialog.sd-sheet .sd-close .icon {
+  width: 20px;
+  height: 20px;
+}
+
+html[data-style='hyperos'] input.hx-range[type='range'] {
+  display: block;
+  width: 100%;
+  min-width: 0;
+  height: var(--touch-target);
+  margin: 0;
+  padding: 0;
+  border: 0;
+  box-sizing: border-box;
+  border-radius: 999px;
+  background: transparent;
+  accent-color: var(--accent);
+  appearance: none;
+  -webkit-appearance: none;
+  cursor: pointer;
+  touch-action: pan-y;
+}
+
+html[data-style='hyperos'] .sd-inspector .hx-range {
+  grid-column: 1 / -1;
+  width: 100%;
+  min-width: 0;
+  touch-action: none;
+}
+
+html[data-style='hyperos'] input.hx-range[type='range']::-webkit-slider-runnable-track {
+  box-sizing: border-box;
+  padding-inline: 4px;
+  height: 28px;
+  border-radius: 999px;
+  background-color: var(--border);
+  background-image:
+    radial-gradient(circle at 50% 50%, var(--accent) 0 13.75px, transparent 14px),
+    linear-gradient(var(--accent), var(--accent));
+  background-position:
+    calc(var(--hx-progress) * 100%) 0,
+    0 0;
+  background-size:
+    28px 28px,
+    calc(14px + (100% - 28px) * var(--hx-progress)) 100%;
+  background-repeat: no-repeat;
+}
+
+html[data-style='hyperos'] input.hx-range[type='range']::-webkit-slider-thumb {
+  width: 20px;
+  height: 20px;
+  margin-top: 4px;
+  border: 0;
+  border-radius: 50%;
+  background: #ffffff;
+  box-shadow:
+    0 1px 4px rgba(0, 0, 0, 0.32),
+    0 0 0 0.5px rgba(0, 0, 0, 0.08);
+  appearance: none;
+  -webkit-appearance: none;
+  transition: transform var(--motion-fast) var(--motion-ease);
+}
+
+html[data-style='hyperos'] input.hx-range[type='range']:active::-webkit-slider-thumb {
+  transform: scale(1.127);
+}
+
+html[data-style='hyperos'] input.hx-range[type='range']::-moz-range-track {
+  height: 28px;
+  border-radius: 999px;
+  background: var(--outline);
+}
+
+html[data-style='hyperos'] input.hx-range[type='range']::-moz-range-progress {
+  height: 28px;
+  border-radius: 999px;
+  background: var(--accent);
+}
+
+html[data-style='hyperos'] input.hx-range[type='range']::-moz-range-thumb {
+  width: 20px;
+  height: 20px;
+  border: 0;
+  border-radius: 50%;
+  background: #ffffff;
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.32);
+  transition: transform var(--motion-fast) var(--motion-ease);
+}
+
+html[data-style='hyperos'] input.hx-range[type='range']:active::-moz-range-thumb {
+  transform: scale(1.127);
+}
+
+html[data-style='hyperos'] input.hx-range[type='range']:focus-visible {
+  border-radius: 999px;
+  outline-offset: -6px;
+}
+
+@keyframes hx-sheet-in {
+  0% {
+    transform: translateY(100%);
+  }
+  72% {
+    transform: translateY(-4px);
+  }
+  88% {
+    transform: translateY(1px);
+  }
+  100% {
+    transform: translateY(0);
+  }
+}
+
+@keyframes hx-sheet-fade {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  html[data-style='hyperos'] .hx-dialog.sd-sheet[open],
+  html[data-style='hyperos'] .hx-dialog.sd-sheet::backdrop {
+    animation: none;
+  }
+
+  html[data-style='hyperos'] .hx-dialog.sd-sheet[open],
+  html[data-style='hyperos'] input.hx-range[type='range']::-webkit-slider-thumb,
+  html[data-style='hyperos'] input.hx-range[type='range']::-moz-range-thumb {
+    transition: none;
+  }
+}

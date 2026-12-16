@@ -37,6 +37,10 @@ const LANG_OPTIONS = [
   { value: 'zh', key: 'lang_zh' },
   { value: 'en', key: 'lang_en' },
 ];
+const STYLE_OPTIONS = [
+  { value: 'md3', key: 'style_md3' },
+  { value: 'hyperos', key: 'style_hyperos' },
+];
 const STORAGE_PATH = '/data/adb/modules/CRecordEvolution/data';
 // 电流单位缩写是固定符号；auto 表示没有 ×1/×1000 的量纲初判或刻度非整幂次。
 const CALIB_UNIT_LABEL = { ua: 'µA', ma: 'mA' };
@@ -337,12 +341,12 @@ function powerItem(t, power) {
       },
     ],
     status: power.rails?.length === 0 ? message(t('power_unavailable')) : null,
+    columns: [t('power_rail'), t('power_energy'), t('power_duration')],
     rails: power.rails?.map((row) => ({
-      label: row.subsystem ? `${row.subsystem} · ${row.rail}` : row.rail,
-      value: t('power_rail_value', {
-        e: fmtFix(row.energy_uj / 1000, 3),
-        d: fmtFix(row.duration_ms / 1000, 2),
-      }),
+      label: row.subsystem || row.rail,
+      rail: row.subsystem && row.subsystem !== row.rail ? row.rail : null,
+      energy: fmtFix(row.energy_uj / 1000, 3),
+      duration: fmtFix(row.duration_ms / 1000, 2),
     })),
   };
 }
@@ -378,6 +382,14 @@ function appearanceItems(props, t, lang) {
       onChange: props.onAmoledChange,
       options: trOptions(AMOLED_OPTIONS, t),
     },
+    choice(
+      'style_seg',
+      'settings_style',
+      STYLE_OPTIONS,
+      props.style,
+      props.onStyleChange,
+      props.styleError ? t('settings_style_error') : t('settings_style_desc')
+    ),
     {
       ...choice(
         'accent_seg',
@@ -569,4 +581,4 @@ function useSettings(props, t, lang) {
   return { sections };
 }
 
-export { useSettings, diagOutcome, deviceItems, exportOutcome };
+export { useSettings, appearanceItems, diagOutcome, deviceItems, exportOutcome };

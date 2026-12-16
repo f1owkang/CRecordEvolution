@@ -3,7 +3,7 @@ import { runJsonDoc } from '../core.js';
 import { buildHistoryCmd } from '../history/historyCommand.js';
 import { useTr } from './context.js';
 import { ChartSurface } from './ChartSurface.jsx';
-import { Button, Card, RowButton } from './material.jsx';
+import { Button, Card, Progress, RowButton } from './material.jsx';
 import { Icon } from './components.jsx';
 import { buildHealthModel, healthTrendRevision } from './healthModel.js';
 
@@ -228,21 +228,25 @@ function HealthQuality({ quality, t }) {
       </div>
       {quality ? (
         <>
-          <dl class="health-channels">
-            {quality.rows.map((row) => (
-              <div class="health-channel" data-channel={row.key} key={row.key}>
-                <dt>{row.label}</dt>
-                <dd>
-                  <md-linear-progress
-                    class="health-channel-track"
-                    value={row.pct / 100}
-                    aria-hidden="true"
-                  />
-                  <span class="health-channel-value">{row.text}</span>
-                </dd>
-              </div>
-            ))}
-          </dl>
+          <table class="health-channels" aria-labelledby="health-quality-title">
+            <tbody>
+              {quality.rows.map((row) => (
+                <tr class="health-channel" data-channel={row.key} key={row.key}>
+                  <th scope="row">{row.label}</th>
+                  <td>
+                    <div class="health-channel-reading">
+                      <Progress
+                        class="health-channel-track"
+                        value={row.pct / 100}
+                        aria-hidden="true"
+                      />
+                      <span class="health-channel-value">{row.text}</span>
+                    </div>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
           {meta ? <p class="health-quality-meta">{meta}</p> : null}
         </>
       ) : (

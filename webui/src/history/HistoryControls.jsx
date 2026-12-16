@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'preact/hooks';
-import { Icon, Seg, useTr } from '../ui/index.js';
+import { Icon, Seg, useStyle, useTr } from '../ui/index.js';
 
 const RANGE_DAYS = [7, 30, 90];
 const RECORD_FILTERS = [
@@ -14,6 +14,7 @@ const RECORD_FILTERS = [
 // 打开后焦点落到当前项，↑↓/Home/End 移动、Enter/Space 选择、Esc 关闭并交还焦点。
 function CompactSelect({ id, label, value, options, onChange }) {
   const { t } = useTr();
+  const material = useStyle() === 'md3';
   const [open, setOpen] = useState(false);
   const buttonRef = useRef(null);
   const menuRef = useRef(null);
@@ -83,6 +84,7 @@ function CompactSelect({ id, label, value, options, onChange }) {
         onClick={() => setOpen((wasOpen) => !wasOpen)}
         onKeyDown={onButtonKeyDown}
       >
+        {material && <md-ripple aria-hidden="true" />}
         <span class="cselect-value" aria-hidden="true">
           {current.short || current.label}
         </span>
@@ -114,6 +116,7 @@ function CompactSelect({ id, label, value, options, onChange }) {
                     close(true);
                   }}
                 >
+                  {material && <md-ripple aria-hidden="true" />}
                   {option.label}
                 </button>
               </li>

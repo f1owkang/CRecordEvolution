@@ -36,7 +36,8 @@ export default defineConfig({
     assetsInlineLimit: 0,
     sourcemap: false,
     reportCompressedSize: false,
-    // 单入口、无动态 import：不需要 Vite 的 modulepreload polyfill。
+    // 入口按界面风格动态 import 共用应用与各自资源（Material Web 运行时或
+    // HyperOS 样式 chunk），不能用 Vite 的 modulepreload polyfill：
     // 该 polyfill 会注入 fetch()，既违反“离线/无远程请求”的产物约束，
     // 也会让 CI 的离线扫描失败。
     modulePreload: { polyfill: false },

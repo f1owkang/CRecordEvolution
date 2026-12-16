@@ -1,0 +1,196 @@
+/* HyperOS navigation: flat 64px dock, colour-only selection and a spring segmented thumb. */
+
+html[data-style='hyperos'] .dock {
+  background: var(--nav-bg);
+  box-shadow: 0 -1px 0 var(--border-soft);
+}
+
+html[data-style='hyperos'] .dock-inner {
+  width: min(100%, 480px);
+  margin-inline: auto;
+  touch-action: none;
+}
+
+html[data-style='hyperos'] .hx-nav {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  width: 100%;
+  min-height: 64px;
+  padding: 0;
+}
+
+html[data-style='hyperos'] .hx-nav-btn {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  min-width: 0;
+  min-height: 64px;
+  padding: 7px 2px 6px;
+  border: 0;
+  border-radius: var(--radius-md);
+  background: transparent;
+  color: var(--mute);
+  font: inherit;
+  font-size: var(--text-label);
+  font-weight: var(--weight-medium);
+  line-height: 16px;
+  white-space: nowrap;
+  cursor: pointer;
+  touch-action: manipulation;
+  -webkit-tap-highlight-color: transparent;
+  -webkit-user-select: none;
+  user-select: none;
+  transition: color var(--motion-fast) var(--motion-ease);
+}
+
+html[data-style='hyperos'] .hx-nav-btn[aria-selected='true'] {
+  color: var(--accent);
+}
+
+html[data-style='hyperos'] .hx-nav-btn .icon {
+  width: 26px;
+  height: 26px;
+  margin: 0;
+  transition: transform 140ms var(--motion-ease);
+}
+
+html[data-style='hyperos'] .hx-nav-btn .icon-overview {
+  -webkit-mask-image: url('../assets/icons/hx-overview.svg?inline');
+  mask-image: url('../assets/icons/hx-overview.svg?inline');
+}
+
+html[data-style='hyperos'] .hx-nav-btn .icon-health {
+  -webkit-mask-image: url('../assets/icons/hx-health.svg?inline');
+  mask-image: url('../assets/icons/hx-health.svg?inline');
+}
+
+html[data-style='hyperos'] .hx-nav-btn .icon-history {
+  -webkit-mask-image: url('../assets/icons/hx-history.svg?inline');
+  mask-image: url('../assets/icons/hx-history.svg?inline');
+}
+
+html[data-style='hyperos'] .hx-nav-btn .icon-settings {
+  -webkit-mask-image: url('../assets/icons/hx-settings.svg?inline');
+  mask-image: url('../assets/icons/hx-settings.svg?inline');
+}
+
+html[data-style='hyperos'] .hx-nav-label {
+  display: block;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  transform-origin: center;
+  transition:
+    transform 140ms var(--motion-ease),
+    opacity 140ms var(--motion-ease);
+}
+
+html[data-style='hyperos'] .hx-nav-btn:active .icon {
+  transform: scale(0.84);
+}
+
+html[data-style='hyperos'] .hx-nav-btn:active .hx-nav-label {
+  opacity: 0.76;
+  transform: scale(0.94);
+}
+
+html[data-style='hyperos'] .hx-seg {
+  position: relative;
+  isolation: isolate;
+  display: inline-flex;
+  align-items: stretch;
+  gap: 2px;
+  align-self: flex-start;
+  width: auto;
+  min-width: 0;
+  max-width: 100%;
+  min-height: var(--touch-target);
+  padding: 2px;
+  border: 0;
+  border-radius: var(--radius-md);
+  background: var(--border-soft);
+}
+
+html[data-style='hyperos'] .hx-seg-rail {
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+  border-radius: inherit;
+  overflow: hidden;
+  pointer-events: none;
+}
+
+html[data-style='hyperos'] .hx-seg-thumb {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: var(--hx-seg-w, 0px);
+  height: var(--hx-seg-h, 0px);
+  border-radius: 11px;
+  background: var(--card);
+  box-shadow: 0 1px 3px rgba(17, 20, 26, 0.12);
+  transform: translate3d(var(--hx-seg-x, 0px), var(--hx-seg-y, 0px), 0);
+  transition:
+    transform 320ms cubic-bezier(0.32, 1.14, 0.56, 1),
+    width 240ms cubic-bezier(0.25, 0.9, 0.3, 1);
+  will-change: transform, width;
+}
+
+html[data-style='hyperos'] .hx-seg-btn {
+  position: relative;
+  z-index: 1;
+  flex: 0 0 auto;
+  min-width: 0;
+  min-height: 44px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: 11px;
+  background: transparent;
+  color: var(--dim);
+  font: inherit;
+  font-size: var(--text-body);
+  font-weight: var(--weight-medium);
+  line-height: 20px;
+  white-space: nowrap;
+  overflow-wrap: normal;
+  cursor: pointer;
+  touch-action: manipulation;
+  -webkit-tap-highlight-color: transparent;
+  transition:
+    transform var(--motion-fast) var(--motion-ease),
+    color var(--motion-fast) var(--motion-ease);
+}
+
+html[data-style='hyperos'] .hx-seg-btn[aria-pressed='true'] {
+  color: var(--accent);
+}
+
+html[data-style='hyperos'] .hx-seg-btn:active {
+  transform: scale(0.98);
+}
+
+@media (max-width: 360px) {
+  html[data-style='hyperos'] .hx-nav-btn {
+    font-size: var(--text-micro);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  html[data-style='hyperos'] .hx-seg-thumb,
+  html[data-style='hyperos'] .hx-nav-btn,
+  html[data-style='hyperos'] .hx-nav-btn .icon,
+  html[data-style='hyperos'] .hx-nav-label {
+    transition: none;
+  }
+}
+
+@media (forced-colors: active) {
+  html[data-style='hyperos'] .hx-seg-thumb {
+    border: 1px solid Highlight;
+    background: transparent;
+    box-shadow: none;
+  }
+}

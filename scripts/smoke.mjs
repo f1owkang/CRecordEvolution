@@ -2139,9 +2139,15 @@ try {
     ];
   });
   await page.locator('#sample-power').click();
-  await page.locator('.power-rails').getByText('CPU · S2M_VDD_CPUCL2').waitFor();
+  await page
+    .locator('.power-rails th[scope=row]')
+    .filter({ hasText: 'CPU' })
+    .getByText('S2M_VDD_CPUCL2')
+    .waitFor();
   check(
-    (await page.locator('.power-rails dd').innerText()) === '12.345 mJ over 2.00 s' &&
+    (await page.locator('.power-rails th[scope=col]').allInnerTexts()).join('|') ===
+      'Power rail|Energy (mJ)|Time (s)' &&
+      (await page.locator('.power-rails td').allInnerTexts()).join('|') === '12.345|2.00' &&
       (await page.evaluate(
         () => window.__crCommands.filter((cmd) => cmd.includes('batteryd power')).length
       )) === 2,

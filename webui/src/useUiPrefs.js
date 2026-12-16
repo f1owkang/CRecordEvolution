@@ -24,12 +24,13 @@ import {
 } from './core.js';
 import { writePref } from './prefs.js';
 import { adoptModuleLang, parseModuleLang } from './langPref.js';
+import { STYLE_KEY, STYLES, applyStyleDocument } from './stylePref.js';
 
 const HAS_HOST_EXEC = hasExec();
 
 // 管理 UI 偏好、DOM 属性、系统配色监听与
 // localStorage 写入。语言切换还要原子写 data/lang 并让 batteryd once 刷新模块描述。
-function useUiPrefs() {
+function useUiPrefs(initialStyle) {
   const [lang, setLang] = useState(initialLang());
   const [langError, setLangError] = useState(false);
   // localStorage 不可用（隐私模式/配额）时偏好写不进去：给设置页一次可见回执。
@@ -41,6 +42,7 @@ function useUiPrefs() {
   const [amoled, setAmoledState] = useState(storedAmoled());
   const [accent, setAccent] = useState(storedAccent);
   const [fontMode, setFontMode] = useState(storedFontMode);
+  const [style, setStyleState] = useState(initialStyle);
   // 用户是否手动切过语言：挂载时 cat data/lang 的迟到响应不能覆盖用户刚选的档位。
   const langTouched = useRef(false);
   // null = 尚未探测完；true/false = 宿主是否注入 Material You 调色板。
@@ -98,6 +100,10 @@ function useUiPrefs() {
     document.documentElement.setAttribute('data-font', fontMode);
   }, [fontMode]);
 
+  useLayoutEffect(() => {
+    applyStyleDocument(style);
+  }, [style]);
+
   // 首次绘制前应用强调色；auto 时跟随系统配色变化。
   useLayoutEffect(
     function () {
@@ -114,7 +120,7 @@ function useUiPrefs() {
         else if (mq.removeListener) mq.removeListener(onChange);
       };
     },
-    [themeMode, amoled, dynamicColor, accent]
+    [themeMode, amoled, dynamicColor, accent, style]
   );
 
   // 挂载时读安装器写入的 data/lang，优先级高于 localStorage 与 navigator。
@@ -180,6 +186,12 @@ function useUiPrefs() {
     setFontMode(next);
   }
 
+  function changeStyle(next) {
+    if (!STYLES.includes(next)) return;
+    savePref(STYLE_KEY, next);
+    setStyleState(next);
+  }
+
   return {
     lang,
     langError,
@@ -188,6 +200,7 @@ function useUiPrefs() {
     amoled,
     accent,
     fontMode,
+    style,
     dynamicColor: dynamicColor === true,
     setLang: changeLang,
     setThemeMode: changeTheme,
@@ -195,6 +208,7 @@ function useUiPrefs() {
     setAccentMode: changeAccentMode,
     setAccentColor: changeAccentColor,
     setFontMode: changeFontMode,
+    setStyle: changeStyle,
   };
 }
 

@@ -1,0 +1,369 @@
+/* HyperOS settings controls. Imported first by hyperos.css; every selector is
+   scoped so MD3 never sees these rules. */
+
+html[data-style='hyperos'] #page_settings {
+  gap: 20px;
+}
+
+/* Select field: the whole row opens the menu, current value and arrow sit right. */
+html[data-style='hyperos'] .hx-setting-field {
+  min-width: 0;
+  width: 100%;
+}
+
+html[data-style='hyperos'] .hx-picker {
+  min-width: 0;
+}
+
+html[data-style='hyperos'] .hx-setting-field .hx-picker-trigger {
+  display: flex;
+  align-items: center;
+  gap: var(--space-sm);
+  width: 100%;
+  min-width: 0;
+  min-height: 56px;
+  padding: var(--space-md) var(--space-lg);
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  color: var(--fg);
+  font: inherit;
+  font-size: var(--text-body);
+  line-height: 20px;
+  text-align: left;
+  cursor: pointer;
+  touch-action: manipulation;
+  -webkit-user-select: none;
+  user-select: none;
+  transition: background-color var(--motion-fast) var(--motion-ease);
+}
+
+html[data-style='hyperos'] .hx-setting-field.has-supporting .hx-picker-trigger {
+  min-height: 48px;
+  padding-bottom: var(--space-xs);
+}
+
+html[data-style='hyperos'] .hx-setting-field .hx-picker-trigger:hover,
+html[data-style='hyperos'] .hx-setting-field .hx-picker-trigger[aria-expanded='true'] {
+  background: var(--chip);
+}
+
+html[data-style='hyperos'] .hx-setting-field .hx-picker-trigger:active {
+  background: var(--border-soft);
+}
+
+html[data-style='hyperos'] .hx-setting-field .hx-picker-trigger:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -3px;
+  border-radius: var(--radius-md);
+}
+
+html[data-style='hyperos'] .hx-setting-label {
+  flex: 1 1 auto;
+  min-width: 0;
+  color: var(--fg);
+  overflow-wrap: anywhere;
+}
+
+html[data-style='hyperos'] .hx-picker-value {
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 46%;
+  color: var(--mute);
+  text-align: end;
+  overflow-wrap: anywhere;
+}
+
+html[data-style='hyperos'] .hx-picker-arrow {
+  display: inline-grid;
+  place-items: center;
+  flex: none;
+  width: 18px;
+  height: 18px;
+  color: var(--mute);
+  transition: transform var(--motion-fast) var(--motion-ease);
+}
+
+html[data-style='hyperos'] .hx-picker-arrow .icon {
+  width: 18px;
+  height: 18px;
+}
+
+html[data-style='hyperos'] .hx-picker-trigger[aria-expanded='true'] .hx-picker-arrow {
+  transform: rotate(180deg);
+}
+
+html[data-style='hyperos'] .hx-picker > .hx-field-desc,
+html[data-style='hyperos'] .hx-picker > .hx-field-error {
+  padding: 0 var(--space-lg) var(--space-md);
+}
+
+html[data-style='hyperos'] .hx-picker > .hx-field-error {
+  margin-top: calc(var(--space-xs) * -1);
+}
+
+html[data-style='hyperos'] .hx-accent-inline {
+  padding: 0 var(--space-lg) var(--space-md);
+}
+
+html[data-style='hyperos'] .hx-accent-inline .accent-custom {
+  width: 100%;
+}
+
+/* Floating menu: fixed to the viewport, clamped in JS, scrolls when space is tight. */
+html[data-style='hyperos'] .hx-picker-menu {
+  position: fixed;
+  z-index: var(--z-menu);
+  box-sizing: border-box;
+  padding: 6px;
+  border: 1px solid var(--border-soft);
+  border-radius: var(--radius-lg);
+  background: var(--card);
+  color: var(--fg);
+  box-shadow:
+    0 2px 6px rgba(0, 0, 0, 0.1),
+    0 12px 32px rgba(0, 0, 0, 0.2);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch;
+  touch-action: pan-y;
+  scrollbar-width: none;
+  animation: hx-picker-in 140ms var(--motion-ease);
+  transform-origin: top center;
+}
+
+html[data-style='hyperos'] .hx-picker-menu::-webkit-scrollbar {
+  width: 0;
+  height: 0;
+}
+
+@keyframes hx-picker-in {
+  from {
+    opacity: 0;
+    transform: translateY(-4px) scale(0.98);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+html[data-style='hyperos'] .hx-picker-option {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-sm);
+  min-height: 48px;
+  padding: var(--space-sm) var(--space-md);
+  border-radius: var(--radius-md);
+  color: var(--fg);
+  font-size: var(--text-body);
+  line-height: 20px;
+  cursor: pointer;
+  touch-action: manipulation;
+  -webkit-tap-highlight-color: transparent;
+  -webkit-user-select: none;
+  user-select: none;
+  transition: background-color var(--motion-fast) var(--motion-ease);
+}
+
+html[data-style='hyperos'] .hx-picker-option[data-active='1'] {
+  background: var(--chip);
+}
+
+html[data-style='hyperos'] .hx-picker-option[aria-selected='true'] {
+  color: var(--accent);
+  font-weight: var(--weight-medium);
+}
+
+html[data-style='hyperos'] .hx-picker-option[aria-selected='true']::after {
+  content: '';
+  flex: none;
+  width: 5px;
+  height: 10px;
+  margin-inline: 2px 6px;
+  border-right: 2px solid var(--accent);
+  border-bottom: 2px solid var(--accent);
+  transform: translateY(-1px) rotate(45deg);
+}
+
+html[data-style='hyperos'] .hx-picker-option-label {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+/* Switch: 49x28 track, 20px thumb at inset 4; the native input covers the track. */
+html[data-style='hyperos'] .hx-list-item.hx-switch-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  grid-template-areas:
+    'label switch'
+    'desc switch';
+  align-items: center;
+  column-gap: var(--space-md);
+  row-gap: 2px;
+  cursor: pointer;
+  touch-action: manipulation;
+}
+
+html[data-style='hyperos'] .hx-switch-row .hx-list-label {
+  grid-area: label;
+  align-self: end;
+}
+
+html[data-style='hyperos'] .hx-list-desc {
+  grid-area: desc;
+  align-self: start;
+  min-width: 0;
+  color: var(--mute);
+  font-size: var(--text-label);
+  font-weight: var(--weight-regular);
+  line-height: 18px;
+  overflow-wrap: anywhere;
+}
+
+html[data-style='hyperos'] .hx-switch-row > .hx-switch {
+  grid-area: switch;
+  align-self: center;
+  justify-self: end;
+}
+
+html[data-style='hyperos'] .hx-switch {
+  position: relative;
+  display: inline-block;
+  flex: none;
+  width: 49px;
+  height: 28px;
+}
+
+html[data-style='hyperos'] .hx-switch-input {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  opacity: 0;
+  appearance: none;
+  -webkit-appearance: none;
+  cursor: pointer;
+  touch-action: pan-y;
+}
+
+html[data-style='hyperos'] .hx-switch-row input.hx-switch-input:focus-visible {
+  outline: none;
+}
+
+html[data-style='hyperos'] .hx-switch-input:focus-visible + .hx-switch-track {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+html[data-style='hyperos'] .hx-switch-track {
+  position: absolute;
+  inset: 0;
+  border-radius: 999px;
+  background: var(--border);
+  pointer-events: none;
+  transition: background-color 200ms var(--motion-ease);
+}
+
+html[data-style='hyperos'] .hx-switch-input:checked + .hx-switch-track {
+  background: var(--accent);
+}
+
+html[data-style='hyperos'] .hx-switch-thumb {
+  position: absolute;
+  top: 4px;
+  left: 4px;
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  background: #ffffff;
+  box-shadow:
+    0 1px 3px rgba(0, 0, 0, 0.26),
+    0 0 0 0.5px rgba(0, 0, 0, 0.06);
+  transform: translateX(var(--hx-thumb-x, 0px)) scale(var(--hx-thumb-s, 1));
+  transition: transform 280ms cubic-bezier(0.18, 1.25, 0.32, 1);
+}
+
+html[data-style='hyperos'] .hx-switch-input:checked + .hx-switch-track .hx-switch-thumb {
+  --hx-thumb-x: 21px;
+}
+
+html[data-style='hyperos'] .hx-switch-input:active + .hx-switch-track .hx-switch-thumb {
+  --hx-thumb-s: 1.127;
+}
+
+html[data-style='hyperos'] .hx-switch[data-dragging] .hx-switch-thumb {
+  transition: none;
+  --hx-thumb-s: 1.127;
+}
+
+html[data-style='hyperos'] .hx-switch[data-dragging] .hx-switch-track {
+  background: var(--border);
+}
+
+html[data-style='hyperos'] .hx-switch[data-dragging][data-active='1'] .hx-switch-track {
+  background: var(--accent);
+}
+
+html[data-style='hyperos'] .hx-switch-input:disabled {
+  cursor: default;
+}
+
+html[data-style='hyperos'] .hx-switch-input:disabled + .hx-switch-track {
+  opacity: 0.45;
+}
+
+/* The appearance card is a plain list card like every other settings group. */
+html[data-style='hyperos'] #page_settings .settings-section[data-section='appearance'] > .hx-card {
+  display: block;
+  padding: 0;
+}
+
+html[data-style='hyperos']
+  #page_settings
+  .settings-section[data-section='appearance']
+  > .hx-card
+  > .hx-switch-row,
+html[data-style='hyperos']
+  #page_settings
+  .settings-section[data-section='appearance']
+  > .hx-card
+  > .set-notice {
+  padding-inline: var(--space-lg);
+}
+
+@media (max-width: 360px) {
+  html[data-style='hyperos'] .hx-picker-value {
+    max-width: 42%;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  html[data-style='hyperos'] .hx-picker-menu {
+    animation: none;
+  }
+
+  html[data-style='hyperos'] .hx-switch-thumb,
+  html[data-style='hyperos'] .hx-switch-track,
+  html[data-style='hyperos'] .hx-picker-arrow,
+  html[data-style='hyperos'] .hx-picker-option,
+  html[data-style='hyperos'] .hx-picker-trigger {
+    transition: none;
+  }
+}
+
+@media (forced-colors: active) {
+  html[data-style='hyperos'] .hx-switch-track {
+    border: 1px solid ButtonText;
+  }
+
+  html[data-style='hyperos'] .hx-picker-menu {
+    border-color: CanvasText;
+  }
+}

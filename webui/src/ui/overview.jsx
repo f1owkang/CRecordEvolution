@@ -2,8 +2,7 @@ import { useState, useEffect } from 'preact/hooks';
 import { fmtMah, fmtTs } from '../core.js';
 import { ChartSurface } from './ChartSurface.jsx';
 import { useTr } from './context.js';
-import { Card, RowButton } from './material.jsx';
-import '@material/web/progress/linear-progress.js';
+import { Card, Progress, RowButton } from './material.jsx';
 import { buildOverviewModel } from './overviewModel.js';
 
 function ChartCard(props) {
@@ -83,20 +82,20 @@ function ChargeCard(props) {
       {model.cap != null && (
         <div class="charge-level">
           <span>{model.cap}%</span>
-          <md-linear-progress value={model.cap / 100} aria-label={model.title} />
+          <Progress value={model.cap / 100} aria-label={model.title} />
         </div>
       )}
       {model.metrics.length ? (
-        <div class="charge-metrics">
+        <dl class="charge-metrics">
           {model.metrics.map(function (metric) {
             return (
               <div key={metric.key} class="charge-metric">
-                <div class="label">{metric.label}</div>
-                <div class="val">{metric.value}</div>
+                <dt class="label">{metric.label}</dt>
+                <dd class="val">{metric.value}</dd>
               </div>
             );
           })}
-        </div>
+        </dl>
       ) : null}
       {(model.metaText || model.etaText) && (
         <div class="charge-meta">

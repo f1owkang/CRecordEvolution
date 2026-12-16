@@ -4,10 +4,10 @@ import { Card } from './material.jsx';
 // 单位统一写在标签里（如「总充入（mAh）」），数值列只放纯数字，窄屏不会断行。
 export function HistStat({ value, label }) {
   return (
-    <div class="hist-stat">
-      <div class="l">{label}</div>
-      <div class="n">{value}</div>
-    </div>
+    <dl class="hist-stat">
+      <dt class="l">{label}</dt>
+      <dd class="n">{value}</dd>
+    </dl>
   );
 }
 

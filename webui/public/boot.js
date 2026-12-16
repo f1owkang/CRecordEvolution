@@ -128,4 +128,11 @@
     font = localStorage.getItem('cre_font');
   } catch (e) {}
   root.setAttribute('data-font', font === 'system' ? 'system' : 'default');
+
+  // 界面风格同样在首屏前恢复：只认白名单值，避免脏值让 HyperOS 规则落到错误根节点。
+  let style = null;
+  try {
+    style = localStorage.getItem('cre_style');
+  } catch (e) {}
+  root.setAttribute('data-style', style === 'hyperos' ? 'hyperos' : 'md3');
 })();

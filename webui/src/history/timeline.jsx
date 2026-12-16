@@ -84,28 +84,25 @@ function SessionPreview({ preview, onOpen, t }) {
   );
 }
 
+export function SessionFacts({ rows }) {
+  if (!rows.length) return null;
+  return (
+    <dl class="sd-facts">
+      {rows.map(([label, value]) => (
+        <div key={label}>
+          <dt>{label}</dt>
+          <dd>{value}</dd>
+        </div>
+      ))}
+    </dl>
+  );
+}
+
 // 时间轴一行：默认只显示标题/时间/主指标/两个副指标，点按展开详情。
 function TimelineEvent({ event, kind, open, preview, onToggle, onOpenDetail }) {
   const { t, lang } = useTr();
   const row = toTimelineRow(event, t, lang);
   if (!row) return null;
-
-  // 详情按「标签 / 值」两列平铺，key 由下标与列标记组成（行内容稳定）。
-  const detailEls = [];
-  if (open) {
-    row.detail.forEach((detailRow, index) => {
-      detailEls.push(
-        <div key={'k' + index} class="k">
-          {detailRow[0]}
-        </div>
-      );
-      detailEls.push(
-        <div key={'v' + index} class="v">
-          {detailRow[1]}
-        </div>
-      );
-    });
-  }
 
   return (
     <div class={'tl-item ' + kind + (row.invalid ? ' is-invalid' : '')}>
@@ -145,7 +142,7 @@ function TimelineEvent({ event, kind, open, preview, onToggle, onOpenDetail }) {
         </RowButton>
         {open ? (
           <div class="tl-det">
-            {detailEls}
+            <SessionFacts rows={row.detail} />
             {onOpenDetail ? (
               <SessionPreview preview={preview} onOpen={() => onOpenDetail(event)} t={t} />
             ) : null}

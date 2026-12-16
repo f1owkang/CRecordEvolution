@@ -1,17 +1,10 @@
 import { useState } from 'preact/hooks';
 import { normalizeAccentColor } from '../appearance.js';
 import { Icon } from './components.jsx';
-import { Button } from './material.jsx';
-import { useTr } from './context.js';
-import './material-settings.css';
+import { Button, TextField } from './material.jsx';
+import { useStyle, useTr } from './context.js';
 import { useSettings } from './settingsModel.js';
-import '@material/web/divider/divider.js';
-import '@material/web/labs/card/outlined-card.js';
-import '@material/web/list/list-item.js';
-import '@material/web/select/outlined-select.js';
-import '@material/web/select/select-option.js';
-import '@material/web/switch/switch.js';
-import '@material/web/textfield/outlined-text-field.js';
+import { HyperSelect, HyperSwitch } from './hyperControls.jsx';
 
 function CustomAccent({ item }) {
   const [draft, setDraft] = useState(null);
@@ -64,7 +57,7 @@ function CustomAccent({ item }) {
           reset();
         }}
       />
-      <md-outlined-text-field {...field} error={invalid} errorText={item.hexError} />
+      <TextField {...field} error={invalid} errorText={item.hexError} />
     </div>
   );
 }
@@ -116,7 +109,7 @@ function Actions({ item }) {
         </div>
       )}
       {item.text && (
-        <md-outlined-text-field
+        <TextField
           id="diag-text"
           type="textarea"
           rows={5}
@@ -126,14 +119,30 @@ function Actions({ item }) {
         />
       )}
       {item.rails?.length > 0 && (
-        <dl class="power-rails" aria-live="polite">
-          {item.rails.map((row, i) => (
-            <div key={row.label + i}>
-              <dt>{row.label}</dt>
-              <dd>{row.value}</dd>
-            </div>
-          ))}
-        </dl>
+        <table class="power-rails" aria-live="polite">
+          <caption class="sr-only">{item.title}</caption>
+          <thead>
+            <tr>
+              {item.columns.map((label) => (
+                <th key={label} scope="col">
+                  {label}
+                </th>
+              ))}
+            </tr>
+          </thead>
+          <tbody>
+            {item.rails.map((row, i) => (
+              <tr key={(row.rail || row.label) + i}>
+                <th scope="row">
+                  {row.label}
+                  {row.rail && <span>{row.rail}</span>}
+                </th>
+                <td>{row.energy}</td>
+                <td>{row.duration}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
       )}
     </div>
   );
@@ -150,7 +159,16 @@ function AboutHero({ tagline }) {
   );
 }
 
+function Divider({ inset }) {
+  const style = useStyle();
+  if (style === 'hyperos') {
+    return <hr class={'hx-divider' + (inset ? ' hx-divider--inset' : '')} />;
+  }
+  return inset ? <md-divider inset /> : <md-divider />;
+}
+
 function SettingsItem({ item }) {
+  const style = useStyle();
   if (item.kind === 'hero') return <AboutHero tagline={item.tagline} />;
   if (item.kind === 'notice') {
     return (
@@ -160,6 +178,20 @@ function SettingsItem({ item }) {
     );
   }
   if (item.kind === 'row') {
+    if (style === 'hyperos') {
+      return (
+        <div class="hx-list-item md-setting-row">
+          <span class="hx-list-label">{item.label}</span>
+          <span
+            class="hx-list-value md-setting-value"
+            data-field={item.field}
+            role={item.live ? 'status' : undefined}
+          >
+            {item.value}
+          </span>
+        </div>
+      );
+    }
     return (
       <md-list-item>
         <span slot="headline">{item.label}</span>
@@ -200,6 +232,19 @@ function SettingsItem({ item }) {
     );
   }
   if (item.kind === 'switch') {
+    if (style === 'hyperos') {
+      return (
+        <label class="hx-list-item hx-switch-row md-setting-switch" for={item.id}>
+          <span class="hx-list-label">{item.title}</span>
+          {item.desc && (
+            <span class="hx-list-desc" id={item.id + '-desc'}>
+              {item.desc}
+            </span>
+          )}
+          <HyperSwitch item={item} />
+        </label>
+      );
+    }
     return (
       <md-list-item class="md-setting-switch">
         <label slot="headline" for={item.id}>
@@ -218,6 +263,18 @@ function SettingsItem({ item }) {
     );
   }
   // 带辅助说明的下拉框与下一项多留一档间距，说明文字不会被读成下一个字段的标题。
+  if (style === 'hyperos') {
+    return (
+      <div class={'hx-setting-field' + (item.desc ? ' has-supporting' : '')}>
+        <HyperSelect item={item} />
+        {item.kind === 'accent' && item.value === 'custom' && (
+          <div class="hx-accent-inline">
+            <CustomAccent item={item} />
+          </div>
+        )}
+      </div>
+    );
+  }
   return (
     <div class={'md-setting-field' + (item.desc ? ' has-supporting' : '')}>
       <SelectSetting item={item} />
@@ -227,15 +284,36 @@ function SettingsItem({ item }) {
 }
 
 function SettingsSection({ section }) {
+  const style = useStyle();
   const { key, title, items, collapsible } = section;
   const [expanded, setExpanded] = useState(false);
   const content = items.map((item) => <SettingsItem key={item.key} item={item} />);
   const contentId = `settings-content-${key}`;
   const titleId = `settings-title-${key}`;
   const rows = content.flatMap((item, i) =>
-    i ? [<md-divider key={`divider-${i}`} inset />, item] : [item]
+    i ? [<Divider key={`divider-${i}`} inset />, item] : [item]
   );
   if (collapsible) {
+    if (style === 'hyperos') {
+      return (
+        <section class="settings-section" data-section={key} aria-labelledby={titleId}>
+          <details class="hx-card settings-details" data-section={key}>
+            <summary class="hx-row hx-expander settings-expander">
+              <h2 id={titleId} class="settings-expander-title">
+                {title}
+              </h2>
+              <span class="hx-expander-icon">
+                <Icon name="expand-more" />
+              </span>
+            </summary>
+            <div id={contentId}>
+              <Divider />
+              {rows}
+            </div>
+          </details>
+        </section>
+      );
+    }
     return (
       <section class="settings-section" data-section={key} aria-labelledby={titleId}>
         {/* 标题树：折叠分组必须有真实的 h2，而且不能是屏外文本——读屏按标题跳转会
@@ -261,6 +339,16 @@ function SettingsSection({ section }) {
             {rows}
           </div>
         </md-outlined-card>
+      </section>
+    );
+  }
+  if (style === 'hyperos') {
+    return (
+      <section class="settings-section" data-section={key} aria-labelledby={titleId}>
+        <h2 class="settings-title" id={titleId}>
+          {title}
+        </h2>
+        <div class="hx-card">{rows}</div>
       </section>
     );
   }

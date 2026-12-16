@@ -1,11 +1,8 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'preact/hooks';
-import { useTr } from '../ui/index.js';
+import { useStyle, useTr } from '../ui/index.js';
 import { Icon } from '../ui/components.jsx';
-import { Card } from '../ui/material.jsx';
+import { Card, IconButton } from '../ui/material.jsx';
 import { ChartSurface } from '../ui/ChartSurface.jsx';
-import '@material/web/slider/slider.js';
-import '@material/web/iconbutton/icon-button.js';
-import '@material/web/dialog/dialog.js';
 import { fmtFix, fmtTs } from '../core.js';
 import { plural } from '../i18n.js';
 import {
@@ -18,7 +15,7 @@ import {
   sessionScreenSegments,
   sessionScreenTotals,
 } from './sessionDetailModel.js';
-import { toTimelineRow } from './timelineModel.js';
+import { SessionFacts, toTimelineRow } from './timeline.jsx';
 
 function SessionScreen({ summary, timeDomain, selectedTs, t }) {
   const segments = useMemo(() => sessionScreenSegments(summary, timeDomain), [summary, timeDomain]);
@@ -62,6 +59,7 @@ function SessionScreen({ summary, timeDomain, selectedTs, t }) {
 }
 
 function SessionCharts({ samples, screenSummary, screenDomain, lang, t }) {
+  const style = useStyle();
   const [index, setIndex] = useState(samples.length - 1);
   const [chartWidth, setChartWidth] = useState(0);
   const chartsRef = useRef(null);
@@ -78,6 +76,7 @@ function SessionCharts({ samples, screenSummary, screenDomain, lang, t }) {
   // 同一横轴包含会话首尾的缺口。旧 JSON 的时间轴仍按首末采样点确定。
   const timeDomain = screenDomain || { min: samples[0].ts, max: samples[samples.length - 1].ts };
   const series = useMemo(() => sessionDetailSeries(samples), [samples]);
+  const fillRatio = samples.length > 1 ? index / (samples.length - 1) : 0;
   useLayoutEffect(() => {
     const chart = chartsRef.current.querySelector('.sd-chart .chart');
     if (!chart) return;
@@ -97,17 +96,31 @@ function SessionCharts({ samples, screenSummary, screenDomain, lang, t }) {
         <label class="sd-timeline">
           <span>{t('sd_time')}</span>
           <strong>{time}</strong>
-          {samples.length > 1 && (
-            <md-slider
-              min="0"
-              max={samples.length - 1}
-              value={index}
-              class="sd-scrubber"
-              aria-label={t('sd_time')}
-              aria-valuetext={time}
-              onInput={(e) => setIndex(Number(e.currentTarget.value))}
-            />
-          )}
+          {samples.length > 1 &&
+            (style === 'hyperos' ? (
+              <input
+                type="range"
+                min="0"
+                max={samples.length - 1}
+                step="1"
+                value={index}
+                class="hx-range sd-scrubber"
+                style={{ '--hx-progress': fillRatio }}
+                aria-label={t('sd_time')}
+                aria-valuetext={time}
+                onInput={(e) => setIndex(Number(e.currentTarget.value))}
+              />
+            ) : (
+              <md-slider
+                min="0"
+                max={samples.length - 1}
+                value={index}
+                class="sd-scrubber"
+                aria-label={t('sd_time')}
+                aria-valuetext={time}
+                onInput={(e) => setIndex(Number(e.currentTarget.value))}
+              />
+            ))}
         </label>
         <div class="sd-inspector-meta">
           <span class="sd-screen">
@@ -172,6 +185,7 @@ function SessionCharts({ samples, screenSummary, screenDomain, lang, t }) {
 // 图表仍由 charts.js 生成 SVG、ChartSurface 承载，不在组件里拼字符串。
 function SessionDetail(props) {
   const { t, lang } = useTr();
+  const style = useStyle();
   const detail = props.detail;
   const rawSamples = detail?.doc?.samples;
   const samples = useMemo(() => sessionChartRows(rawSamples), [rawSamples]);
@@ -186,12 +200,14 @@ function SessionDetail(props) {
       props.onClose();
       opener?.focus({ preventScroll: true });
     }
-    dialog.addEventListener('closed', closed);
+    const eventName = style === 'hyperos' ? 'close' : 'closed';
+    dialog.addEventListener(eventName, closed);
     // Material 的 show() 内部走原生 showModal()（top layer + 遮罩 + 焦点陷阱）；
     // 定位由 app.css 给宿主补的 auto 外边距决定（全局 reset 会把宿主 margin 清 0，
     // 原生 dialog 的 margin:inherit 就把它贴到左上角）。
-    dialog.show();
-    return () => dialog.removeEventListener('closed', closed);
+    if (style === 'hyperos') dialog.showModal();
+    else dialog.show();
+    return () => dialog.removeEventListener(eventName, closed);
   }, [isOpen]);
   if (!detail) return null;
   const doc = detail.doc || {};
@@ -207,15 +223,141 @@ function SessionDetail(props) {
   const row = event ? toTimelineRow(event, t, lang) : null;
   function startDrag(e) {
     if (!e.isPrimary || e.button !== 0) return;
-    drag.current = { id: e.pointerId, y: e.clientY };
+    drag.current = { id: e.pointerId, y: e.clientY, dy: 0 };
     e.currentTarget.setPointerCapture(e.pointerId);
+    if (style === 'hyperos') dialogRef.current.classList.add('is-dragging');
+  }
+
+  function moveDrag(e) {
+    const state = drag.current;
+    if (!state || state.id !== e.pointerId) return;
+    state.dy = Math.max(0, e.clientY - state.y);
+    if (style === 'hyperos') {
+      dialogRef.current.style.transform = 'translateY(' + state.dy + 'px)';
+    }
   }
 
   function endDrag(e) {
-    if (drag.current?.id !== e.pointerId) return;
-    const shouldClose = e.type === 'pointerup' && e.clientY - drag.current.y >= 80;
+    const state = drag.current;
+    if (!state || state.id !== e.pointerId) return;
     drag.current = null;
+    if (style === 'hyperos') {
+      dialogRef.current.classList.remove('is-dragging');
+      dialogRef.current.style.transform = '';
+    }
+    const shouldClose = e.type === 'pointerup' && state.dy >= 80;
     if (shouldClose) dialogRef.current.close();
+  }
+
+  function onDialogClick(e) {
+    const dialog = dialogRef.current;
+    if (!dialog || e.target !== dialog) return;
+    const rect = dialog.getBoundingClientRect();
+    if (
+      e.clientX < rect.left ||
+      e.clientX > rect.right ||
+      e.clientY < rect.top ||
+      e.clientY > rect.bottom
+    ) {
+      dialog.close();
+    }
+  }
+
+  const toolbar = (
+    <div
+      class={style === 'hyperos' ? 'sd-toolbar hx-sheet-header' : 'sd-toolbar'}
+      slot={style === 'hyperos' ? undefined : 'headline'}
+    >
+      <div
+        class="sd-grip"
+        aria-hidden="true"
+        onTouchStart={(event) => event.preventDefault()}
+        onPointerDown={startDrag}
+        onPointerMove={moveDrag}
+        onPointerUp={endDrag}
+        onPointerCancel={endDrag}
+        onLostPointerCapture={endDrag}
+      />
+      <div class="sd-head">
+        <div class="sd-heading">
+          <span id="sd-title" class="sd-title">
+            {t('sd_title')}
+          </span>
+        </div>
+        <IconButton
+          autoFocus
+          class="sd-close"
+          onClick={() => dialogRef.current.close()}
+          aria-label={t('sd_close')}
+        >
+          <Icon name="close" />
+        </IconButton>
+      </div>
+    </div>
+  );
+
+  const body = (
+    <>
+      {detail.busy ? (
+        <div class="sd-state" role="status">
+          {t('loading')}
+        </div>
+      ) : detail.err ? (
+        <div class="sd-state is-err" role="alert">
+          {t(detail.err.key, detail.err.vars)}
+        </div>
+      ) : row ? (
+        <div class="sd-body">
+          <Card class="sd-overview">
+            <div class="sd-summary">
+              <span class="sd-primary">{row.primary}</span>
+              <span class={'sd-status' + (row.statusOk ? ' is-ok' : '')}>{row.status}</span>
+            </div>
+            <SessionFacts rows={row.detail} />
+          </Card>
+          {samples.length ? (
+            <SessionCharts
+              key={(charge?.end_ts || discharge?.ts || 'detail') + ':' + samples.length}
+              samples={samples}
+              screenSummary={screenSummary}
+              screenDomain={screenDomain}
+              lang={lang}
+              t={t}
+            />
+          ) : (
+            <>
+              <div class="sd-state">{t('sd_empty')}</div>
+              <SessionScreen summary={screenSummary} timeDomain={screenDomain} t={t} />
+            </>
+          )}
+          <div class="sd-note">
+            {plural(lang, samples.length, 'sd_samples_one', 'sd_samples', {
+              n: samples.length,
+            })}
+          </div>
+        </div>
+      ) : (
+        <div class="sd-state is-err" role="alert">
+          {t('sd_error')}
+        </div>
+      )}
+    </>
+  );
+
+  if (style === 'hyperos') {
+    return (
+      <dialog
+        ref={dialogRef}
+        class="hx-dialog sd-sheet"
+        aria-labelledby="sd-title"
+        onClick={onDialogClick}
+      >
+        {toolbar}
+        <div class="sd-scroll hx-sheet-body" tabIndex="0">
+          {body}
+        </div>
+      </dialog>
+    );
   }
 
   return (
@@ -224,86 +366,9 @@ function SessionDetail(props) {
       class="sd-sheet"
       quick={window.matchMedia('(prefers-reduced-motion: reduce)').matches}
     >
-      <div slot="headline" class="sd-toolbar">
-        <div
-          class="sd-grip"
-          aria-hidden="true"
-          onPointerDown={startDrag}
-          onPointerUp={endDrag}
-          onPointerCancel={endDrag}
-          onLostPointerCapture={endDrag}
-        >
-          <Icon name="drag-handle" />
-        </div>
-        <div class="sd-head">
-          <div class="sd-heading">
-            <span id="sd-title" class="sd-title">
-              {t('sd_title')}
-            </span>
-          </div>
-          <md-icon-button
-            autoFocus
-            class="sd-close"
-            onClick={() => dialogRef.current.close()}
-            aria-label={t('sd_close')}
-          >
-            <Icon name="close" />
-          </md-icon-button>
-        </div>
-      </div>
+      {toolbar}
       <div slot="content" class="sd-scroll" tabindex="0">
-        {detail.busy ? (
-          <div class="sd-state" role="status">
-            {t('loading')}
-          </div>
-        ) : detail.err ? (
-          <div class="sd-state is-err" role="alert">
-            {t(detail.err.key, detail.err.vars)}
-          </div>
-        ) : row ? (
-          <div class="sd-body">
-            <Card class="sd-overview">
-              <div class="sd-summary">
-                <span class="sd-primary">{row.primary}</span>
-                <span class={'sd-status' + (row.statusOk ? ' is-ok' : '')}>{row.status}</span>
-              </div>
-              {row.detail.length > 0 && (
-                <dl class="sd-facts">
-                  {row.detail.map(([label, value]) => (
-                    <div key={label}>
-                      <dt>{label}</dt>
-                      <dd>{value}</dd>
-                    </div>
-                  ))}
-                </dl>
-              )}
-            </Card>
-            {samples.length ? (
-              <SessionCharts
-                key={(charge?.end_ts || discharge?.ts || 'detail') + ':' + samples.length}
-                samples={samples}
-                screenSummary={screenSummary}
-                screenDomain={screenDomain}
-                lang={lang}
-                t={t}
-              />
-            ) : (
-              <>
-                <div class="sd-state">{t('sd_empty')}</div>
-                <SessionScreen summary={screenSummary} timeDomain={screenDomain} t={t} />
-              </>
-            )}
-            <div class="sd-note">
-              {plural(lang, samples.length, 'sd_samples_one', 'sd_samples', {
-                n: samples.length,
-              })}
-            </div>
-          </div>
-        ) : (
-          <div class="sd-state is-err" role="alert">
-            {t('sd_error')}
-          </div>
-        )}
+        {body}
       </div>
     </md-dialog>
   );

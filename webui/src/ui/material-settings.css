@@ -9,6 +9,7 @@
 }
 
 .md-setting-value {
+  font-variant-numeric: tabular-nums;
   max-width: min(50vw, 240px);
   color: var(--dim);
   text-align: end;

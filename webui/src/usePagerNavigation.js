@@ -12,8 +12,6 @@ function usePagerNavigation(initialPage, onPageChange) {
     const app = document.getElementById('app');
     const pages = Array.from(app.querySelectorAll('#pager-track > .page'));
     const lastPage = pages.length - 1;
-    const tabs = document.querySelectorAll('.dock .navitem');
-    const navigationBar = document.querySelector('.dock md-navigation-bar');
     const titles = document.getElementById('titleTrack');
     const titleItems = titles.children;
     const motion = window.matchMedia?.('(prefers-reduced-motion: reduce)') || {};
@@ -56,8 +54,15 @@ function usePagerNavigation(initialPage, onPageChange) {
       }
       const nearest = Math.round(progress);
       if (nearest !== shown) {
+        // 界面风格可在运行时切换，底栏节点会换成另一套；每次按当前 DOM 取引用。
+        const tabs = document.querySelectorAll('.dock .navitem');
+        const hxTabs = document.querySelectorAll('.dock .hx-nav-btn');
+        const navigationBar = document.querySelector('.dock md-navigation-bar');
         tabs[shown]?.classList.remove('is-active');
         tabs[nearest]?.classList.add('is-active');
+        for (let i = 0; i < hxTabs.length; i++) {
+          hxTabs[i].setAttribute('aria-selected', i === nearest ? 'true' : 'false');
+        }
         if (navigationBar) navigationBar.activeIndex = nearest;
         shown = nearest;
       }

@@ -478,9 +478,6 @@ html[data-scrolled='1'] .topbar-bg {
 .icon-close {
   mask-image: url('./assets/icons/close.svg');
 }
-.icon-drag-handle {
-  mask-image: url('./assets/icons/drag-handle.svg');
-}
 .icon-chevron-right {
   mask-image: url('./assets/icons/chevron-right.svg');
 }
@@ -799,28 +796,43 @@ html[data-scrolled='1'] .topbar-bg {
   justify-content: space-between;
   gap: var(--space-xs) var(--space-sm);
 }
-.health-channels {
+.health-channels,
+.power-rails {
+  width: 100%;
+  border-spacing: 0;
   margin-top: var(--space-sm);
+  font-size: var(--text-body);
+  line-height: 20px;
+  font-variant-numeric: lining-nums tabular-nums;
+  color: var(--fg);
 }
-.health-channel,
-.health-channel dd {
+:is(.health-channels, .power-rails) :is(th, td) {
+  text-align: end;
+  padding-block: var(--space-sm);
+  font-weight: var(--weight-medium);
+}
+:is(.health-channels, .power-rails) th:first-child {
+  text-align: start;
+  color: var(--dim);
+  font-weight: var(--weight-regular);
+  overflow-wrap: anywhere;
+}
+:is(.health-channels, .power-rails) tr + tr > * {
+  border-top: 1px solid var(--border-soft);
+}
+.health-channel th {
+  width: 28%;
+  padding-inline-end: var(--space-sm);
+}
+.health-channel-reading {
   display: grid;
-  align-items: center;
+  grid-template-columns: minmax(0, 1fr) 10.5ch;
   gap: var(--space-sm);
-}
-.health-channel {
-  grid-template-columns: minmax(66px, 1fr) minmax(0, 2.6fr);
-  padding: var(--space-xs) 0;
-  font-size: var(--text-label);
-}
-.health-channel dt {
-  color: var(--mute);
-}
-.health-channel dd {
-  grid-template-columns: minmax(0, 1fr) minmax(64px, auto);
-  margin: 0;
+  align-items: center;
 }
 .health-channel-track {
+  width: 100%;
+  min-width: 0;
   --md-linear-progress-active-indicator-color: var(--mute);
 }
 .health-channel[data-channel='ema'] .health-channel-track {
@@ -828,6 +840,7 @@ html[data-scrolled='1'] .topbar-bg {
 }
 .health-channel-value {
   text-align: end;
+  white-space: nowrap;
   font-weight: var(--weight-semibold);
   font-variant-numeric: tabular-nums;
 }
@@ -975,9 +988,14 @@ html[data-theme='my']:not([data-black='1']) .health-evidence {
 }
 .charge-metrics {
   display: grid;
-  grid-template-columns: repeat(3, 1fr);
+  grid-auto-flow: column;
+  grid-auto-columns: minmax(0, 1fr);
   gap: var(--space-sm);
-  margin-top: 10px;
+  margin-top: var(--space-md);
+}
+.charge-metric {
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 /* label-medium 12/16；测量数值用 title-medium 16/24。 */
 .charge-metric .label {
@@ -1268,6 +1286,7 @@ html[data-theme='my']:not([data-black='1']) .health-evidence {
 /* 菜单项：M3 menu item，单行 48dp、左右 12dp、label-large；选中项用
    secondary-container / on-secondary-container，不用纯 accent 文字。 */
 .cselect-menu button {
+  position: relative;
   display: block;
   width: 100%;
   min-height: 48px;
@@ -1465,23 +1484,11 @@ html[data-theme='my']:not([data-black='1']) .health-evidence {
   font-variant-numeric: tabular-nums;
 }
 .tl-det {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(0, 1.2fr);
-  gap: 5px 12px;
-  margin: 0 12px 10px;
-  padding-top: 9px;
+  margin: 0 var(--space-md) var(--space-md);
+  padding-top: var(--space-xs);
   border-top: 1px solid var(--border-soft);
   font-size: var(--text-label);
   animation: softIn 140ms var(--motion-ease);
-}
-.tl-det .k {
-  color: var(--mute);
-}
-.tl-det .v {
-  color: var(--fg);
-  text-align: right;
-  font-variant-numeric: tabular-nums;
-  overflow-wrap: anywhere;
 }
 .tl-preview-head {
   display: flex;
@@ -1540,21 +1547,33 @@ md-dialog.sd-sheet {
   border-radius: var(--radius-sheet) var(--radius-sheet) 0 0;
 }
 .sd-toolbar {
+  position: relative;
   align-items: center;
   gap: var(--space-sm);
   padding: 20px var(--sheet-gutter-right) 12px var(--sheet-gutter-left);
   text-align: start;
 }
-.sd-grip {
-  /* 视觉高度 36px，命中区补到 48px（负外边距把增量让回给工具栏）。 */
+md-dialog .sd-grip {
+  position: absolute;
+  top: 0;
+  left: 50%;
+  transform: translateX(-50%);
+  width: 96px;
   min-height: var(--touch-target);
-  margin-block: -6px;
   display: grid;
-  place-items: center;
+  place-items: start center;
   cursor: grab;
   touch-action: none;
 }
-.sd-grip:active .icon {
+md-dialog .sd-grip::before {
+  content: '';
+  margin-top: var(--space-md);
+  width: 32px;
+  height: 4px;
+  border-radius: 2px;
+  background: var(--mute);
+}
+md-dialog .sd-grip:active::before {
   opacity: 0.6;
 }
 .sd-grip:active {
@@ -1607,17 +1626,30 @@ md-dialog.sd-sheet {
   color: var(--state-ok);
 }
 .sd-facts {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: var(--space-sm) var(--space-lg);
-  margin: var(--space-md) 0 0;
+  margin: 0;
   font-size: var(--text-body);
+  line-height: 20px;
+  overflow-wrap: anywhere;
+}
+.sd-overview .sd-facts {
+  margin-top: var(--space-sm);
+  border-top: 1px solid var(--border-soft);
+}
+.sd-facts > div {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-xs) var(--space-sm);
+  align-items: baseline;
+  padding-block: var(--space-xs);
 }
 .sd-facts dt {
   color: var(--mute);
 }
 .sd-facts dd {
-  margin: 4px 0 0;
+  margin-inline-start: auto;
+  text-align: end;
+  color: var(--fg);
+  font-weight: var(--weight-medium);
   font-variant-numeric: tabular-nums;
 }
 .sd-charts {
@@ -2021,9 +2053,6 @@ md-slider.sd-scrubber {
   .trend-grid {
     gap: var(--space-sm);
   }
-  .tl-det {
-    grid-template-columns: minmax(0, 2fr) minmax(0, 3fr);
-  }
 }
 
 /* 设置页的应用排版。 */
@@ -2166,21 +2195,43 @@ md-slider.sd-scrubber {
   flex-direction: column;
   gap: var(--space-sm);
 }
-.power-rails {
-  margin: 0;
+.power-rails thead th {
   font-size: var(--text-label);
-}
-.power-rails > div {
-  padding: var(--space-sm) 0;
-  border-bottom: 1px solid var(--border);
-}
-.power-rails dt {
-  overflow-wrap: anywhere;
-}
-.power-rails dd {
-  margin: 0;
+  background: var(--chip);
   color: var(--mute);
-  font-variant-numeric: tabular-nums;
+}
+.power-rails thead th:first-child {
+  border-radius: var(--radius-sm) 0 0 var(--radius-sm);
+}
+.power-rails thead th:last-child {
+  border-radius: 0 var(--radius-sm) var(--radius-sm) 0;
+}
+.power-rails tr > * {
+  padding-inline: var(--space-xs);
+}
+.power-rails tr > :not(:first-child) {
+  white-space: nowrap;
+  width: 1%;
+  padding-inline: var(--space-sm);
+}
+.power-rails tbody td:last-child {
+  color: var(--dim);
+  font-weight: var(--weight-regular);
+}
+.power-rails tbody th span {
+  display: block;
+  font-size: var(--text-label);
+  line-height: 16px;
+  color: var(--mute);
+  text-wrap: balance;
+}
+.power-rails tbody th[scope='row'] {
+  color: var(--fg);
+}
+@media (max-width: 360px) {
+  .power-rails tr > :not(:first-child) {
+    padding-inline: var(--space-xs);
+  }
 }
 .diag-msg {
   font-size: var(--text-label);
