@@ -47,6 +47,7 @@ function usePagerNavigation(initialPage, onPageChange) {
       const progress = readProgress();
       if (progress === lastProgress) return;
       lastProgress = progress;
+      if (!spring) navigation.indicator?.follow(progress);
       topbar.sync(progress);
       titles.style.transform = 'translate3d(' + -progress * 25 + '%,0,0)';
       for (let i = 0; i < titleItems.length; i++) {
@@ -97,6 +98,7 @@ function usePagerNavigation(initialPage, onPageChange) {
     }
 
     function animateTo(next) {
+      navigation.indicator?.select(next);
       clearSettle();
       cancelSpring();
       snap.suspend();
@@ -169,6 +171,7 @@ function usePagerNavigation(initialPage, onPageChange) {
     function interruptSpring() {
       if (!spring) return;
       cancelSpring();
+      navigation.indicator?.follow(readProgress());
       snap.restore();
       onScroll();
     }

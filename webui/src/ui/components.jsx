@@ -2,6 +2,7 @@ import { useEffect, useLayoutEffect, useRef } from 'preact/hooks';
 import { translate } from '../i18n.js';
 import { useStyle, useTr } from './context.js';
 import { Card } from './material.jsx';
+import { createNavIndicator } from './navIndicator.js';
 
 function Icon({ name, slot }) {
   return <span class={'icon icon-' + name} slot={slot} aria-hidden="true" />;
@@ -59,12 +60,14 @@ function Dock(props) {
   const dragRef = useRef(null);
   const suppressClick = useRef(false);
 
-  // 手指直接在底栏上左右拖动：实时带动横向 pager，松手平滑吸附到最近页。
+  // 玻璃底栏只预览指示器，松手提交；Material 底栏直接带动页面。
   // 触摸走 touch 事件（Android WebView 更可靠），鼠标走 pointer 事件，避免两边重复。
-  useEffect(
+  useLayoutEffect(
     function () {
       const inner = innerRef.current;
       if (!inner) return undefined;
+      const glass = inner.querySelector('.hx-nav');
+      const indicator = glass && createNavIndicator(glass, props.page);
       let clearClick = 0;
 
       function startDrag(x, id) {
@@ -72,6 +75,11 @@ function Dock(props) {
         clearTimeout(clearClick);
         suppressClick.current = false;
         dragRef.current = { id, x, moved: false };
+        if (indicator) {
+          const bounds = glass.querySelector('.navitem').getBoundingClientRect();
+          dragRef.current.bounds = bounds;
+          indicator.press(x, bounds);
+        }
       }
 
       function moveDrag(x) {
@@ -81,9 +89,13 @@ function Dock(props) {
         const dx = x - drag.x;
         if (!drag.moved) {
           if (Math.abs(dx) < 6) return false;
-          drag.startProgress = pager.startDrag();
+          if (!indicator) drag.startProgress = pager.startDrag();
           drag.moved = true;
           suppressClick.current = true;
+        }
+        if (indicator) {
+          drag.progress = indicator.press(x, drag.bounds);
+          return true;
         }
         // 一个 tab 的宽度对应一页：拖过一个 tab 的距离就翻一页，和原生的手感一致。
         drag.progress =
@@ -95,8 +107,11 @@ function Dock(props) {
       function settleDrag(cancelled) {
         const drag = dragRef.current;
         dragRef.current = null;
+        if (drag) indicator?.release();
         if (!drag?.moved) return;
-        navigation.current?.endDrag(drag.progress, cancelled);
+        if (indicator) {
+          if (!cancelled) navigation.current?.endDrag(drag.progress, false);
+        } else navigation.current?.endDrag(drag.progress, cancelled);
         clearClick = setTimeout(function () {
           suppressClick.current = false;
         }, 0);
@@ -134,7 +149,7 @@ function Dock(props) {
       }
 
       function onTouchStart(event) {
-        if (event.touches.length !== 1) return;
+        if (event.touches.length !== 1) return cancelDrag();
         startDrag(event.touches[0].clientX, 'touch');
       }
 
@@ -166,6 +181,7 @@ function Dock(props) {
       }
 
       const bar = inner.querySelector('md-navigation-bar');
+      if (indicator) navigation.indicator = indicator;
       const followPager = (event) => event.stopPropagation();
       bar?.addEventListener('navigation-tab-interaction', followPager, true);
       inner.addEventListener('pointerdown', onPointerDown);
@@ -179,6 +195,10 @@ function Dock(props) {
       inner.addEventListener('touchcancel', onTouchCancel, { passive: true });
       inner.addEventListener('click', onClickCapture, true);
       return function () {
+        indicator?.stop();
+        navigation.indicator = null;
+        dragRef.current = null;
+        suppressClick.current = false;
         bar?.removeEventListener('navigation-tab-interaction', followPager, true);
         inner.removeEventListener('pointerdown', onPointerDown);
         window.removeEventListener('pointermove', onPointerMove);
@@ -232,6 +252,7 @@ function Dock(props) {
       <div class="dock-inner" ref={innerRef}>
         {style === 'hyperos' ? (
           <div class="hx-nav" role="tablist" aria-label={t('nav_aria')}>
+            <span class="hx-nav-indicator" aria-hidden="true" />
             {items.map((item, i) => (
               <button
                 key={item.id}

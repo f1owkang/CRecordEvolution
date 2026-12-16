@@ -27,6 +27,28 @@ async function checkLayout(page, name) {
     }),
     `${name} 悬浮底栏边距和命中区域`
   );
+  const icons = await page.locator('.hx-nav-btn .icon').evaluateAll((nodes) =>
+    nodes.map((node) => {
+      const css = getComputedStyle(node);
+      const variant = css.getPropertyValue('--hx-icon').trim();
+      return css.maskImage === variant ? css.maskImage : '';
+    })
+  );
+  assert.ok(
+    new Set(icons).size === 4 && icons.every((icon) => icon.includes('data:image/svg+xml')),
+    `${name} 四个图标均为离线线框资源`
+  );
+  await page.waitForFunction(() => {
+    const indicator = document.querySelector('.hx-nav-indicator').getBoundingClientRect();
+    const active = document
+      .querySelector('.hx-nav-btn[aria-selected=true]')
+      .getBoundingClientRect();
+    return (
+      indicator.height === 48 &&
+      Math.abs(indicator.left - active.left) < 0.5 &&
+      Math.abs(indicator.right - active.right) < 0.5
+    );
+  });
   await page.screenshot({ path: join(shots, `${name}.png`), animations: 'disabled' });
 }
 
@@ -120,9 +142,57 @@ async function checkStyle(width, height, locale, colorScheme) {
     const firstTab = await page.locator('#nav_overview').boundingBox();
     const tabX = firstTab.x + firstTab.width / 2;
     const tabY = firstTab.y + firstTab.height / 2;
+    if (width === 390) {
+      const cdp = await context.newCDPSession(page);
+      const touch = (type, x, y) =>
+        cdp.send('Input.dispatchTouchEvent', {
+          type,
+          touchPoints: x == null ? [] : [{ x, y }],
+        });
+      await touch('touchStart', tabX, tabY);
+      await touch('touchMove', tabX + 3 * firstTab.width, tabY);
+      await touch('touchMove', tabX + firstTab.width, tabY);
+      await page.locator('#nav_health[data-pressed]').waitFor();
+      await page.waitForFunction(
+        () =>
+          document.querySelector('.hx-nav-indicator').getBoundingClientRect().left >
+          document.querySelector('#nav_overview').getBoundingClientRect().right - 5
+      );
+      await touch('touchCancel');
+      await page.waitForFunction(
+        () =>
+          !document.querySelector('.hx-nav[data-press]') &&
+          Math.abs(
+            document.querySelector('.hx-nav-indicator').getBoundingClientRect().left -
+              document.querySelector('#nav_overview').getBoundingClientRect().left
+          ) < 0.5
+      );
+      assert.equal(await page.locator('#app').evaluate((el) => el.scrollLeft), 0);
+      await touch('touchStart', width * 0.85, 180);
+      for (let step = 1; step <= 9; step++)
+        await touch('touchMove', width * (0.85 - step * 0.07), 180);
+      await page.waitForFunction(() => {
+        const pager = document.querySelector('#app');
+        const tab = document.querySelector('#nav_overview').getBoundingClientRect();
+        const pos = document.querySelector('.hx-nav-indicator').getBoundingClientRect().left;
+        return (
+          pager.scrollLeft > 0 &&
+          Math.abs(pos - tab.left - (tab.width * pager.scrollLeft) / pager.clientWidth) < 1
+        );
+      });
+      await touch('touchEnd');
+      await page.locator('#page_health.is-active').waitFor();
+      await visit(page, 'overview');
+      await cdp.detach();
+    }
     await page.mouse.move(tabX, tabY);
     await page.mouse.down();
     await page.mouse.move(tabX + firstTab.width, tabY, { steps: 8 });
+    await page.waitForFunction(() =>
+      document.querySelector('#nav_health').hasAttribute('data-pressed')
+    );
+    assert.equal(await page.locator('#nav_overview').getAttribute('aria-selected'), 'true');
+    assert.equal(await page.locator('#app').evaluate((el) => el.scrollLeft), 0);
     await page.mouse.up();
     await page.locator('#page_health.is-active').waitFor();
     assert.equal(await page.locator('#nav_health').getAttribute('aria-selected'), 'true');
