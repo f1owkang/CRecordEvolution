@@ -2014,8 +2014,19 @@ md-slider.sd-scrubber {
 }
 .archive-loading {
   margin-top: var(--space-sm);
-  grid-template-rows: 32px auto 20px;
+  grid-template-rows: 32px auto var(--archive-caption-height, 20px);
   align-items: center;
+}
+@media (max-width: 360px) {
+  .health-archive {
+    --archive-caption-height: 40px;
+  }
+  .health-archive-figure .health-archive-caption {
+    flex-direction: column;
+    justify-content: center;
+    min-height: var(--archive-caption-height);
+    line-height: 18px;
+  }
 }
 .skeleton-plot {
   width: calc(100% - 40px);
