@@ -65,7 +65,7 @@ func (a *app) renderOverviewJSON(now time.Time) ([]byte, error) {
 	}
 	a.finishStatsSnapshot(&data, d, full)
 	data.snap.SessionsN = rows.sessionsN
-	data.snap.Device.Model = diagGetprop("ro.product.model")
+	data.snap.Device.Model = productModel()
 	return RenderJSON(channel, d, data.snap, data.recent,
 		convSessions(rows.sessions), convRestPoints(rows.rest), convCCCT(rows.ccct),
 		convICAPeaks(rows.ica), convDischarges(rows.discharge), live,

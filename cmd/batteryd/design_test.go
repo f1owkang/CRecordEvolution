@@ -41,6 +41,9 @@ func TestPickDesignUAhIssue14(t *testing.T) {
 // 是 40%。若按小值算，阈值 20% 依然成立，但阈值取 30% 时会漏判——这正是
 // 最容易写反的地方，单独钉住判定口径。
 func TestDesignMismatchUsesLargerAsBase(t *testing.T) {
+	if designMismatch(6_500_000, 0) || designMismatch(0, 6_500_000) {
+		t.Fatal("只有一个容量来源时不应报告口径分歧")
+	}
 	if !designMismatch(4_508_000, 3_220_000) {
 		t.Fatal("4508 vs 3220（28.6% of 4508）应判为分歧")
 	}

@@ -214,7 +214,7 @@ func designMismatch(a, b int64) bool {
 	if lo > hi {
 		lo, hi = hi, lo
 	}
-	if hi <= 0 {
+	if lo <= 0 {
 		return false
 	}
 	return (hi-lo)*100 > hi*designMismatchPct

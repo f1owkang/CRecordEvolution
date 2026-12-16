@@ -103,7 +103,7 @@ func (a *app) diagInput() diagInput {
 		Channel:      channel,
 		Root:         managerDisplayName(detectManagerKind()),
 		Manufacturer: diagGetprop("ro.product.manufacturer"),
-		Model:        diagGetprop("ro.product.model"),
+		Model:        productModel(),
 		Device:       diagGetprop("ro.product.device"),
 		Android:      diagGetprop("ro.build.version.release"),
 		SDK:          diagGetprop("ro.build.version.sdk"),

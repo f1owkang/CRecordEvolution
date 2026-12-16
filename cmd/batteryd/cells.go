@@ -22,6 +22,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 )
 
 const (
@@ -96,6 +97,17 @@ func readOptionalCellNode(fs SysFS, name string) (int64, bool) {
 	return v, true
 }
 
+var productModel = sync.OnceValue(func() string { return diagGetprop("ro.product.model") })
+
+// 真我 GT7 Pro 的 6500 mAh 为两颗 3250 mAh 的等效容量，电压口径仍由节点决定。
+func (c CellInfo) withProduct(model, manufacturer string) CellInfo {
+	if c.Physical == 0 && strings.EqualFold(model, "RMX5010") && strings.EqualFold(manufacturer, "realme") {
+		c.Physical = 2
+		c.Evidence += ",physical=model"
+	}
+	return c
+}
+
 // detectCells 综合电压节点、设计容量口径与人工配置识别电池拓扑。design 传入
 // 已裁决的设计容量结果（可为零值）：sysfs 与设备树分歧说明本机是「标签容量 +
 // 单芯电荷量」的双电芯机型，可作为物理电芯数的弱证据。
@@ -164,6 +176,9 @@ func detectCells(fs SysFS, dataDir string, design DesignChoice) CellInfo {
 		}
 	}
 	info.Evidence = strings.Join(evidence, ",")
+	if info.Physical == 0 && strings.EqualFold(productModel(), "RMX5010") {
+		return info.withProduct(productModel(), diagGetprop("ro.product.manufacturer"))
+	}
 	return info
 }
 

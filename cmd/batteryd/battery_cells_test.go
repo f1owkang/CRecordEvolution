@@ -70,6 +70,17 @@ func TestIssue20PhysicalOverrideKeepsPerCellVoltage(t *testing.T) {
 	if got := detectCells(s, dataDir, design); got.Physical != 0 || got.Report != 1 {
 		t.Fatalf("没有物理电芯证据时应保留未知状态，得到 %+v", got)
 	}
+	base := detectCells(s, dataDir, design)
+	if got := base.withProduct("RMX5010", "realme"); got.DiagNote() != "cells=2/1 src=single_voltage,physical=model" {
+		t.Fatalf("RMX5010 应识别为物理双电芯并保持单芯电压，得到 %+v", got)
+	}
+	if base.withProduct("RMX5010X", "realme") != base || base.withProduct("RMX5010", "other") != base {
+		t.Fatal("其他型号或厂商不应套用 RMX5010 的物理电芯数")
+	}
+	writeFile(t, filepath.Join(dataDir, cellsFile), "1\n")
+	if got := detectCells(s, dataDir, design).withProduct("RMX5010", "realme"); got.Physical != 1 || got.Report != 1 {
+		t.Fatalf("手动指定应优先于型号，得到 %+v", got)
+	}
 	writeFile(t, filepath.Join(dataDir, cellsFile), "2\n")
 	if got := detectCells(s, dataDir, design); got.Physical != 2 || got.Report != 1 {
 		t.Fatalf("指定物理双电芯后应保留单芯电压口径，得到 %+v", got)
