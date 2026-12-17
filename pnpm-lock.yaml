@@ -24,7 +24,7 @@ importers:
         version: 7.29.7
       '@preact/preset-vite':
         specifier: 2.10.6
-        version: 2.10.6(@babel/core@7.29.7)(preact@10.29.8)(rollup@4.65.1)(vite@7.3.7)
+        version: 2.10.6(@babel/core@7.29.7)(preact@10.29.8)(rollup@4.65.1)(vite@7.3.8)
       playwright-core:
         specifier: 1.64.1
         version: 1.64.1
@@ -32,11 +32,11 @@ importers:
         specifier: 3.9.10
         version: 3.9.10
       vite:
-        specifier: 7.3.7
-        version: 7.3.7
+        specifier: 7.3.8
+        version: 7.3.8
       vitest:
         specifier: 4.1.12
-        version: 4.1.12(vite@7.3.7)
+        version: 4.1.12(vite@7.3.8)
 
 packages:
 
@@ -813,8 +813,8 @@ packages:
     peerDependencies:
       vite: 5.x || 6.x || 7.x || 8.x
 
-  vite@7.3.7:
-    resolution: {integrity: sha512-AHEzTORMbi7/7aXp7w7KZ5+DCUdSeLsJz0grY8xHpc9DHdYb0vQu6DqJfm2tOw3gDExNgPgnJTXxM6syYFHaCA==}
+  vite@7.3.8:
+    resolution: {integrity: sha512-3tTi78MAKhVk9h+YZVXMQ8POmneJuE97QUPAWtJghHzhH7BAyiqQOC2KZh1DWOsu/USB2cRXhznPByaabvYXfw==}
     engines: {node: ^20.19.0 || >=22.12.0}
     hasBin: true
     peerDependencies:
@@ -1152,19 +1152,19 @@ snapshots:
   '@napi-rs/lzma-linux-x64-gnu@1.5.1':
     optional: true
 
-  '@preact/preset-vite@2.10.6(@babel/core@7.29.7)(preact@10.29.8)(rollup@4.65.1)(vite@7.3.7)':
+  '@preact/preset-vite@2.10.6(@babel/core@7.29.7)(preact@10.29.8)(rollup@4.65.1)(vite@7.3.8)':
     dependencies:
       '@babel/core': 7.29.7
       '@babel/plugin-transform-react-jsx': 7.29.7(@babel/core@7.29.7)
       '@babel/plugin-transform-react-jsx-development': 7.29.7(@babel/core@7.29.7)
-      '@prefresh/vite': 2.4.12(preact@10.29.8)(vite@7.3.7)
+      '@prefresh/vite': 2.4.12(preact@10.29.8)(vite@7.3.8)
       '@rollup/pluginutils': 5.5.1(rollup@4.65.1)
       babel-plugin-transform-hook-names: 1.0.2(@babel/core@7.29.7)
       debug: 4.4.3
       magic-string: 0.30.21
       picocolors: 1.1.1
-      vite: 7.3.7
-      vite-prerender-plugin: 0.5.14(vite@7.3.7)
+      vite: 7.3.8
+      vite-prerender-plugin: 0.5.14(vite@7.3.8)
       zimmerframe: 1.1.5
     transitivePeerDependencies:
       - preact
@@ -1181,7 +1181,7 @@ snapshots:
 
   '@prefresh/utils@1.2.1': {}
 
-  '@prefresh/vite@2.4.12(preact@10.29.8)(vite@7.3.7)':
+  '@prefresh/vite@2.4.12(preact@10.29.8)(vite@7.3.8)':
     dependencies:
       '@babel/core': 7.29.7
       '@prefresh/babel-plugin': 0.5.4(@babel/core@7.29.7)
@@ -1189,7 +1189,7 @@ snapshots:
       '@prefresh/utils': 1.2.1
       '@rollup/pluginutils': 4.2.1
       preact: 10.29.8
-      vite: 7.3.7
+      vite: 7.3.8
     transitivePeerDependencies:
       - supports-color
 
@@ -1303,13 +1303,13 @@ snapshots:
       chai: 6.3.0
       tinyrainbow: 3.2.0
 
-  '@vitest/mocker@4.1.12(vite@7.3.7)':
+  '@vitest/mocker@4.1.12(vite@7.3.8)':
     dependencies:
       '@vitest/spy': 4.1.12
       estree-walker: 3.0.3
       magic-string: 0.30.21
     optionalDependencies:
-      vite: 7.3.7
+      vite: 7.3.8
 
   '@vitest/pretty-format@4.1.12':
     dependencies:
@@ -1585,7 +1585,7 @@ snapshots:
       escalade: 3.2.0
       picocolors: 1.1.1
 
-  vite-prerender-plugin@0.5.14(vite@7.3.7):
+  vite-prerender-plugin@0.5.14(vite@7.3.8):
     dependencies:
       kolorist: 1.8.0
       magic-string: 0.30.21
@@ -1593,9 +1593,9 @@ snapshots:
       simple-code-frame: 1.3.0
       source-map: 0.7.6
       stack-trace: 1.0.0
-      vite: 7.3.7
+      vite: 7.3.8
 
-  vite@7.3.7:
+  vite@7.3.8:
     dependencies:
       esbuild: 0.28.2
       fdir: 6.5.0(picomatch@4.0.7)
@@ -1606,10 +1606,10 @@ snapshots:
     optionalDependencies:
       fsevents: 2.3.3
 
-  vitest@4.1.12(vite@7.3.7):
+  vitest@4.1.12(vite@7.3.8):
     dependencies:
       '@vitest/expect': 4.1.12
-      '@vitest/mocker': 4.1.12(vite@7.3.7)
+      '@vitest/mocker': 4.1.12(vite@7.3.8)
       '@vitest/pretty-format': 4.1.12
       '@vitest/runner': 4.1.12
       '@vitest/snapshot': 4.1.12
@@ -1626,7 +1626,7 @@ snapshots:
       tinyexec: 1.4.0
       tinyglobby: 0.2.17
       tinyrainbow: 3.2.0
-      vite: 7.3.7
+      vite: 7.3.8
       why-is-node-running: 2.3.0
     transitivePeerDependencies:
       - msw
