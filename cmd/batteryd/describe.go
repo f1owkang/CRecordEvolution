@@ -30,13 +30,18 @@ type Design struct {
 // DeviceInfo 提供概览的设备与电池信息，以及设置页的设备适配自检结果。
 // 可选字段缺失即省略，旧前端忽略未知字段。
 type DeviceInfo struct {
-	Model             string          `json:"model,omitempty"`
-	BatteryTechnology string          `json:"battery_technology,omitempty"`
-	BatteryModel      string          `json:"battery_model,omitempty"`
-	Supply            string          `json:"supply,omitempty"`
-	CellsPhysical     int             `json:"cells_physical,omitempty"`
-	CellsReport       int             `json:"cells_report,omitempty"`
-	CellEvidence      string          `json:"cell_evidence,omitempty"`
+	Model             string `json:"model,omitempty"`
+	BatteryTechnology string `json:"battery_technology,omitempty"`
+	BatteryModel      string `json:"battery_model,omitempty"`
+	Supply            string `json:"supply,omitempty"`
+	CellsPhysical     int    `json:"cells_physical,omitempty"`
+	CellsReport       int    `json:"cells_report,omitempty"`
+	// 两项依据与自动识别结果：手动指定与自动识别分别下发，设置页据此显示
+	// 「自动识别（当前为 X）」，诊断据此判断自动识别是否有效。0=未知。
+	CellsPhysicalSrc  string          `json:"cells_physical_src,omitempty"`
+	CellsReportSrc    string          `json:"cells_report_src,omitempty"`
+	CellsPhysicalAuto int             `json:"cells_physical_auto,omitempty"`
+	CellsReportAuto   int             `json:"cells_report_auto,omitempty"`
 	CurrentUnit       string          `json:"current_unit,omitempty"`
 	CurrentScale      *float64        `json:"current_scale,omitempty"`
 	CurrentNode       string          `json:"current_node,omitempty"`

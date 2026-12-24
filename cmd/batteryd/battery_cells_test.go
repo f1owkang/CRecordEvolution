@@ -2,6 +2,7 @@ package main
 
 import (
 	"errors"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -15,33 +16,34 @@ func TestDetectCells(t *testing.T) {
 		design     DesignChoice
 		wantReport int
 		wantPhys   int
-		wantEv     string
+		wantVSrc   string
+		wantPSrc   string
 	}{
 		{
 			name:       "串联总电压 8.8V",
 			files:      map[string]string{"voltage_max": "8800000\n"},
-			wantReport: 2, wantPhys: 2, wantEv: "vmax=8800mV",
+			wantReport: 2, wantPhys: 2, wantVSrc: cellSrcVMax, wantPSrc: cellSrcSerialVoltage,
 		},
 		{
 			name:       "当前电压 8.4V",
 			files:      map[string]string{"voltage_now": "8400000\n"},
-			wantReport: 2, wantPhys: 2, wantEv: "vnow=8400mV",
+			wantReport: 2, wantPhys: 2, wantVSrc: cellSrcVNow, wantPSrc: cellSrcSerialVoltage,
 		},
 		{
 			name:       "最低电压 6.8V",
 			files:      map[string]string{"voltage_min": "6800000\n"},
-			wantReport: 2, wantPhys: 2, wantEv: "vmin=6800mV",
+			wantReport: 2, wantPhys: 2, wantVSrc: cellSrcVMin, wantPSrc: cellSrcSerialVoltage,
 		},
 		{
 			name:       "高压单电芯不误判",
 			files:      map[string]string{"voltage_now": "4500000\n", "voltage_max": "4600000\n"},
-			wantReport: 1, wantPhys: 0, wantEv: "single_voltage",
+			wantReport: 1, wantPhys: 0, wantVSrc: cellSrcSingleVoltage, wantPSrc: cellSrcUnknown,
 		},
 		{
 			name:       "单芯电压 + 设计容量口径分歧 ⇒ 物理双电芯",
 			files:      map[string]string{"voltage_now": "4200000\n"},
 			design:     DesignChoice{UAh: 3_220_000, DtbUAh: 3_220_000, SysfsUAh: 4_508_000, Mismatch: true},
-			wantReport: 1, wantPhys: 2, wantEv: "design_mismatch",
+			wantReport: 1, wantPhys: 2, wantVSrc: cellSrcSingleVoltage, wantPSrc: cellSrcDesignMismatch,
 		},
 	}
 	for _, tc := range cases {
@@ -55,8 +57,13 @@ func TestDetectCells(t *testing.T) {
 			if got.Report != tc.wantReport || got.Physical != tc.wantPhys {
 				t.Fatalf("detectCells = %+v, want report=%d physical=%d", got, tc.wantReport, tc.wantPhys)
 			}
-			if !strings.Contains(got.Evidence, tc.wantEv) {
-				t.Fatalf("evidence = %q, want 包含 %q", got.Evidence, tc.wantEv)
+			if got.VoltageSrc != tc.wantVSrc || got.PhysicalSrc != tc.wantPSrc {
+				t.Fatalf("依据 = %q/%q, want %q/%q",
+					got.VoltageSrc, got.PhysicalSrc, tc.wantVSrc, tc.wantPSrc)
+			}
+			// 无人工覆盖时自动识别结果与生效值一致。
+			if got.AutoReport != got.Report || got.AutoPhysical != got.Physical {
+				t.Fatalf("自动识别应等于生效值, got %+v", got)
 			}
 		})
 	}
@@ -71,7 +78,7 @@ func TestIssue20PhysicalOverrideKeepsPerCellVoltage(t *testing.T) {
 		t.Fatalf("没有物理电芯证据时应保留未知状态，得到 %+v", got)
 	}
 	base := detectCells(s, dataDir, design)
-	if got := base.withProduct("RMX5010", "realme"); got.DiagNote() != "cells=2/1 src=single_voltage,physical=model" {
+	if got := base.withProduct("RMX5010", "realme"); got.DiagNote() != "cells=2/1 physical_src=model voltage_src=single_voltage" {
 		t.Fatalf("RMX5010 应识别为物理双电芯并保持单芯电压，得到 %+v", got)
 	}
 	if base.withProduct("RMX5010X", "realme") != base || base.withProduct("RMX5010", "other") != base {
@@ -82,8 +89,13 @@ func TestIssue20PhysicalOverrideKeepsPerCellVoltage(t *testing.T) {
 		t.Fatalf("手动指定应优先于型号，得到 %+v", got)
 	}
 	writeFile(t, filepath.Join(dataDir, cellsFile), "2\n")
-	if got := detectCells(s, dataDir, design); got.Physical != 2 || got.Report != 1 {
+	got := detectCells(s, dataDir, design)
+	if got.Physical != 2 || got.Report != 1 {
 		t.Fatalf("指定物理双电芯后应保留单芯电压口径，得到 %+v", got)
+	}
+	// 手动值与自动识别结果分别记录：自动识别仍是无证据的未知。
+	if got.PhysicalSrc != cellSrcManual || got.AutoPhysical != 0 || got.AutoReport != 1 {
+		t.Fatalf("手动指定与自动识别应分别记录，得到 %+v", got)
 	}
 }
 
@@ -101,8 +113,12 @@ func TestDetectCellsManualOverrides(t *testing.T) {
 	if got.Report != 1 || got.Physical != 2 {
 		t.Fatalf("人工覆盖 = %+v, want report=1 physical=2", got)
 	}
-	if !strings.Contains(got.Evidence, "voltage=manual") || !strings.Contains(got.Evidence, "physical=manual") {
-		t.Fatalf("evidence 应标记 manual, got %q", got.Evidence)
+	if got.VoltageSrc != cellSrcManual || got.PhysicalSrc != cellSrcManual {
+		t.Fatalf("两项依据都应标记 manual, got %q/%q", got.VoltageSrc, got.PhysicalSrc)
+	}
+	// 自动识别结果保留节点证据：8.4V ⇒ 串联口径，物理电芯按自动口径推导为 2。
+	if got.AutoReport != 2 || got.AutoPhysical != 2 {
+		t.Fatalf("自动识别结果应保留节点证据, got %+v", got)
 	}
 
 	// 非法值按未配置处理（不能让任意字符串影响计算）。
@@ -112,13 +128,90 @@ func TestDetectCellsManualOverrides(t *testing.T) {
 	}
 }
 
+// 人工改写电压口径后，物理电芯按新口径重新推导（优先级：口径 > 设计分歧 > 机型）。
+func TestDetectCellsVoltageOverrideRederivesPhysical(t *testing.T) {
+	s := newTestSysFS(t)
+	writeFile(t, filepath.Join(s.Base, "battery", "voltage_now"), "8400000\n")
+	dataDir := t.TempDir()
+	writeFile(t, filepath.Join(dataDir, voltageCellsFile), "1\n")
+	got := detectCells(s, dataDir, DesignChoice{})
+	if got.Report != 1 || got.Physical != 0 || got.PhysicalSrc != cellSrcUnknown {
+		t.Fatalf("口径改为单芯后物理电芯应回到未知, got %+v", got)
+	}
+	if got.AutoReport != 2 || got.AutoPhysical != 2 {
+		t.Fatalf("自动识别结果不应受人工覆盖影响, got %+v", got)
+	}
+}
+
 func TestCellInfoDiagNote(t *testing.T) {
-	if note := (CellInfo{Report: 1}).DiagNote(); note != "cells=?/1" {
+	if note := (CellInfo{Report: 1}).DiagNote(); note != "cells=?/1 physical_src=unknown voltage_src=unknown" {
 		t.Fatalf("未知物理电芯应显示 ?, got %q", note)
 	}
-	note := (CellInfo{Physical: 2, Report: 1, Evidence: "design_mismatch"}).DiagNote()
-	if !strings.Contains(note, "cells=2/1") || !strings.Contains(note, "src=design_mismatch") {
+	note := CellInfo{
+		Physical: 2, Report: 1,
+		PhysicalSrc: cellSrcDesignMismatch, VoltageSrc: cellSrcSingleVoltage,
+	}.DiagNote()
+	if note != "cells=2/1 physical_src=design_mismatch voltage_src=single_voltage" {
 		t.Fatalf("diag 描述不符: %q", note)
+	}
+	manual := CellInfo{
+		Physical: 2, Report: 1,
+		PhysicalSrc: cellSrcManual, VoltageSrc: cellSrcSingleVoltage, AutoReport: 1,
+	}.DiagNote()
+	if manual != "cells=2/1 physical_src=manual voltage_src=single_voltage physical_auto=? voltage_auto=1" {
+		t.Fatalf("手动指定时应附带自动识别结果: %q", manual)
+	}
+}
+
+// 清除目标：物理电芯与电压口径必须能分别恢复自动识别。
+func TestCellsClearTargets(t *testing.T) {
+	for target, want := range map[string][]string{
+		"all":      {cellsFile, voltageCellsFile},
+		"physical": {cellsFile},
+		"voltage":  {voltageCellsFile},
+	} {
+		got, err := cellsClearTargets(target)
+		if err != nil || len(got) != len(want) || got[0] != want[0] {
+			t.Fatalf("cellsClearTargets(%q) = (%v, %v), want %v", target, got, err, want)
+		}
+	}
+	if _, err := cellsClearTargets("both"); err == nil {
+		t.Fatal("未知清除目标应报错")
+	}
+}
+
+func TestClearCellOverridesKeepsOther(t *testing.T) {
+	dir := t.TempDir()
+	writeFile(t, filepath.Join(dir, cellsFile), "2\n")
+	writeFile(t, filepath.Join(dir, voltageCellsFile), "1\n")
+
+	names, err := cellsClearTargets("physical")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := clearCellOverrides(dir, names); err != nil {
+		t.Fatalf("清除物理电芯覆盖失败: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, cellsFile)); !os.IsNotExist(err) {
+		t.Fatalf("data/cells 应被删除, stat err=%v", err)
+	}
+	if v, ok := readCellOverride(dir, voltageCellsFile); !ok || v != 1 {
+		t.Fatalf("电压口径覆盖应保留, got (%d, %v)", v, ok)
+	}
+	// 重复清除不报错（文件本就不存在）。
+	if err := clearCellOverrides(dir, names); err != nil {
+		t.Fatalf("重复清除应视为成功: %v", err)
+	}
+
+	names, err = cellsClearTargets("voltage")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := clearCellOverrides(dir, names); err != nil {
+		t.Fatalf("清除电压口径覆盖失败: %v", err)
+	}
+	if _, ok := readCellOverride(dir, voltageCellsFile); ok {
+		t.Fatal("data/voltage_cells 应被删除")
 	}
 }
 
@@ -126,14 +219,20 @@ func TestCellInfoDiagNote(t *testing.T) {
 func TestLogCellInfoOnceDedupes(t *testing.T) {
 	st := openTestStore(t, filepath.Join(t.TempDir(), "battery.db"))
 	defer st.Close()
-	info := CellInfo{Physical: 2, Report: 2, Evidence: "vmax=8800mV"}
+	info := CellInfo{
+		Physical: 2, Report: 2,
+		PhysicalSrc: cellSrcSerialVoltage, VoltageSrc: cellSrcVMax, VoltageNote: "vmax=8800mV",
+	}
 	for i := 0; i < 3; i++ {
 		logCellInfoOnce(st, info, "/sys/class/power_supply/battery")
 	}
 	if n := countRows(t, st, "events"); n != 1 {
 		t.Fatalf("结果不变应只记一条事件, got %d", n)
 	}
-	logCellInfoOnce(st, CellInfo{Physical: 1, Report: 1, Evidence: "single_voltage"}, "/sys/class/power_supply/battery")
+	logCellInfoOnce(st, CellInfo{
+		Physical: 1, Report: 1,
+		PhysicalSrc: cellSrcUnknown, VoltageSrc: cellSrcSingleVoltage,
+	}, "/sys/class/power_supply/battery")
 	if n := countRows(t, st, "events"); n != 2 {
 		t.Fatalf("识别结果变化应补记事件, got %d", n)
 	}

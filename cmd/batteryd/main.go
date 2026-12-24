@@ -169,10 +169,10 @@ type app struct {
 	// designInfo 记录可信设计容量的来源与裁决明细（issue #14），仅 diag 输出。
 	designInfo DesignChoice
 	// cellCount 是电压上报口径的串联倍数（1/2），用于 CCCT/ICA 电压窗、尾段
-	// 压降与 ML 归一化；cellPhysical 是物理电芯数（0=未知），只作展示/诊断。
-	cellCount    int
-	cellPhysical int
-	cellEvidence string
+	// 压降与 ML 归一化；cells 是完整的拓扑识别结果（物理电芯数、两项依据与
+	// 自动识别结果），只作展示/诊断。
+	cellCount int
+	cells     CellInfo
 
 	nodePaths    map[string]string
 	lastPruneDay int64
@@ -337,17 +337,16 @@ func newAppMode(mode openMode) (*app, error) {
 	propPath := filepath.Join(moddir, "module.prop")
 	version, _ := readModuleVersion(propPath)
 	return &app{
-		moddir:       moddir,
-		propPath:     propPath,
-		version:      version,
-		fs:           fs,
-		st:           st,
-		est:          est,
-		designUAh:    designUAh,
-		designInfo:   design,
-		cellCount:    cellCount,
-		cellPhysical: cells.Physical,
-		cellEvidence: cells.Evidence,
+		moddir:     moddir,
+		propPath:   propPath,
+		version:    version,
+		fs:         fs,
+		st:         st,
+		est:        est,
+		designUAh:  designUAh,
+		designInfo: design,
+		cellCount:  cellCount,
+		cells:      cells,
 	}, nil
 }
 
@@ -361,9 +360,9 @@ func (a *app) redetectCellCount(p *Pipeline) {
 		p.setFullUAh(full)
 	}
 	cells := detectCells(a.fs, filepath.Join(a.moddir, "data"), a.designInfo)
-	prev := CellInfo{Physical: a.cellPhysical, Report: a.cellCount, Evidence: a.cellEvidence}
+	prev := a.cells
 	if cells.String() != prev.String() {
-		a.cellPhysical, a.cellEvidence = cells.Physical, cells.Evidence
+		a.cells = cells
 		logCellInfoOnce(a.st, cells, a.fs.BatterySupply())
 		a.appendLog("[电芯] 拓扑 %s→%s", prev.String(), cells.String())
 	}
@@ -491,11 +490,14 @@ func (a *app) nodePath(name string) (string, error) {
 // 原始读数交叉判断；任何字段读不到都按缺失省略，不阻塞 JSON。
 func (a *app) deviceInfo(fullUAh int64, d Design, calib *CalibInfo) *DeviceInfo {
 	dev := &DeviceInfo{
-		CellsPhysical:  a.cellPhysical,
-		CellsReport:    a.cellCount,
-		CellEvidence:   a.cellEvidence,
-		DesignSource:   a.designInfo.Source,
-		DesignMismatch: a.designInfo.Mismatch,
+		CellsPhysical:     a.cells.Physical,
+		CellsReport:       a.cellCount,
+		CellsPhysicalSrc:  a.cells.PhysicalSrc,
+		CellsReportSrc:    a.cells.VoltageSrc,
+		CellsPhysicalAuto: a.cells.AutoPhysical,
+		CellsReportAuto:   a.cells.AutoReport,
+		DesignSource:      a.designInfo.Source,
+		DesignMismatch:    a.designInfo.Mismatch,
 	}
 	if supply := a.fs.BatterySupply(); supply != "" {
 		dev.Supply = filepath.Base(supply)

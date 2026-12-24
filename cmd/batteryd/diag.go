@@ -110,7 +110,7 @@ func (a *app) diagInput() diagInput {
 		ABI:          diagGetprop("ro.product.cpu.abi"),
 		Design:       d,
 		DesignNote:   a.designInfo.DiagNote(),
-		Cells:        CellInfo{Physical: a.cellPhysical, Report: a.cellCount, Evidence: a.cellEvidence},
+		Cells:        a.cells,
 		Supply:       a.fs.BatterySupply(),
 		Battery:      batteryProfileSummary(a.st, time.Now().Unix()),
 		Snap:         snap,
