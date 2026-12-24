@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'preact/hooks';
+import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
 import { useStyle, useTr } from '../ui/index.js';
 import { Icon } from '../ui/components.jsx';
 import { Card, IconButton } from '../ui/material.jsx';
@@ -10,18 +10,41 @@ import {
   seriesValue,
   sessionChartRows,
   sessionDetailSeries,
-  sessionDetailChart,
+  sessionTrackChart,
+  sessionTrackTicks,
+  trackCursorPct,
   sessionScreenDomain,
   sessionScreenSegments,
   sessionScreenTotals,
 } from './sessionDetailModel.js';
 import { SessionFacts, toTimelineRow } from './timeline.jsx';
 
-function SessionScreen({ summary, timeDomain, selectedTs, t }) {
+// 屏幕状态条带：与曲线共用时间窗，放在吸顶检查器里，滚动时仍能看到当前时刻的
+// 屏幕状态；未覆盖段用斜纹，游标跟随选中采样点。
+function SessionScreenStrip({ summary, timeDomain, selectedTs }) {
+  const segments = useMemo(() => sessionScreenSegments(summary, timeDomain), [summary, timeDomain]);
+  if (!segments.length) return null;
+  const selectedPct = ((selectedTs - timeDomain.min) / (timeDomain.max - timeDomain.min)) * 100;
+  return (
+    <div class="sd-screen-strip" aria-hidden="true">
+      {segments.map(({ state, width }, index) => (
+        <span key={index} class={'sd-screen-seg ' + state} style={{ width: width + '%' }} />
+      ))}
+      {selectedTs != null && (
+        <span
+          class="sd-screen-cursor"
+          style={{ left: Math.max(0, Math.min(100, selectedPct)) + '%' }}
+        />
+      )}
+    </div>
+  );
+}
+
+// 屏幕专题：各状态采样时长与电池侧能量。条带本身在检查器里，这里只放汇总。
+function SessionScreen({ summary, timeDomain, t }) {
   const segments = useMemo(() => sessionScreenSegments(summary, timeDomain), [summary, timeDomain]);
   const totals = useMemo(() => sessionScreenTotals(summary), [summary]);
   if (!segments.length) return null;
-  const selectedPct = ((selectedTs - timeDomain.min) / (timeDomain.max - timeDomain.min)) * 100;
   const durations = totals
     .map(({ state, secs }) => t('sd_screen_' + state) + ' ' + fmtScreenDuration(secs, t))
     .join(' · ');
@@ -34,17 +57,6 @@ function SessionScreen({ summary, timeDomain, selectedTs, t }) {
   return (
     <Card class="sd-screen-panel" aria-label={t('sd_screen_section')}>
       <h3>{t('sd_screen_section')}</h3>
-      <div class="sd-screen-strip" aria-hidden="true">
-        {segments.map(({ state, width }, index) => (
-          <span key={index} class={'sd-screen-seg ' + state} style={{ width: width + '%' }} />
-        ))}
-        {selectedTs != null && (
-          <span
-            class="sd-screen-cursor"
-            style={{ left: Math.max(0, Math.min(100, selectedPct)) + '%' }}
-          />
-        )}
-      </div>
       {durations && <div class="sd-screen-summary">{durations}</div>}
       {energy && (
         <>
@@ -61,8 +73,6 @@ function SessionScreen({ summary, timeDomain, selectedTs, t }) {
 function SessionCharts({ samples, screenSummary, screenDomain, lang, t }) {
   const style = useStyle();
   const [index, setIndex] = useState(samples.length - 1);
-  const [chartWidth, setChartWidth] = useState(0);
-  const chartsRef = useRef(null);
   const selected = samples[index] || samples[samples.length - 1];
   const time = fmtTs(lang, selected.ts, true);
   const screenText =
@@ -75,19 +85,12 @@ function SessionCharts({ samples, screenSummary, screenDomain, lang, t }) {
           : t('sd_screen_unknown');
   // 同一横轴包含会话首尾的缺口。旧 JSON 的时间轴仍按首末采样点确定。
   const timeDomain = screenDomain || { min: samples[0].ts, max: samples[samples.length - 1].ts };
+  const midTs = Math.round((timeDomain.min + timeDomain.max) / 2);
   const series = useMemo(() => sessionDetailSeries(samples), [samples]);
   const fillRatio = samples.length > 1 ? index / (samples.length - 1) : 0;
-  useLayoutEffect(() => {
-    const chart = chartsRef.current.querySelector('.sd-chart .chart');
-    if (!chart) return;
-    const measure = () => setChartWidth(chart.getBoundingClientRect().width);
-    measure();
-    const observer = new ResizeObserver(measure);
-    observer.observe(chart);
-    return () => observer.disconnect();
-  }, [series]);
+  const cursorPct = trackCursorPct(selected.ts, timeDomain);
   return (
-    <div class="sd-charts" ref={chartsRef}>
+    <div class="sd-charts">
       <p class="sd-chart-hint">
         {t('sd_chart_hint')}
         {samples.some((sample) => sample.guide_before === true) && ` ${t('sd_gap_guide')}`}
@@ -122,6 +125,11 @@ function SessionCharts({ samples, screenSummary, screenDomain, lang, t }) {
               />
             ))}
         </label>
+        <SessionScreenStrip
+          summary={screenSummary}
+          timeDomain={timeDomain}
+          selectedTs={selected.ts}
+        />
         <div class="sd-inspector-meta">
           <span class="sd-screen">
             {t('sd_screen')} · {screenText}
@@ -131,50 +139,68 @@ function SessionCharts({ samples, screenSummary, screenDomain, lang, t }) {
           </span>
         </div>
       </div>
-      {timeDomain.max > timeDomain.min && (
-        <div class="sd-time-range">
-          <span aria-label={screenDomain ? undefined : t('sd_range_start')}>
-            {fmtTs(lang, timeDomain.min, true)}
-          </span>
-          <span aria-label={screenDomain ? undefined : t('sd_range_end')}>
-            {fmtTs(lang, timeDomain.max, true)}
-          </span>
+      {/* 五条轨道叠在一张卡里：共用时间横轴与一条十字线，读数在各自轨道标题行。 */}
+      <Card class="sd-tracks-card">
+        <div class="sd-tracks">
+          {series.map((config) => {
+            if (!config.points.length) return null;
+            const ticks = sessionTrackTicks(samples, config);
+            const pointIndex = config.points.findIndex((point) => point.x === Number(selected.ts));
+            const point = config.points[pointIndex];
+            function selectPoint(next) {
+              const target = config.points[next];
+              if (target) setIndex(samples.findIndex((sample) => sample.ts === target.x));
+            }
+            return (
+              <div class="sd-track" key={config.field} data-series={config.field}>
+                <div class="sd-track-head">
+                  <h3>{t(config.label)}</h3>
+                  <span class="sd-last">{seriesValue(point, config, t)}</span>
+                </div>
+                <div class="sd-track-body">
+                  <div class="sd-track-scale" aria-hidden="true">
+                    {ticks.map((tick) => (
+                      <span key={tick.value} style={{ top: tick.top + '%' }}>
+                        {tick.text}
+                      </span>
+                    ))}
+                  </div>
+                  <div class="sd-track-plot">
+                    <ChartSurface
+                      className="chart"
+                      html={sessionTrackChart(samples, config, pointIndex, timeDomain)}
+                      count={config.points.length}
+                      scrubbable={config.points.length > 1}
+                      onSelect={selectPoint}
+                      onScrub={selectPoint}
+                      selected={pointIndex >= 0 ? pointIndex : null}
+                      label={t('chart_controls', { name: t(config.label) })}
+                    />
+                    <span
+                      class="sd-crosshair"
+                      aria-hidden="true"
+                      style={{ left: cursorPct + '%' }}
+                    />
+                  </div>
+                </div>
+                {config.note ? <div class="sd-note">{t(config.note)}</div> : null}
+              </div>
+            );
+          })}
         </div>
-      )}
-      {series.map((config) => {
-        if (!config.points.length) return null;
-        const pointIndex = config.points.findIndex((point) => point.x === Number(selected.ts));
-        const point = config.points[pointIndex];
-        function selectPoint(next) {
-          const target = config.points[next];
-          if (target) setIndex(samples.findIndex((sample) => sample.ts === target.x));
-        }
-        return (
-          <Card class="sd-chart" key={config.field} data-series={config.field}>
-            <div class="sd-chart-head">
-              <h3>{t(config.label)}</h3>
-              <span class="sd-last">{seriesValue(point, config, t)}</span>
-            </div>
-            <ChartSurface
-              className="chart"
-              html={sessionDetailChart(samples, config, pointIndex, timeDomain, chartWidth)}
-              count={config.points.length}
-              scrubbable={config.points.length > 1}
-              onSelect={selectPoint}
-              onScrub={selectPoint}
-              selected={pointIndex >= 0 ? pointIndex : null}
-              label={t('chart_controls', { name: t(config.label) })}
-            />
-            {config.note ? <div class="sd-note">{t(config.note)}</div> : null}
-          </Card>
-        );
-      })}
-      <SessionScreen
-        summary={screenSummary}
-        timeDomain={timeDomain}
-        selectedTs={selected.ts}
-        t={t}
-      />
+        {timeDomain.max > timeDomain.min && (
+          <div class="sd-time-range">
+            <span aria-label={screenDomain ? undefined : t('sd_range_start')}>
+              {fmtTs(lang, timeDomain.min, true)}
+            </span>
+            <span class="sd-time-mid">{fmtTs(lang, midTs, true)}</span>
+            <span aria-label={screenDomain ? undefined : t('sd_range_end')}>
+              {fmtTs(lang, timeDomain.max, true)}
+            </span>
+          </div>
+        )}
+      </Card>
+      <SessionScreen summary={screenSummary} timeDomain={timeDomain} t={t} />
     </div>
   );
 }

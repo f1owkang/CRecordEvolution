@@ -213,7 +213,13 @@ async function checkStyle(width, height, locale, colorScheme) {
     await sheet.waitFor();
     const bounds = await sheet.boundingBox();
     assert.ok(bounds.width <= 640 && Math.abs(bounds.x + bounds.width / 2 - width / 2) < 2);
-    assert.equal(await sheet.locator('.sd-chart').count(), 5);
+    assert.equal(await sheet.locator('.sd-track').count(), 5);
+    assert.equal(
+      await sheet.locator('.sd-track[data-series="power_w"] .sd-track-scale span').count(),
+      3
+    );
+    assert.equal(await sheet.locator('.sd-crosshair').count(), 5);
+    assert.equal(await sheet.locator('.sd-inspector .sd-screen-strip').count(), 1);
     const slider = sheet.locator('input[type=range]');
     await slider.press('Home');
     const start = await slider.inputValue();

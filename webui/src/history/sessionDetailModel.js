@@ -1,4 +1,4 @@
-import { ascByTs, pickPairs, svgTsLine } from '../charts.js';
+import { ascByTs, pickPairs, svgTrack } from '../charts.js';
 import { fmtFix, fmtInt } from '../core.js';
 
 const SESSION_SERIES = [
@@ -118,20 +118,53 @@ function sessionDetailSeries(rows) {
   }));
 }
 
-function sessionDetailChart(rows, config, selected, domain, renderedWidth) {
-  return svgTsLine(
+// 多轨图的轨道画布：与趋势大图同一 viewBox 宽度，轨道更矮，五条轨道叠在一张卡里
+// 仍能一屏看到三条以上。
+const TRACK_VIEW_W = 600;
+const TRACK_VIEW_H = 120;
+
+// 轨道刻度：量程与 svgTrack 的网格线一致（含参考值），同时给出显示文本与纵向位置
+// （百分比，与网格线对齐）。图内不写文字，刻度由轨道左侧刻度列渲染，十字线不会压住它。
+function sessionTrackTicks(rows, config) {
+  const points = pickPairs(rows, 'ts', config.field);
+  if (!points.length) return [];
+  const ys = points.map((point) => point.y);
+  if (typeof config.ref === 'number' && isFinite(config.ref)) ys.push(config.ref);
+  const min = Math.min(...ys);
+  const max = Math.max(...ys);
+  const values = max > min ? [max, (min + max) / 2, min] : [max];
+  return values.map((value) => ({
+    value: value,
+    text: trackTickText(value, config),
+    top: (1 - (0.05 + (max > min ? (value - min) / (max - min) : 0.5) * 0.9)) * 100,
+  }));
+}
+
+function trackTickText(value, config) {
+  const scaled = value / config.divisor;
+  return config.digits === 0 ? fmtInt(scaled) : fmtFix(scaled, config.digits);
+}
+
+function sessionTrackChart(rows, config, selected, domain) {
+  return svgTrack(
     rows,
-    600,
-    150,
+    TRACK_VIEW_W,
+    TRACK_VIEW_H,
     config.color,
     config.field,
     config.ref,
     selected,
     domain,
-    false,
-    false,
-    renderedWidth
+    sessionTrackTicks(rows, config).map((tick) => tick.value)
   );
+}
+
+// 多轨图共用游标的横向位置（百分比）：与 charts.js 的 spanPad(normPt) 同一映射，
+// 各轨道横轴一致，外层只需画一条线。
+function trackCursorPct(ts, domain) {
+  if (!domain || !(domain.max > domain.min)) return 50;
+  const p = Math.min(1, Math.max(0, (Number(ts) - domain.min) / (domain.max - domain.min)));
+  return (0.05 + p * 0.9) * 100;
 }
 
 // 序列读数统一走这里：SOC 用整数，电流/电压/功率保留各自小数位。
@@ -156,7 +189,9 @@ export {
   SESSION_SERIES,
   sessionChartRows,
   sessionDetailSeries,
-  sessionDetailChart,
+  sessionTrackChart,
+  sessionTrackTicks,
+  trackCursorPct,
   sessionScreenDomain,
   sessionScreenSegments,
   sessionScreenTotals,

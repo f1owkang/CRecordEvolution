@@ -542,6 +542,38 @@ function svgBars(data, w, h, color, sel, dimColor) {
   return svgOpen(w, h) + chartBase(w, h) + rects + hits + '</svg>';
 }
 
+// 折线分段：缺值、gaps_before 与 guide_before 同时分段，返回 path/guides/area/dots。
+// svgTsLine 与 svgTrack 共用，保证两条渲染路径的缺口口径一致。
+function tsSeriesPaths(rows, raw, pts, key, w, h, color, wantArea) {
+  let path = '',
+    guides = '',
+    area = '',
+    dots = '',
+    run = [];
+  function finishRun() {
+    if (!run.length) return;
+    const segment = smoothPath(run, w, h);
+    path += segment;
+    if (wantArea && segment) area += lineArea(segment, run, w, h, color);
+    if (!wantArea && !segment) dots += dotEl(run[0].x * w, (1 - run[0].y) * h, color);
+    run = [];
+  }
+  let index = 0;
+  for (const row of rows) {
+    const hasValue = raw[index]?.row === row;
+    const gap = Array.isArray(row.gaps_before) && row.gaps_before.includes(key);
+    if (hasValue && !gap && row.guide_before === true && run.length) {
+      const left = run.at(-1);
+      const right = pts[index];
+      guides += `M${(left.x * w).toFixed(1)},${((1 - left.y) * h).toFixed(1)}L${(right.x * w).toFixed(1)},${((1 - right.y) * h).toFixed(1)}`;
+    }
+    if (!hasValue || gap || row.guide_before === true) finishRun();
+    if (hasValue) run.push(pts[index++]);
+  }
+  finishRun();
+  return { path: path, guides: guides, area: area, dots: dots };
+}
+
 // ts→key 通用曲线：自动 min/max 归一化；refY 有效时纳入取值范围并以虚线画出参考线；
 // domain 给出时强制使用同一时间横轴（会话详情的统一时间轴：某条序列缺采样点时，
 // 游标仍与其它图对齐）；仅 1 点渲染单点（含参考线）。
@@ -570,32 +602,11 @@ function svgTsLine(data, w, h, color, key, refY, sel, domain, compact, noAxis, r
     return { x: spanPad(normPt(p.x, tx.min, tx.max)), y: spanPad(normPt(p.y, ty.min, ty.max)) };
   }
   const pts = raw.map(toXY);
-  let path = '',
-    guides = '',
-    area = '',
-    dots = '',
-    run = [];
-  function finishRun() {
-    if (!run.length) return;
-    const segment = smoothPath(run, w, h);
-    path += segment;
-    if (!compact && segment) area += lineArea(segment, run, w, h, color);
-    if (compact && !segment) dots += dotEl(run[0].x * w, (1 - run[0].y) * h, color);
-    run = [];
-  }
-  let index = 0;
-  for (const row of rows) {
-    const hasValue = raw[index]?.row === row;
-    const gap = Array.isArray(row.gaps_before) && row.gaps_before.includes(key);
-    if (hasValue && !gap && row.guide_before === true && run.length) {
-      const left = run.at(-1);
-      const right = pts[index];
-      guides += `M${(left.x * w).toFixed(1)},${((1 - left.y) * h).toFixed(1)}L${(right.x * w).toFixed(1)},${((1 - right.y) * h).toFixed(1)}`;
-    }
-    if (!hasValue || gap || row.guide_before === true) finishRun();
-    if (hasValue) run.push(pts[index++]);
-  }
-  finishRun();
+  const series = tsSeriesPaths(rows, raw, pts, key, w, h, color, !compact);
+  const path = series.path,
+    guides = series.guides,
+    area = series.area,
+    dots = series.dots;
   const stroke = path
     ? `<path d="${path}" fill="none" style="stroke:${color}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>`
     : '';
@@ -679,4 +690,81 @@ function svgTsLine(data, w, h, color, key, refY, sel, domain, compact, noAxis, r
   );
 }
 
-export { pickPairs, ascByTs, svgLine, svgScatter, svgEvidence, svgBars, svgTsLine };
+// 多轨图的一行轨道：与 svgTsLine 共用同一时间横轴映射（spanPad(normPt)），纵向按
+// ticks（量程上限/中值/下限，缺省按数据自动算）画水平网格线。图内不写文字：刻度
+// 由调用方放在轨道左侧的刻度列里，垂直游标也由调用方按同一映射画在轨道上，
+// 这样游标不会压住刻度文字。这里只保留折线、命中圈与选中点高亮。
+function svgTrack(data, w, h, color, key, refY, sel, domain, ticks) {
+  const rows = (Array.isArray(data) ? data : [])
+    .filter((row) => row?.ts != null && row.ts !== '' && Number.isFinite(Number(row.ts)))
+    .sort((a, b) => Number(a.ts) - Number(b.ts));
+  const raw = pickPairs(rows, 'ts', key);
+  if (!raw.length) return '';
+  const tx =
+    domain && isFinite(domain.min) && isFinite(domain.max) && domain.max >= domain.min
+      ? { min: Number(domain.min), max: Number(domain.max) }
+      : minMax(
+          raw.map(function (p) {
+            return p.x;
+          })
+        );
+  const ys = raw.map(function (p) {
+    return p.y;
+  });
+  const hasRef = typeof refY === 'number' && isFinite(refY);
+  if (hasRef) ys.push(refY);
+  const ty = minMax(ys);
+  function toXY(p) {
+    return { x: spanPad(normPt(p.x, tx.min, tx.max)), y: spanPad(normPt(p.y, ty.min, ty.max)) };
+  }
+  const pts = raw.map(toXY);
+  const series = tsSeriesPaths(rows, raw, pts, key, w, h, color, false);
+  const stroke = series.path
+    ? `<path d="${series.path}" fill="none" style="stroke:${color}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>`
+    : '';
+  const guideStroke = series.guides
+    ? `<path class="ts-guide" d="${series.guides}" fill="none" style="stroke:${color}" stroke-width="2" stroke-dasharray="4 3"/>`
+    : '';
+  const gridTicks =
+    Array.isArray(ticks) && ticks.length
+      ? ticks
+      : ty.max > ty.min
+        ? [ty.max, (ty.min + ty.max) / 2, ty.min]
+        : [ty.max];
+  let grid = '';
+  for (const value of gridTicks) {
+    const y = (1 - toXY({ x: 0, y: value }).y) * h;
+    grid += `<line class="ts-grid" x1="0" y1="${y.toFixed(1)}" x2="${w}" y2="${y.toFixed(1)}"/>`;
+  }
+  const si = selIndex(sel, raw.length);
+  let marks = '',
+    ring = '';
+  for (let i = 0; i < raw.length; i++) {
+    const p = toXY(raw[i]);
+    const cx = (p.x * w).toFixed(1),
+      cy = ((1 - p.y) * h).toFixed(1);
+    if (i === si) {
+      ring = selRing(cx, cy, w, h);
+      marks +=
+        '<circle class="ts-dot" cx="' +
+        cx +
+        '" cy="' +
+        cy +
+        '" r="3" style="fill:' +
+        color +
+        '" pointer-events="none"/>';
+    }
+    marks +=
+      '<circle class="pt" data-i="' +
+      i +
+      '" cx="' +
+      cx +
+      '" cy="' +
+      cy +
+      '" r="12" fill="transparent"/>';
+  }
+  // 孤立点（缺测两侧的单点）没有折线可画，单独画点，避免数据在轨道上消失。
+  return svgOpen(w, h) + grid + stroke + guideStroke + series.dots + marks + ring + '</svg>';
+}
+
+export { pickPairs, ascByTs, svgLine, svgScatter, svgEvidence, svgBars, svgTsLine, svgTrack };

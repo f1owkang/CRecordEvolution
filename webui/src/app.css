@@ -1602,7 +1602,7 @@ md-dialog .sd-grip:active::before {
   padding-top: var(--space-md);
 }
 .sd-overview,
-.sd-chart,
+.sd-tracks-card,
 .sd-screen-panel {
   padding: var(--space-md);
 }
@@ -1671,8 +1671,7 @@ md-dialog .sd-grip:active::before {
   background: var(--sheet-surface);
 }
 .sd-timeline,
-.sd-inspector-meta,
-.sd-time-range {
+.sd-inspector-meta {
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;
   align-items: center;
@@ -1692,21 +1691,31 @@ md-slider.sd-scrubber {
   width: 100%;
   touch-action: none;
 }
-.sd-time-range {
-  margin: var(--space-xs) 0 var(--space-sm);
-  font-size: var(--text-micro);
-}
-.sd-chart,
+/* 多轨图：五条轨道叠在一张卡里，共用时间横轴与一条十字线；轨道之间只留细分割线，
+   读数在各自轨道标题行，卡片不再重复内边距。 */
+.sd-tracks-card,
 .sd-screen-panel {
   margin-top: var(--space-sm);
 }
-.sd-chart-head {
+.sd-tracks-card {
+  padding: var(--space-sm) var(--space-md);
+}
+.sd-track + .sd-track {
+  margin-top: var(--space-xs);
+  padding-top: var(--space-xs);
+  border-top: 1px solid var(--border-soft);
+}
+.sd-track-head {
   display: flex;
   align-items: baseline;
   justify-content: space-between;
   gap: var(--space-sm);
 }
-.sd-chart-head h3,
+.sd-track-head h3 {
+  font-size: var(--text-label);
+  font-weight: var(--weight-medium);
+  color: var(--dim);
+}
 .sd-screen-panel h3 {
   font-size: var(--text-body);
   font-weight: var(--weight-semibold);
@@ -1732,8 +1741,69 @@ md-slider.sd-scrubber {
   color: var(--mute);
   font-variant-numeric: tabular-nums;
 }
-.sd-chart .sd-note {
+.sd-track .sd-note {
   margin-top: 2px;
+}
+/* 轨道主体：左侧刻度列与右侧绘图区等高，刻度按网格线的纵向位置绝对定位，
+   图内不再写文字，十字线不会压住刻度。 */
+.sd-track-body {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: stretch;
+  gap: var(--space-xs);
+  /* 顶部刻度按网格线定位会探出绘图区上沿，与轨道标题留一档间距。 */
+  margin-top: var(--space-sm);
+}
+.sd-track-scale {
+  position: relative;
+  min-width: 32px;
+  font-size: var(--text-label);
+  line-height: 12px;
+  color: var(--mute);
+  font-variant-numeric: tabular-nums;
+}
+.sd-track-scale span {
+  position: absolute;
+  right: 0;
+  transform: translateY(-50%);
+  white-space: nowrap;
+}
+.sd-track-plot {
+  position: relative;
+  min-width: 0;
+}
+/* 十字线按选中时刻画在每条轨道上：各轨道横轴映射一致，视觉上是一条贯穿的线，
+   又不会压住轨道标题与刻度文字。 */
+.sd-crosshair {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 1px;
+  background: var(--fg);
+  opacity: 0.35;
+  pointer-events: none;
+}
+/* 时间轴：起/中/止三档，与轨道横轴的 5% 内边距对齐。 */
+.sd-time-range {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+  align-items: center;
+  gap: var(--space-sm);
+  margin-top: var(--space-xs);
+  color: var(--mute);
+  font-size: var(--text-micro);
+  font-variant-numeric: tabular-nums;
+}
+.sd-time-mid {
+  text-align: center;
+}
+.sd-time-range > :last-child {
+  text-align: end;
+}
+/* 轨道网格线：与左侧刻度列一一对应。 */
+.ts-grid {
+  stroke: var(--border-soft);
+  stroke-width: 1;
 }
 /* 设置页：数据导出按钮组与结果 */
 .export-box {

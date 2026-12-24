@@ -3,9 +3,11 @@ import { parseJsonResult } from '../core.js';
 import stdout from './fixtures/session-current.json?raw';
 import {
   sessionChartRows,
-  sessionDetailChart,
   sessionDetailSeries,
   sessionScreenDomain,
+  sessionTrackChart,
+  sessionTrackTicks,
+  trackCursorPct,
 } from './sessionDetailModel.js';
 import { sessionPreviewCharts } from './sessionPreviewModel.js';
 import { createSessionReader } from './sessionReader.js';
@@ -39,20 +41,66 @@ it('draws the Go session fixture in preview and detail, including zero and disco
     expect(config.points[1].y).toBe(0);
     expect(config.points.at(-1).y).toBe(0);
     expect(strokeMoves(preview[field])).toEqual([9, 56.4, 147.3]);
-    const svg = sessionDetailChart(rows, config, 1, domain);
+    const svg = sessionTrackChart(rows, config, 1, domain);
     expect(strokeMoves(svg)).toEqual([30, 188, 491]);
-    const fills = [...svg.matchAll(/class="chart-area" d="([^"]+)"/g)].map((match) => match[1]);
-    expect(fills).toMatchObject([
-      expect.stringMatching(/^M30\.0,[^M]+L69\.5,149\.5L30\.0,149\.5Z$/),
-      expect.stringMatching(/^M188\.0,[^M]+L227\.6,149\.5L188\.0,149\.5Z$/),
-      expect.stringMatching(/^M491\.0,[^M]+L570\.0,149\.5L491\.0,149\.5Z$/),
-    ]);
-    expect(svg).toContain('class="ts-cursor" x1="69.5"');
+    // 轨道不画面积与独立游标：十字线由外层按同一横轴映射画一次。
+    expect(svg).not.toContain('chart-area');
+    expect(svg).not.toContain('ts-cursor');
+    expect(svg.match(/class="ts-grid"/g)).toHaveLength(3);
+    expect(svg).toContain('class="ts-dot"');
     expect(svg).toContain('class="pt" data-i="6"');
     expect(svg).not.toContain('class="pt" data-i="7"');
   }
   expect(strokeMoves(preview.voltage_uv)).toEqual([9, 147.3]);
   expect(strokeMoves(preview.cap)).toEqual([9, 147.3]);
+});
+
+describe('trackCursorPct 十字线位置', () => {
+  it('与图表横轴映射一致：5% 留白 + 90% 量程', () => {
+    const domain = { min: 1000, max: 5000 };
+    expect(trackCursorPct(1000, domain)).toBeCloseTo(5, 5);
+    expect(trackCursorPct(3000, domain)).toBeCloseTo(50, 5);
+    expect(trackCursorPct(5000, domain)).toBeCloseTo(95, 5);
+  });
+
+  it('越界夹到两端，量程退化或缺失时居中', () => {
+    expect(trackCursorPct(0, { min: 1000, max: 5000 })).toBeCloseTo(5, 5);
+    expect(trackCursorPct(9000, { min: 1000, max: 5000 })).toBeCloseTo(95, 5);
+    expect(trackCursorPct(1000, { min: 1000, max: 1000 })).toBe(50);
+    expect(trackCursorPct(1000, null)).toBe(50);
+  });
+});
+
+describe('sessionTrackTicks 轨道刻度', () => {
+  const rows = sessionChartRows([
+    { ts: 100, current_ua: -2_000_000, voltage_uv: 4_000_000, cap: 80, temp_c: 25 },
+    { ts: 140, current_ua: -1_000_000, voltage_uv: 3_800_000, cap: 60, temp_c: 35 },
+  ]);
+  const series = sessionDetailSeries(rows);
+
+  it('给出三档刻度的显示文本与网格线位置', () => {
+    const ticks = sessionTrackTicks(
+      rows,
+      series.find((item) => item.field === 'temp_c')
+    );
+    expect(ticks.map((tick) => tick.text)).toEqual(['35', '30', '25']);
+    expect(ticks.map((tick) => Math.round(tick.top))).toEqual([5, 50, 95]);
+  });
+
+  it('量程退化时只有一档，没有有效点时不产生刻度', () => {
+    const flat = sessionChartRows([
+      { ts: 100, current_ua: 0, voltage_uv: 4_000_000, cap: 80, temp_c: 25 },
+      { ts: 140, current_ua: 0, voltage_uv: 4_000_000, cap: 80, temp_c: 25 },
+    ]);
+    const flatSeries = sessionDetailSeries(flat);
+    expect(
+      sessionTrackTicks(
+        flat,
+        flatSeries.find((item) => item.field === 'temp_c')
+      )
+    ).toHaveLength(1);
+    expect(sessionTrackTicks([], series[0])).toEqual([]);
+  });
 });
 
 describe('session preview', () => {

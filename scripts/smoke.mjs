@@ -1260,7 +1260,18 @@ try {
     '历史：小图和完整弹层共用一次会话查询'
   );
   check((await detail.locator('.sd-facts dd').count()) > 0, '会话：曲线弹层展示会话原始摘要');
-  check((await detail.locator('.sd-chart').count()) === 5, '会话：功率/电流/电压/温度/SOC 五图');
+  check((await detail.locator('.sd-track').count()) === 5, '会话：功率/电流/电压/温度/SOC 五轨');
+  check(
+    (await detail.locator('.sd-tracks-card').count()) === 1 &&
+      (await detail.locator('.sd-track[data-series="power_w"] .ts-grid').count()) === 3 &&
+      (await detail.locator('.sd-track[data-series="power_w"] .sd-track-scale span').count()) === 3,
+    '会话：五条轨道叠在一张卡里，每条三档刻度与网格线'
+  );
+  check(
+    (await detail.locator('.sd-inspector .sd-screen-strip').count()) === 1 &&
+      (await detail.locator('.sd-time-range span').count()) === 3,
+    '会话：屏幕条带在吸顶检查器里，时间轴给起/中/止三档'
+  );
   await sleep(300);
   const sheetGeo = await detail.evaluate((el) => {
     const inner = el.shadowRoot && el.shadowRoot.querySelector('dialog');
@@ -1283,33 +1294,33 @@ try {
     JSON.stringify(sheetGeo)
   );
   check(
-    (await detail.locator('.sd-chart[data-series="power_w"] path[fill="none"]').count()) === 1,
+    (await detail.locator('.sd-track[data-series="power_w"] path[fill="none"]').count()) === 1,
     '会话：功率序列画成曲线'
   );
   check(
-    (await detail.locator('.sd-chart[data-series="temp_c"] path[fill="none"]').count()) === 1,
+    (await detail.locator('.sd-track[data-series="temp_c"] path[fill="none"]').count()) === 1,
     '会话：温度序列画成曲线'
   );
   check(
-    (await detail.locator('.sd-chart[data-series="temp_c"] circle.pt').count()) === 4,
+    (await detail.locator('.sd-track[data-series="temp_c"] circle.pt').count()) === 4,
     '会话：缺失温度不画 0℃ 假点'
   );
   check(
-    (await detail.locator('.sd-chart[data-series="power_w"] .sd-last').innerText()) === '10.5 W',
+    (await detail.locator('.sd-track[data-series="power_w"] .sd-last').innerText()) === '10.5 W',
     '会话：电池侧功率使用同一时刻的电流和电压'
   );
   check(
-    (await detail.locator('.sd-chart[data-series="power_w"] .sd-note').innerText()).includes(
+    (await detail.locator('.sd-track[data-series="power_w"] .sd-note').innerText()).includes(
       'current magnitude'
     ),
     '会话：功率曲线标注计算口径'
   );
   check(
-    (await detail.locator('.sd-chart .sd-last').allTextContents()).join('|') ===
+    (await detail.locator('.sd-track .sd-last').allTextContents()).join('|') ===
       '10.5 W|2.50 A|4.21 V|31 °C|75%',
     '会话：默认显示最后一个采样点'
   );
-  check((await detail.locator('line.ts-cursor').count()) === 5, '会话：五条曲线共享同一条垂直游标');
+  check((await detail.locator('.sd-crosshair').count()) === 5, '会话：五条轨道按同一时刻画十字线');
   check((await detail.locator('.sd-screen-strip').count()) === 1, '会话：屏幕状态在时间轴上成条带');
   check(
     (await detail.locator('.sd-screen-summary').innerText()) === 'On 45 s · Not covered 15 s',
@@ -1377,18 +1388,18 @@ try {
   );
   await page.waitForFunction(
     () => {
-      const el = document.querySelector('.sd-chart[data-series="power_w"] .sd-last');
+      const el = document.querySelector('.sd-track[data-series="power_w"] .sd-last');
       return el && el.textContent === '—';
     },
     null,
     { timeout: 3000 }
   );
   check(
-    (await detail.locator('.sd-chart .sd-last').allTextContents()).join('|') === '—|1.50 A|—|—|70%',
+    (await detail.locator('.sd-track .sd-last').allTextContents()).join('|') === '—|1.50 A|—|—|70%',
     '会话：时间轴同步五项读数，缺失电压/温度保持为空'
   );
   check(
-    (await detail.locator('.sd-chart[data-series="power_w"] .sd-last').innerText()) === '—',
+    (await detail.locator('.sd-track[data-series="power_w"] .sd-last').innerText()) === '—',
     '会话：缺失电压时省略功率'
   );
   check(
@@ -1396,8 +1407,8 @@ try {
     '会话：缺少屏幕证据时显示不可用而不是猜测'
   );
   check(
-    (await detail.locator('line.ts-cursor').count()) === 2,
-    '会话：缺点的序列不画游标，其余游标仍对齐'
+    (await detail.locator('.sd-crosshair').count()) === 5,
+    '会话：缺点序列不画选中点，十字线仍按时刻对齐'
   );
   await detail.getByRole('button', { name: 'Close' }).click();
   await detail.waitFor({ state: 'hidden' });
@@ -1408,7 +1419,7 @@ try {
   await sessionPreview.click();
   await sampleTime.waitFor();
   check(
-    (await detail.locator('.sd-chart').count()) === 5 &&
+    (await detail.locator('.sd-track').count()) === 5 &&
       (await detail.locator('.sd-screen').innerText()).includes('On') &&
       (await detail.locator('.sd-screen-panel').count()) === 0,
     '会话：旧 JSON 保留曲线和单点屏幕状态'
@@ -1462,7 +1473,7 @@ try {
   await failedPreview.click();
   await detail.waitFor();
   await detail.locator('.sd-facts').waitFor();
-  check((await detail.locator('.sd-chart').count()) === 0, '会话：重试成功但没有采样时仍可看摘要');
+  check((await detail.locator('.sd-track').count()) === 0, '会话：重试成功但没有采样时仍可看摘要');
   await detail.getByRole('button', { name: 'Close' }).click();
   await detail.waitFor({ state: 'hidden' });
   check(
@@ -3108,10 +3119,11 @@ try {
       `会话：${lang} 对话框槽位内边距与关闭按钮贴右`,
       JSON.stringify(sheetPadding)
     );
-    const firstAxis = session.locator('.sd-chart svg text').first();
-    const readAxisSize = (text) =>
-      parseFloat(getComputedStyle(text).fontSize) * text.getScreenCTM().a;
-    const narrowAxisSize = await firstAxis.evaluate(readAxisSize);
+    // 刻度文字在轨道左侧刻度列（图内不写文字），窄屏仍是 12px。
+    const firstAxis = session.locator('.sd-track-scale span').first();
+    const narrowAxisSize = await firstAxis.evaluate((el) =>
+      parseFloat(getComputedStyle(el).fontSize)
+    );
     check(Math.abs(narrowAxisSize - 12) < 0.2, `会话：${lang} 窄屏刻度为 12px`);
     const slider = session.locator('md-slider.sd-scrubber input');
     await slider.press('ArrowLeft');
@@ -3126,10 +3138,8 @@ try {
           ':root{--safe-area-inset-left:48px;--safe-area-inset-right:28px;--safe-area-inset-bottom:48px}',
       });
       await narrowPage.waitForFunction(() => {
-        const text = document.querySelector('.sd-chart svg text');
-        return (
-          Math.abs(parseFloat(getComputedStyle(text).fontSize) * text.getScreenCTM().a - 12) < 0.2
-        );
+        const label = document.querySelector('.sd-track-scale span');
+        return Math.abs(parseFloat(getComputedStyle(label).fontSize) - 12) < 0.2;
       });
       const padding = await session.locator('.sd-scroll').evaluate((el) => {
         const style = getComputedStyle(el);

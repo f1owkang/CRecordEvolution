@@ -1661,7 +1661,7 @@ html[data-style='hyperos'] .sd-body {
 }
 
 html[data-style='hyperos'] .sd-overview,
-html[data-style='hyperos'] .sd-chart,
+html[data-style='hyperos'] .sd-tracks-card,
 html[data-style='hyperos'] .sd-screen-panel {
   padding: var(--space-md);
 }
@@ -1721,7 +1721,94 @@ html[data-style='hyperos'] .sd-timeline strong {
   font-variant-numeric: tabular-nums;
 }
 
-html[data-style='hyperos'] .sd-chart-head h3,
+html[data-style='hyperos'] .sd-tracks-card {
+  padding: var(--space-sm) var(--space-md);
+}
+
+html[data-style='hyperos'] .sd-track + .sd-track {
+  margin-top: var(--space-xs);
+  padding-top: var(--space-xs);
+  border-top: 1px solid var(--border-soft);
+}
+
+html[data-style='hyperos'] .sd-track-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--space-sm);
+}
+
+html[data-style='hyperos'] .sd-track-head h3 {
+  color: var(--dim);
+  font-size: var(--text-label);
+  font-weight: var(--weight-medium);
+  line-height: 18px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+html[data-style='hyperos'] .sd-crosshair {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 1px;
+  background: var(--fg);
+  opacity: 0.35;
+  pointer-events: none;
+}
+
+html[data-style='hyperos'] .sd-track-body {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: stretch;
+  gap: var(--space-xs);
+  margin-top: var(--space-sm);
+}
+
+html[data-style='hyperos'] .sd-track-scale {
+  position: relative;
+  min-width: 32px;
+  color: var(--mute);
+  font-size: var(--text-label);
+  line-height: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+html[data-style='hyperos'] .sd-track-scale span {
+  position: absolute;
+  right: 0;
+  transform: translateY(-50%);
+  white-space: nowrap;
+}
+
+html[data-style='hyperos'] .sd-track-plot {
+  position: relative;
+  min-width: 0;
+}
+
+html[data-style='hyperos'] .sd-time-range {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+  align-items: center;
+  gap: var(--space-sm);
+  margin-top: var(--space-xs);
+  font-size: var(--text-micro);
+  font-variant-numeric: tabular-nums;
+}
+
+html[data-style='hyperos'] .sd-time-mid {
+  text-align: center;
+}
+
+html[data-style='hyperos'] .sd-time-range > :last-child {
+  text-align: end;
+}
+
+html[data-style='hyperos'] .ts-grid {
+  stroke: var(--border-soft);
+  stroke-width: 1;
+}
+
 html[data-style='hyperos'] .sd-screen-panel h3 {
   color: var(--fg);
   font-size: var(--text-body);
@@ -1761,7 +1848,7 @@ html[data-style='hyperos'] .sd-state.is-err {
 
 html[data-style='hyperos'] .sd-screen-strip {
   height: 7px;
-  margin-inline: 0;
+  margin-inline: 5%; /* 与轨道横轴的 5% 内边距对齐。 */
   margin-top: var(--space-sm);
   background: var(--border);
 }

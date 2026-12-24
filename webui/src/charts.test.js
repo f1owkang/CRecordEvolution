@@ -1,5 +1,13 @@
 import { describe, expect, it } from 'vitest';
-import { pickPairs, svgBars, svgEvidence, svgLine, svgScatter, svgTsLine } from './charts.js';
+import {
+  pickPairs,
+  svgBars,
+  svgEvidence,
+  svgLine,
+  svgScatter,
+  svgTrack,
+  svgTsLine,
+} from './charts.js';
 
 // 会话柱（svgBars）的选中态：选中柱用系列色、其余柱换成低强调色、无高亮圈。
 // 高亮圈是折线/散点单点定位用的，柱有整段填充，用颜色层次区分即可。
@@ -211,6 +219,72 @@ describe('svgLine / svgTsLine / svgScatter 对缺失值降级', () => {
     expect(svgTsLine(data, 320, 110, ACCENT, 'v')).not.toContain('ts-cursor');
     const auto = svgTsLine(data, 320, 110, ACCENT, 'v', null, 1);
     expect(Number(/class="ts-cursor" x1="([\d.]+)"/.exec(auto)[1])).toBeCloseTo(160, 0);
+  });
+});
+
+describe('svgTrack 多轨图轨道', () => {
+  const data = [
+    { ts: 1000, v: 1 },
+    { ts: 2000, v: 3 },
+    { ts: 3000, v: 2 },
+  ];
+  const hitXs = (svg) =>
+    [...svg.matchAll(/class="pt" data-i="\d+" cx="([\d.]+)"/g)].map((match) => match[1]);
+
+  it('全无效数据返回空串', () => {
+    expect(svgTrack([{ ts: 1, v: null }], 600, 100, ACCENT, 'v')).toBe('');
+  });
+
+  it('画三档网格线，图内不写文字、不画面积与独立游标', () => {
+    const svg = svgTrack(data, 600, 100, ACCENT, 'v', null, 1, { min: 1000, max: 3000 });
+    expect(svg.match(/class="ts-grid"/g)).toHaveLength(3);
+    expect(svg).not.toContain('<text');
+    expect(svg).not.toContain('chart-area');
+    expect(svg).not.toContain('ts-cursor');
+    expect(svg).toContain('class="pt-sel"');
+    expect(svg).toContain('class="ts-dot"');
+    expect(pointCount(svg)).toBe(3);
+  });
+
+  it('与 svgTsLine 共用横轴映射：同一 domain 下命中圈 x 一致', () => {
+    const domain = { min: 1000, max: 5000 };
+    const track = svgTrack(data, 600, 100, ACCENT, 'v', null, null, domain);
+    const line = svgTsLine(data, 600, 100, ACCENT, 'v', null, null, domain);
+    expect(hitXs(track)).toEqual(hitXs(line));
+  });
+
+  it('量程退化时只画一条网格线', () => {
+    const svg = svgTrack(
+      [
+        { ts: 1000, v: 2 },
+        { ts: 2000, v: 2 },
+      ],
+      600,
+      100,
+      ACCENT,
+      'v'
+    );
+    expect(svg.match(/class="ts-grid"/g)).toHaveLength(1);
+  });
+
+  it('调用方给定刻度时按给定值画网格线', () => {
+    const svg = svgTrack(data, 600, 100, ACCENT, 'v', null, null, null, [3, 1]);
+    expect(svg.match(/class="ts-grid"/g)).toHaveLength(2);
+  });
+
+  it('参考值纳入量程', () => {
+    const svg = svgTrack(
+      [
+        { ts: 1, v: -2 },
+        { ts: 2, v: -1 },
+      ],
+      600,
+      100,
+      ACCENT,
+      'v',
+      0
+    );
+    expect(svg.match(/class="ts-grid"/g)).toHaveLength(3);
   });
 });
 
