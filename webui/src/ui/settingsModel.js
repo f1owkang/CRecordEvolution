@@ -12,6 +12,7 @@ import {
   run,
   runJsonDoc,
 } from '../core.js';
+import { cellsSelection, useCellsSetting } from './cellsSetting.js';
 
 const THEME_OPTIONS = [
   { value: 'auto', key: 'theme_auto' },
@@ -40,6 +41,16 @@ const LANG_OPTIONS = [
 const STYLE_OPTIONS = [
   { value: 'md3', key: 'style_md3' },
   { value: 'hyperos', key: 'style_hyperos' },
+];
+const CELLS_OPTIONS = [
+  { value: 'auto', key: 'cells_opt_auto' },
+  { value: '1', key: 'cells_opt_single' },
+  { value: '2', key: 'cells_opt_dual' },
+];
+const VOLTAGE_OPTIONS = [
+  { value: 'auto', key: 'cells_opt_auto' },
+  { value: '1', key: 'cells_opt_voltage_single' },
+  { value: '2', key: 'cells_opt_voltage_series' },
 ];
 const STORAGE_PATH = '/data/adb/modules/CRecordEvolution/data';
 // 电流单位缩写是固定符号；auto 表示没有 ×1/×1000 的量纲初判或刻度非整幂次。
@@ -182,6 +193,93 @@ function deviceItems(doc, t) {
     });
   }
   return rows;
+}
+
+// 依据行与手动设置入口：旧 daemon 不下发 *_src 字段时整段省略（命令也不存在）。
+function cellsValueText(kind, value, t) {
+  if (kind === 'physical') {
+    if (value === 1) return t('cells_opt_single');
+    if (value === 2) return t('cells_opt_dual');
+    return t('settings_device_unknown');
+  }
+  if (value === 1) return t('settings_device_voltage_single');
+  if (value === 2) return t('settings_device_voltage_series');
+  return t('settings_device_unknown');
+}
+
+function cellsOptions(kind, dev, t) {
+  const auto = kind === 'physical' ? dev.cells_physical_auto : dev.cells_report_auto;
+  const base = kind === 'physical' ? CELLS_OPTIONS : VOLTAGE_OPTIONS;
+  return base.map(function (option) {
+    return {
+      value: option.value,
+      label:
+        option.value === 'auto'
+          ? t('cells_opt_auto', { value: cellsValueText(kind, auto, t) })
+          : t(option.key),
+    };
+  });
+}
+
+function cellsItems(doc, t, cells) {
+  const dev = doc && doc.device;
+  if (!dev || typeof dev !== 'object') return [];
+  if (!dev.cells_physical_src && !dev.cells_report_src) return [];
+  const items = [];
+  if (dev.cells_physical_src) {
+    items.push({
+      key: 'dev_physical_src',
+      kind: 'row',
+      label: t('settings_device_physical_src'),
+      value: t('cells_src_' + dev.cells_physical_src),
+      field: 'dev_physical_src',
+    });
+  }
+  if (dev.cells_report_src) {
+    items.push({
+      key: 'dev_voltage_src',
+      kind: 'row',
+      label: t('settings_device_voltage_src'),
+      value: t('cells_src_' + dev.cells_report_src),
+      field: 'dev_voltage_src',
+    });
+  }
+  items.push({
+    key: 'cells_physical_sel',
+    id: 'cells_physical_sel',
+    kind: 'choice',
+    title: t('settings_cells_physical'),
+    desc: t('settings_cells_physical_desc'),
+    options: cellsOptions('physical', dev, t),
+    value: cellsSelection('physical', dev),
+    onChange: function (value) {
+      cells.apply('physical', value);
+    },
+  });
+  items.push({
+    key: 'cells_voltage_sel',
+    id: 'cells_voltage_sel',
+    kind: 'choice',
+    title: t('settings_cells_voltage'),
+    desc: t('settings_cells_voltage_desc'),
+    options: cellsOptions('voltage', dev, t),
+    value: cellsSelection('voltage', dev),
+    onChange: function (value) {
+      cells.apply('voltage', value);
+    },
+  });
+  if (cells.busy) {
+    items.push({ key: 'cells_status', kind: 'notice', cls: 'cells-status', text: t('cells_busy') });
+  } else if (cells.message) {
+    items.push({
+      key: 'cells_status',
+      kind: 'notice',
+      cls: cells.error ? 'cells-status is-err' : 'cells-status',
+      text: t(cells.message.key),
+      alert: cells.error,
+    });
+  }
+  return items;
 }
 
 // 导出结果：成功时展示后端返回的「导出完成：路径」原文，失败只保留错误 key，
@@ -557,13 +655,14 @@ function useSettings(props, t, lang) {
   const { diag, copyDiag } = useDiagCopy();
   const { exp, triggerExport } = useExport();
   const power = usePowerObservation();
+  const cells = useCellsSetting(props.onReload);
   const dataRows = dataItems(doc, channel, t);
   dataRows.push(
     exportItem(t, exp, triggerExport),
     diagItem(t, diag, copyDiag),
     powerItem(t, power)
   );
-  const deviceRows = deviceItems(doc, t);
+  const deviceRows = deviceItems(doc, t).concat(cellsItems(doc, t, cells));
   const sections = [
     { key: 'appearance', title: t('settings_appearance'), items: appearanceItems(props, t, lang) },
     refreshSection(props, doc, t),
@@ -581,4 +680,4 @@ function useSettings(props, t, lang) {
   return { sections };
 }
 
-export { useSettings, appearanceItems, diagOutcome, deviceItems, exportOutcome };
+export { useSettings, appearanceItems, cellsItems, diagOutcome, deviceItems, exportOutcome };

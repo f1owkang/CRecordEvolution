@@ -85,6 +85,7 @@ function App({ initialStyle, fallback }) {
     prefError: prefs.prefError,
     onRefresh: data.refreshNow,
     refresh: data.refresh,
+    onReload: data.reload,
   };
 
   return (

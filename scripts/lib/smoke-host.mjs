@@ -198,7 +198,12 @@ const jsonDoc = {
     model: 'Demo Phone',
     battery_technology: 'Li-poly',
     battery_model: 'DEMO-9500',
+    cells_physical: 0,
+    cells_physical_src: 'unknown',
+    cells_physical_auto: 0,
     cells_report: 1,
+    cells_report_src: 'single_voltage',
+    cells_report_auto: 1,
     current_unit: 'ma',
     counter_unit: 'uah',
     design_source: 'sysfs',
@@ -461,6 +466,36 @@ window.ksu = {
     var errno = 0;
     if (cmd.indexOf('batteryd json') >= 0) out = JSON.stringify(D.json);
     else if (cmd.indexOf('batteryd diag') >= 0) out = D.diag;
+    else if (cmd.indexOf('batteryd cells ') >= 0) {
+      // 电芯拓扑手动配置：写入后直接改 D.json.device，回读（再跑 json）即可验证。
+      var m = /batteryd cells (set|voltage|clear)(?: (physical|voltage|all|1|2))?$/.exec(cmd);
+      if (!m) { errno = 1; out = 'bad cells command'; }
+      else if (window.__crCellsFail) { errno = 1; out = 'read-only file system'; }
+      else if (m[1] === 'clear') {
+        var target = m[2] || 'all';
+        if (target === 'all' || target === 'physical') {
+          D.json.device.cells_physical = D.json.device.cells_physical_auto;
+          D.json.device.cells_physical_src = 'unknown';
+        }
+        if (target === 'all' || target === 'voltage') {
+          D.json.device.cells_report = D.json.device.cells_report_auto;
+          D.json.device.cells_report_src = 'single_voltage';
+        }
+        out = 'cleared ' + target;
+      } else {
+        var v = Number(m[2]);
+        if (v !== 1 && v !== 2) { errno = 1; out = 'bad cells value'; }
+        else if (m[1] === 'set') {
+          D.json.device.cells_physical = v;
+          D.json.device.cells_physical_src = 'manual';
+          out = 'cells set';
+        } else {
+          D.json.device.cells_report = v;
+          D.json.device.cells_report_src = 'manual';
+          out = 'cells voltage';
+        }
+      }
+    }
     else if (cmd.indexOf('batteryd power') >= 0) out = JSON.stringify({ rails: window.__powerRails || [] });
     else if (cmd.indexOf('batteryd export') >= 0) {
       if (window.__crExportLost) return Promise.reject(new Error('result channel closed'));

@@ -160,7 +160,15 @@ function useDocPolling() {
     });
   }
 
-  return { doc, err, busy, histReload, refresh, refreshNow };
+  // 只读重取：设置页写完配置后立即回读页面数据（不跑 once、不动历史页）。
+  function reload() {
+    return fetchDoc(true).then(function (ok) {
+      if (resetRef.current) resetRef.current();
+      return ok;
+    });
+  }
+
+  return { doc, err, busy, histReload, refresh, refreshNow, reload };
 }
 
 export { useDocPolling };

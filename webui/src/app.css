@@ -2128,6 +2128,16 @@ md-slider.sd-scrubber {
   color: var(--err-fg);
   line-height: var(--leading-body);
 }
+/* 电芯配置写入/回读回执：成功与在途用中性色，失败才用错误色。 */
+.cells-status {
+  padding: 4px 16px 12px;
+  font-size: var(--text-label);
+  color: var(--dim);
+  line-height: var(--leading-body);
+}
+.cells-status.is-err {
+  color: var(--err-fg);
+}
 .accent-custom {
   display: flex;
   flex-wrap: wrap;

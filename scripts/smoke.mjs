@@ -2030,11 +2030,19 @@ try {
     '设置：主题四档（含取色）'
   );
   check((await page.locator('md-switch#amoled_seg').count()) === 1, '设置：纯黑背景开关');
-  const settingsDetails = page.locator('#page_settings .settings-details');
+  const collapsedGroups = await page.evaluate(() => {
+    const details = [...document.querySelectorAll('#page_settings .settings-details')];
+    return {
+      sections: details.map((el) => el.dataset.section),
+      hidden: [...document.querySelectorAll('#page_settings .settings-details [hidden]')].map(
+        (el) => `${el.tagName}#${el.id || ''}.${el.className || ''}`
+      ),
+    };
+  });
   check(
-    (await settingsDetails.count()) === 2 &&
-      (await page.locator('#page_settings .settings-details [hidden]').count()) === 2,
-    '设置：设备自检与软件数据默认折叠'
+    collapsedGroups.sections.join(',') === 'device,data' && collapsedGroups.hidden.length === 2,
+    '设置：设备自检与软件数据默认折叠',
+    JSON.stringify(collapsedGroups)
   );
   check(await page.locator('#refresh').isVisible(), '设置：刷新按钮保持可见');
   check(await page.locator('[data-field="daemon"]').isVisible(), '设置：待重启提示保持可见');
@@ -2092,6 +2100,68 @@ try {
     (await page.locator('#page_settings #design_input').count()) === 0,
     '设置：不再显示设计容量入口'
   );
+  // 电芯拓扑手动设置：写入 → 回读确认 → 页面数据重取；两项可分别恢复自动识别。
+  await toggleSettingsGroup(page, 'device');
+  check(
+    (await page.locator('#page_settings [data-field="dev_physical_src"]').innerText()) ===
+      'No evidence' &&
+      (await page.locator('#page_settings [data-field="dev_voltage_src"]').innerText()) ===
+        'Per-cell reading',
+    '设置：两项识别依据分行展示'
+  );
+  await selectOption(page, 'cells_physical_sel', '2');
+  await page.waitForFunction(
+    () =>
+      document
+        .querySelector('#page_settings [data-field="dev_physical_src"]')
+        ?.textContent.trim() === 'Manual',
+    null,
+    { timeout: 5000 }
+  );
+  check(
+    (await page.evaluate(
+      () => window.__crCommands.filter((cmd) => cmd.includes('batteryd cells set 2')).length
+    )) === 1 &&
+      (await page.locator('#page_settings [data-field="dev_cells"]').innerText()) === '2' &&
+      (await page.locator('#page_settings .cells-status[role="status"]').innerText()).includes(
+        'Saved and verified'
+      ),
+    '设置：手动指定物理电芯后回读确认并刷新读数'
+  );
+  await selectOption(page, 'cells_physical_sel', 'auto');
+  await page.waitForFunction(
+    () =>
+      document
+        .querySelector('#page_settings [data-field="dev_physical_src"]')
+        ?.textContent.trim() === 'No evidence',
+    null,
+    { timeout: 5000 }
+  );
+  check(
+    (await page.evaluate(
+      () =>
+        window.__crCommands.filter((cmd) => cmd.includes('batteryd cells clear physical')).length
+    )) === 1 &&
+      (await page.locator('#page_settings [data-field="dev_voltage_src"]').innerText()) ===
+        'Per-cell reading',
+    '设置：只恢复物理电芯自动识别，电压口径保持不变'
+  );
+  // 写入失败必须给错误回执（role=alert），不能静默。
+  await page.evaluate(() => {
+    window.__crCellsFail = true;
+  });
+  await page.locator('#cells_voltage_sel').click();
+  await page.locator('#cells_voltage_sel md-select-option[data-value="2"]').click();
+  await page.locator('#page_settings .cells-status[role="alert"]').waitFor({ timeout: 5000 });
+  check(
+    (await page.locator('#page_settings .cells-status[role="alert"]').innerText()).includes(
+      'Write failed'
+    ),
+    '设置：电芯配置写入失败给出错误回执'
+  );
+  await page.evaluate(() => {
+    window.__crCellsFail = false;
+  });
   check(
     (await page
       .locator('#page_settings .export-actions :is(md-outlined-button, md-filled-tonal-button)')

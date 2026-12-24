@@ -302,6 +302,27 @@ async function checkStyle(width, height, locale, colorScheme) {
     await page.locator('#amoled_seg').click();
     await page.locator('html[data-black="1"]').waitFor();
     await choose(page, 'accent_seg', 'blue');
+    // 电芯手动设置与 MD3 共用同一套模型：HyperOS 下拉写入后同样回读确认。
+    if (width === 390 && locale === 'zh-CN') {
+      const device = page.locator('details[data-section=device]');
+      await device.locator('summary').press('Enter');
+      await page.locator('#cells_physical_sel').waitFor();
+      await choose(page, 'cells_physical_sel', '2');
+      await page.waitForFunction(
+        () => window.__crCommands.some((cmd) => cmd.includes('batteryd cells set 2')),
+        null,
+        { timeout: 5000 }
+      );
+      await page.waitForFunction(
+        () =>
+          document
+            .querySelector('#page_settings [data-field="dev_physical_src"]')
+            ?.textContent.trim() === '手动指定',
+        null,
+        { timeout: 5000 }
+      );
+      console.log('通过 HyperOS 电芯手动设置写入与回读');
+    }
     await visit(page, 'overview');
     await checkLayout(page, `${name}-black`);
     await page.reload();

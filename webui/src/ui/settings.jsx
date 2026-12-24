@@ -172,7 +172,7 @@ function SettingsItem({ item }) {
   if (item.kind === 'hero') return <AboutHero tagline={item.tagline} />;
   if (item.kind === 'notice') {
     return (
-      <p class="set-notice" role="status">
+      <p class={item.cls || 'set-notice'} role={item.alert ? 'alert' : 'status'}>
         {item.text}
       </p>
     );
