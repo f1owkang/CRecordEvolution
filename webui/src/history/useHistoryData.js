@@ -1,12 +1,17 @@
-import { useCallback, useEffect, useRef, useState } from 'preact/hooks';
+import { useCallback, useEffect, useReducer, useRef, useState } from 'preact/hooks';
 import { run } from '../core.js';
 import {
   buildHistoryCmd,
   createHistoryRequestTracker,
   historyBefore,
-  mergeHistoryEvents,
   parseHistoryResult,
 } from './historyCommand.js';
+import {
+  createHistoryQueryState,
+  historyParamsKey,
+  historyQueryReducer,
+  historyQueryScoped,
+} from './historyQueryModel.js';
 
 // 历史页取数：按「天数 / 筛选 / 视图」请求 history 子命令，支持游标加载更早记录。
 // 返回的 load(reset) 由页面在首次激活、切筛选、点「加载更早」、点重试时调用。
@@ -16,10 +21,9 @@ import {
 // - 响应落地必须同时匹配请求参数键 + 代际，迟到的旧响应直接丢弃；
 // - 追加分页还要求当前数据属于当前参数键（切筛选但重载尚未落地的窗口期）。
 function useHistoryData({ active, reloadKey, days, filter, mode, onReset }) {
-  const [data, setData] = useState(null);
+  const [query, dispatch] = useReducer(historyQueryReducer, null, createHistoryQueryState);
   const [loading, setLoading] = useState(false);
   const [loadingMore, setLoadingMore] = useState(false);
-  const [err, setErr] = useState(null);
   const trackerRef = useRef(null);
   if (trackerRef.current == null) trackerRef.current = createHistoryRequestTracker();
   const tracker = trackerRef.current;
@@ -27,7 +31,8 @@ function useHistoryData({ active, reloadKey, days, filter, mode, onReset }) {
   // 上一次已应用的查询参数 / 外部刷新序号：用来区分「只是切回历史页」与真正的重载。
   const lastParams = useRef(null);
   const lastReload = useRef(reloadKey);
-  const paramsKey = days + '|' + filter + '|' + mode;
+  const paramsKey = historyParamsKey(days, filter, mode);
+  const { data, err } = historyQueryScoped(query, paramsKey);
   // 当前列表数据对应的参数键：切筛选后、重载落地前不允许拿旧游标追加。
   const dataKeyRef = useRef('');
   // 渲染时就同步参数键：响应落地校验要能看到最新参数，而不等 effect。
@@ -39,8 +44,8 @@ function useHistoryData({ active, reloadKey, days, filter, mode, onReset }) {
 
   // 所有失败分支共用的收尾：置错误并复位两个 loading，避免逐处重复而漏掉其一。
   // reset 记录失败的是整页重载还是「加载更早」，供错误行决定重试哪种请求。
-  const fail = useCallback((error, reset) => {
-    setErr({ key: error.key, vars: error.vars, reset: !!reset });
+  const fail = useCallback((error, reset, key) => {
+    dispatch({ type: 'failed', key: key, error: error, reset: !!reset });
     setLoading(false);
     setLoadingMore(false);
   }, []);
@@ -63,7 +68,7 @@ function useHistoryData({ active, reloadKey, days, filter, mode, onReset }) {
       const cmd = buildHistoryCmd({ days, type, before, view, since: previous?.summary?.since });
       if (reset) {
         setLoading(true);
-        setErr(null);
+        dispatch({ type: 'reset-start', key: token.key });
         if (onReset) onReset();
       } else {
         setLoadingMore(true);
@@ -74,19 +79,22 @@ function useHistoryData({ active, reloadKey, days, filter, mode, onReset }) {
           if (!tracker.settle(token)) return;
           const parsed = parseHistoryResult(result, view);
           if (parsed.error) {
-            fail(parsed.error, reset);
+            fail(parsed.error, reset, token.key);
             return;
           }
           const doc = parsed.doc;
           dataKeyRef.current = token.key;
-          setData((old) => (reset ? doc : mergeHistoryEvents(old, doc)));
-          setErr(null);
+          dispatch({ type: 'loaded', key: token.key, doc: doc, reset: !!reset });
           setLoading(false);
           setLoadingMore(false);
         },
         (e) => {
           if (!tracker.settle(token)) return;
-          fail({ key: 'err_render', vars: { msg: String((e && e.message) || e) } }, reset);
+          fail(
+            { key: 'err_render', vars: { msg: String((e && e.message) || e) } },
+            reset,
+            token.key
+          );
         }
       );
     },
