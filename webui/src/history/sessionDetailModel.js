@@ -118,10 +118,56 @@ function sessionDetailSeries(rows) {
   }));
 }
 
+function sessionTimeRatio(ts, domain) {
+  if (!domain || !(domain.max > domain.min)) return 0;
+  return sessionTimeValue(ts, domain) / (domain.max - domain.min);
+}
+
+function sessionTimeValue(ts, domain) {
+  const min = Number(domain?.min);
+  const max = Number(domain?.max);
+  if (!Number.isFinite(min) || !Number.isFinite(max) || max <= min) return 0;
+  if (!Number.isFinite(ts)) return 0;
+  return Math.min(max - min, Math.max(0, ts - min));
+}
+
+function nearestSampleIndex(samples, timestamp) {
+  if (!Array.isArray(samples) || !samples.length) return -1;
+  const target = Number(timestamp);
+  if (!Number.isFinite(target)) return -1;
+  let nearest = -1;
+  let distance = Infinity;
+  for (let index = 0; index < samples.length; index++) {
+    const ts = Number(samples[index]?.ts);
+    if (!Number.isFinite(ts)) continue;
+    const gap = Math.abs(ts - target);
+    if (gap < distance) {
+      nearest = index;
+      distance = gap;
+    }
+  }
+  return nearest;
+}
+
+function stepTrackPoint(points, timestamp, direction) {
+  if (!Array.isArray(points) || !points.length) return -1;
+  const target = Number(timestamp);
+  if (!Number.isFinite(target) || !Number.isFinite(direction) || direction === 0) return -1;
+  if (direction > 0) return points.findIndex((point) => Number(point?.x) > target);
+  for (let i = points.length - 1; i >= 0; i--) {
+    if (Number(points[i]?.x) < target) return i;
+  }
+  return -1;
+}
+
 // 多轨图的轨道画布：与趋势大图同一 viewBox 宽度，轨道更矮，五条轨道叠在一张卡里
 // 仍能一屏看到三条以上。
 const TRACK_VIEW_W = 600;
 const TRACK_VIEW_H = 120;
+
+// 固定小数位在窄量程会把三档都舍入成同一个文本：此时先省掉重复的中档；
+// 首尾仍相同才逐档增加小数位，最多增加两档，避免把窄屏的刻度列撑宽。
+const TRACK_TICK_EXTRA_DIGITS = 2;
 
 // 轨道刻度：量程与 svgTrack 的网格线一致（含参考值），同时给出显示文本与纵向位置
 // （百分比，与网格线对齐）。图内不写文字，刻度由轨道左侧刻度列渲染，十字线不会压住它。
@@ -133,16 +179,28 @@ function sessionTrackTicks(rows, config) {
   const min = Math.min(...ys);
   const max = Math.max(...ys);
   const values = max > min ? [max, (min + max) / 2, min] : [max];
-  return values.map((value) => ({
+  const spec = sessionTrackTickSpec(values, config);
+  return spec.values.map((value) => ({
     value: value,
-    text: trackTickText(value, config),
+    digits: spec.digits,
+    text: trackTickText(value, config, spec.digits),
     top: (1 - (0.05 + (max > min ? (value - min) / (max - min) : 0.5) * 0.9)) * 100,
   }));
 }
 
-function trackTickText(value, config) {
+function sessionTrackTickSpec(values, config) {
+  const maxDigits = config.digits + TRACK_TICK_EXTRA_DIGITS;
+  for (let digits = config.digits; digits <= maxDigits; digits++) {
+    const texts = values.map((value) => trackTickText(value, config, digits));
+    if (new Set(texts).size === values.length) return { values, digits };
+    if (texts[0] !== texts[2]) return { values: [values[0], values[2]], digits };
+  }
+  return { values: [values[0]], digits: maxDigits };
+}
+
+function trackTickText(value, config, digits) {
   const scaled = value / config.divisor;
-  return config.digits === 0 ? fmtInt(scaled) : fmtFix(scaled, config.digits);
+  return digits === 0 ? fmtInt(scaled) : fmtFix(scaled, digits);
 }
 
 function sessionTrackChart(rows, config, selected, domain) {
@@ -163,17 +221,25 @@ function sessionTrackChart(rows, config, selected, domain) {
 // 各轨道横轴一致，外层只需画一条线。
 function trackCursorPct(ts, domain) {
   if (!domain || !(domain.max > domain.min)) return 50;
-  const p = Math.min(1, Math.max(0, (Number(ts) - domain.min) / (domain.max - domain.min)));
+  const p = sessionTimeRatio(ts, domain);
   return (0.05 + p * 0.9) * 100;
 }
 
 // 序列读数统一走这里：SOC 用整数，电流/电压/功率保留各自小数位。
 // unitKey 的单位随语言（如温度 °C/℃），其余单位是国际符号。
-function seriesValue(point, config, t) {
+function seriesValue(point, config, t, digits = config.digits) {
   if (!point) return '—';
   const value = point.y / config.divisor;
   const unit = config.unitKey ? ' ' + t(config.unitKey) : config.unit;
-  return (config.digits === 0 ? fmtInt(value) : fmtFix(value, config.digits)) + unit;
+  return (digits === 0 ? fmtInt(value) : fmtFix(value, digits)) + unit;
+}
+
+function fmtSessionClock(ts) {
+  const date = new Date(Number(ts) * 1000);
+  if (!Number.isFinite(date.getTime())) return '--';
+  return [date.getHours(), date.getMinutes(), date.getSeconds()]
+    .map((part) => String(part).padStart(2, '0'))
+    .join(':');
 }
 
 function fmtScreenDuration(seconds, t) {
@@ -185,12 +251,17 @@ function fmtScreenDuration(seconds, t) {
 
 export {
   fmtScreenDuration,
+  fmtSessionClock,
+  nearestSampleIndex,
   seriesValue,
   SESSION_SERIES,
   sessionChartRows,
   sessionDetailSeries,
+  sessionTimeRatio,
+  sessionTimeValue,
   sessionTrackChart,
   sessionTrackTicks,
+  stepTrackPoint,
   trackCursorPct,
   sessionScreenDomain,
   sessionScreenSegments,

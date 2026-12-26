@@ -3,6 +3,7 @@ import { mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { ROOT } from './lib/root.mjs';
 import { createSmokeServer, HOST_STUB, launch, SMOKE_DATA } from './lib/smoke-host.mjs';
+import { checkSampleNavigation, checkTrendNavigation } from './lib/chart-checks.mjs';
 
 const shots = join(ROOT, 'artifacts', 'smoke', 'hyperos');
 mkdirSync(shots, { recursive: true });
@@ -206,6 +207,23 @@ async function checkStyle(width, height, locale, colorScheme) {
     await visit(page, 'history');
     await page.locator('.tl-toggle').first().waitFor();
     await checkLayout(page, `${name}-history`);
+    if (width === 320 && locale === 'en-US') {
+      const rows = await page.locator('.tl-top').evaluateAll((nodes) =>
+        nodes.slice(0, 2).map((row) => {
+          const kind = row.querySelector('.tl-kind').getBoundingClientRect();
+          const arrow = row.querySelector('.tl-row-chevron').getBoundingClientRect();
+          return {
+            offset: arrow.top + arrow.height / 2 - (kind.top + kind.height / 2),
+            right: arrow.right,
+          };
+        })
+      );
+      assert.ok(
+        rows.every((row) => Math.abs(row.offset) < 3),
+        `箭头未与标题首行对齐 ${rows}`
+      );
+      assert.ok(Math.abs(rows[0].right - rows[1].right) < 1, `箭头未固定在尾部列 ${rows}`);
+    }
     await page.locator('.tl-toggle').first().click();
     await page.locator('.tl-preview-graph svg').first().waitFor();
     await page.locator('.tl-preview').first().press('Enter');
@@ -230,6 +248,11 @@ async function checkStyle(width, height, locale, colorScheme) {
       false
     );
     await page.screenshot({ path: join(shots, `${name}-session.png`), animations: 'disabled' });
+    if (height === 390) {
+      const plot = await sheet.locator('.sd-track-plot').first().boundingBox();
+      assert.ok(plot.y + plot.height <= height, '横屏首屏应能查看完整的功率曲线');
+    }
+    if (width === 320) await checkSampleNavigation(sheet);
     if (width === 390) {
       const session = await context.newCDPSession(page);
       const box = await sheet.locator('.sd-grip').boundingBox();
@@ -248,6 +271,7 @@ async function checkStyle(width, height, locale, colorScheme) {
     await page.locator('#hist_mode_seg button').nth(1).tap();
     await page.locator('.trend-tile svg').first().waitFor();
     await checkLayout(page, `${name}-trends`);
+    if (width === 320) await checkTrendNavigation(page);
     await visit(page, 'settings');
     await checkLayout(page, `${name}-settings`);
     if (width === 320 && locale === 'en-US') {

@@ -7,11 +7,15 @@ import { fmtFix, fmtTs } from '../core.js';
 import { plural } from '../i18n.js';
 import {
   fmtScreenDuration,
+  fmtSessionClock,
+  nearestSampleIndex,
   seriesValue,
   sessionChartRows,
   sessionDetailSeries,
+  sessionTimeValue,
   sessionTrackChart,
   sessionTrackTicks,
+  stepTrackPoint,
   trackCursorPct,
   sessionScreenDomain,
   sessionScreenSegments,
@@ -87,8 +91,32 @@ function SessionCharts({ samples, screenSummary, screenDomain, lang, t }) {
   const timeDomain = screenDomain || { min: samples[0].ts, max: samples[samples.length - 1].ts };
   const midTs = Math.round((timeDomain.min + timeDomain.max) / 2);
   const series = useMemo(() => sessionDetailSeries(samples), [samples]);
-  const fillRatio = samples.length > 1 ? index / (samples.length - 1) : 0;
+  const duration = timeDomain.max - timeDomain.min;
+  const sliderValue = sessionTimeValue(selected.ts, timeDomain);
+  const sliderActive = duration > 0;
+  const fillRatio = sliderActive ? sliderValue / duration : 0;
   const cursorPct = trackCursorPct(selected.ts, timeDomain);
+  function onSliderInput(e) {
+    const slider = e.currentTarget;
+    const target = nearestSampleIndex(samples, timeDomain.min + Number(slider.value));
+    if (target < 0) return;
+    const snapped = sessionTimeValue(samples[target].ts, timeDomain);
+    // 吸附回当前采样时状态不变、不会重绘；仍要把两套滑块的手柄归位到采样时间。
+    if (Number(slider.value) !== snapped) slider.value = snapped;
+    if (target !== index) setIndex(target);
+  }
+  function onSliderKeyDown(e) {
+    // 原生滑块的 1 秒步进吸附后仍会落回当前采样，方向键直接按采样索引逐点移动。
+    let target = index;
+    if (e.key === 'ArrowLeft' || e.key === 'ArrowDown') target = index - 1;
+    else if (e.key === 'ArrowRight' || e.key === 'ArrowUp') target = index + 1;
+    else if (e.key === 'Home') target = 0;
+    else if (e.key === 'End') target = samples.length - 1;
+    else return;
+    e.preventDefault();
+    const next = Math.max(0, Math.min(samples.length - 1, target));
+    if (next !== index) setIndex(next);
+  }
   return (
     <div class="sd-charts">
       <p class="sd-chart-hint">
@@ -96,32 +124,37 @@ function SessionCharts({ samples, screenSummary, screenDomain, lang, t }) {
         {samples.some((sample) => sample.guide_before === true) && ` ${t('sd_gap_guide')}`}
       </p>
       <div class="sd-inspector">
-        <label class="sd-timeline">
+        <label class="sd-timeline" onKeyDown={onSliderKeyDown}>
           <span>{t('sd_time')}</span>
           <strong>{time}</strong>
-          {samples.length > 1 &&
+          {sliderActive &&
             (style === 'hyperos' ? (
               <input
                 type="range"
                 min="0"
-                max={samples.length - 1}
+                max={duration}
                 step="1"
-                value={index}
+                value={sliderValue}
+                disabled={samples.length < 2}
                 class="hx-range sd-scrubber"
                 style={{ '--hx-progress': fillRatio }}
                 aria-label={t('sd_time')}
                 aria-valuetext={time}
-                onInput={(e) => setIndex(Number(e.currentTarget.value))}
+                onInput={onSliderInput}
+                onChange={onSliderInput}
               />
             ) : (
               <md-slider
                 min="0"
-                max={samples.length - 1}
-                value={index}
+                max={duration}
+                step="1"
+                value={sliderValue}
+                disabled={samples.length < 2}
                 class="sd-scrubber"
                 aria-label={t('sd_time')}
                 aria-valuetext={time}
-                onInput={(e) => setIndex(Number(e.currentTarget.value))}
+                onInput={onSliderInput}
+                onChange={onSliderInput}
               />
             ))}
         </label>
@@ -145,17 +178,21 @@ function SessionCharts({ samples, screenSummary, screenDomain, lang, t }) {
           {series.map((config) => {
             if (!config.points.length) return null;
             const ticks = sessionTrackTicks(samples, config);
+            const digits = ticks[0].digits;
             const pointIndex = config.points.findIndex((point) => point.x === Number(selected.ts));
             const point = config.points[pointIndex];
             function selectPoint(next) {
               const target = config.points[next];
               if (target) setIndex(samples.findIndex((sample) => sample.ts === target.x));
             }
+            function stepMissing(direction) {
+              selectPoint(stepTrackPoint(config.points, selected.ts, direction));
+            }
             return (
               <div class="sd-track" key={config.field} data-series={config.field}>
                 <div class="sd-track-head">
                   <h3>{t(config.label)}</h3>
-                  <span class="sd-last">{seriesValue(point, config, t)}</span>
+                  <span class="sd-last">{seriesValue(point, config, t, digits)}</span>
                 </div>
                 <div class="sd-track-body">
                   <div class="sd-track-scale" aria-hidden="true">
@@ -173,6 +210,7 @@ function SessionCharts({ samples, screenSummary, screenDomain, lang, t }) {
                       scrubbable={config.points.length > 1}
                       onSelect={selectPoint}
                       onScrub={selectPoint}
+                      onStepMissing={stepMissing}
                       selected={pointIndex >= 0 ? pointIndex : null}
                       label={t('chart_controls', { name: t(config.label) })}
                     />
@@ -191,11 +229,11 @@ function SessionCharts({ samples, screenSummary, screenDomain, lang, t }) {
         {timeDomain.max > timeDomain.min && (
           <div class="sd-time-range">
             <span aria-label={screenDomain ? undefined : t('sd_range_start')}>
-              {fmtTs(lang, timeDomain.min, true)}
+              {fmtSessionClock(timeDomain.min)}
             </span>
-            <span class="sd-time-mid">{fmtTs(lang, midTs, true)}</span>
+            <span class="sd-time-mid">{fmtSessionClock(midTs)}</span>
             <span aria-label={screenDomain ? undefined : t('sd_range_end')}>
-              {fmtTs(lang, timeDomain.max, true)}
+              {fmtSessionClock(timeDomain.max)}
             </span>
           </div>
         )}

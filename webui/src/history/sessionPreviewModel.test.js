@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { parseJsonResult } from '../core.js';
 import stdout from './fixtures/session-current.json?raw';
 import {
+  seriesValue,
   sessionChartRows,
   sessionDetailSeries,
   sessionScreenDomain,
@@ -100,6 +101,64 @@ describe('sessionTrackTicks 轨道刻度', () => {
       )
     ).toHaveLength(1);
     expect(sessionTrackTicks([], series[0])).toEqual([]);
+  });
+
+  it('窄量程按需提高精度，不再把三档都显示成同一个值', () => {
+    const voltage = sessionChartRows([
+      { ts: 100, current_ua: 0, voltage_uv: 4_000_000, cap: 80, temp_c: 25 },
+      { ts: 140, current_ua: 0, voltage_uv: 4_002_000, cap: 80, temp_c: 25 },
+    ]);
+    const config = sessionDetailSeries(voltage).find((item) => item.field === 'voltage_uv');
+    const ticks = sessionTrackTicks(voltage, config);
+    expect(ticks.map((tick) => tick.text)).toEqual(['4.002', '4.001', '4.000']);
+    expect(ticks.map((tick) => Math.round(tick.top))).toEqual([5, 50, 95]);
+    const svg = sessionTrackChart(voltage, config, 0, { min: 100, max: 140 });
+    const gridY = [...svg.matchAll(/class="ts-grid" x1="0" y1="([\d.]+)"/g)].map((match) =>
+      Number(match[1])
+    );
+    expect(gridY).toEqual(ticks.map((tick) => Number(((tick.top / 100) * 120).toFixed(1))));
+    expect(gridY).toEqual([6, 60, 114]);
+  });
+
+  it('选中读数复用当前轨道刻度的精度', () => {
+    const voltage = sessionChartRows([
+      { ts: 100, current_ua: 0, voltage_uv: 4_000_000, cap: 80, temp_c: 25 },
+      { ts: 140, current_ua: 0, voltage_uv: 4_002_000, cap: 80, temp_c: 25 },
+    ]);
+    const config = sessionDetailSeries(voltage).find((item) => item.field === 'voltage_uv');
+    const ticks = sessionTrackTicks(voltage, config);
+    expect(ticks.map((tick) => tick.digits)).toEqual([3, 3, 3]);
+    expect(seriesValue(config.points[1], config, () => '', ticks[0].digits)).toBe('4.002 V');
+    expect(seriesValue(config.points[1], config, () => '')).toBe('4.00 V');
+  });
+
+  it('首尾可分辨而中档撞值时减少刻度，保持原精度与网格对齐', () => {
+    const voltage = sessionChartRows([
+      { ts: 100, current_ua: 0, voltage_uv: 4_004_000, cap: 80, temp_c: 25 },
+      { ts: 140, current_ua: 0, voltage_uv: 4_006_000, cap: 80, temp_c: 25 },
+    ]);
+    const config = sessionDetailSeries(voltage).find((item) => item.field === 'voltage_uv');
+    const ticks = sessionTrackTicks(voltage, config);
+    expect(ticks.map((tick) => tick.text)).toEqual(['4.01', '4.00']);
+    expect(ticks.map((tick) => Math.round(tick.top))).toEqual([5, 95]);
+    const svg = sessionTrackChart(voltage, config, 0, { min: 100, max: 140 });
+    expect(svg.match(/class="ts-grid"/g)).toHaveLength(2);
+    expect(svg).toContain('y1="6.0"');
+    expect(svg).toContain('y1="114.0"');
+  });
+
+  it('精度有上限，极窄量程退化为单档而不继续加宽刻度列', () => {
+    const voltage = sessionChartRows([
+      { ts: 100, current_ua: 0, voltage_uv: 4_000_000, cap: 80, temp_c: 25 },
+      { ts: 140, current_ua: 0, voltage_uv: 4_000_001, cap: 80, temp_c: 25 },
+    ]);
+    const config = sessionDetailSeries(voltage).find((item) => item.field === 'voltage_uv');
+    const ticks = sessionTrackTicks(voltage, config);
+    expect(ticks.map((tick) => tick.text)).toEqual(['4.0000']);
+    expect(ticks[0].top).toBeCloseTo(5, 5);
+    const svg = sessionTrackChart(voltage, config, 0, { min: 100, max: 140 });
+    expect(svg.match(/class="ts-grid"/g)).toHaveLength(1);
+    expect(svg).toContain('y1="6.0"');
   });
 });
 

@@ -524,7 +524,7 @@ window.ksu = {
           { ts: ts - 60, current_ua: 1500000, voltage_uv: null, cap: kind === 'charge' ? 70 : 75, temp_c: 0 },
           { ts: ts - 45, current_ua: 1800000, voltage_uv: 4120000, cap: kind === 'charge' ? 71 : 73, temp_c: 28, screen: 'on' },
           { ts: ts - 30, current_ua: 2050000, voltage_uv: 4160000, cap: 72, temp_c: 29, screen: 'on' },
-          { ts: ts - 15, current_ua: 2250000, voltage_uv: 4190000, cap: kind === 'charge' ? 73 : 71, temp_c: 30, screen: 'on' },
+          { ts: ts - 6, current_ua: 2250000, voltage_uv: 4190000, cap: kind === 'charge' ? 73 : 71, temp_c: 30, screen: 'on' },
           { ts: ts, current_ua: 2500000, voltage_uv: 4210000, cap: kind === 'charge' ? 75 : 70, temp_c: 31, screen: 'on' }
         ]
       });

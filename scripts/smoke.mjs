@@ -9,6 +9,7 @@ import { join } from 'node:path';
 import { contrastRatio } from '../webui/src/contrast.js';
 import { ROOT } from './lib/root.mjs';
 import { createSmokeServer, HOST_STUB, launch, SMOKE_DATA } from './lib/smoke-host.mjs';
+import { checkSampleNavigation, checkTrendNavigation } from './lib/chart-checks.mjs';
 
 const WEBROOT = join(ROOT, 'webroot');
 const server = createSmokeServer(WEBROOT);
@@ -427,6 +428,12 @@ try {
     await page.locator('#page_overview .hero-head .badge').innerText()
   );
   const heroMeta = await page.locator('#page_overview .hero-meta').innerText();
+  const spark = page.locator('#page_overview .hero [data-field="est-trend"]');
+  check(
+    (await spark.locator('[role="img"][aria-label] svg path').count()) > 0 &&
+      (await spark.locator('.pt[data-i]').count()) === 0,
+    '概览：主卡估算走势提供读屏名称且不重复创建交互命中区'
+  );
   check(
     heroMeta.includes('Based on') &&
       heroMeta.includes('42 samples') &&
@@ -1376,13 +1383,14 @@ try {
   await page.mouse.move(sliderBox.x + sliderBox.width / 2, sliderY, { steps: 6 });
   await page.mouse.up();
   check(
-    (await sampleTime.inputValue()) === '2' &&
-      (await detail.locator('.sd-sample-position').innerText()) === '3 / 5',
+    (await sampleTime.evaluate(
+      (el) => Number(el.value) === (Number(el.min) + Number(el.max)) / 2
+    )) && (await detail.locator('.sd-sample-position').innerText()) === '3 / 5',
     '会话：拖动时间滑条同步更新轨道、序号和采样点'
   );
   await sampleTime.press('Home');
   check(
-    (await sampleTime.inputValue()) === '0' &&
+    (await sampleTime.evaluate((el) => Number(el.value) === Number(el.min))) &&
       (await sampleTime.evaluate((el) => el.matches(':focus-visible'))),
     '会话：时间滑条支持键盘跳到首个采样点并显示焦点'
   );
@@ -1539,13 +1547,32 @@ try {
     scrollBeforeSwitch + '→' + scrollAfterSwitch
   );
 
-  // ②「加载更早」失败：底部错误行 + 重试恢复；切 7 天会重新拉第一页（has_more 恢复）
+  await page.evaluate(() => {
+    window.__crHistoryFail = true;
+  });
   await page.locator('#hist_days_select').click();
   await page.getByRole('option', { name: '7 d' }).click();
+  const retryRange = page.locator('#page_history .hist-empty[role="alert"] .load-more');
+  await retryRange.waitFor();
+  check(
+    (await page.locator('#page_history .tl-item').count()) === 0 &&
+      (await page.locator('#page_history .hist-stat').allInnerTexts()).every((s) =>
+        s.includes('—')
+      ),
+    '历史：时间范围变更失败时隐藏旧记录及旧摘要数值'
+  );
+  await page.evaluate(() => {
+    window.__crHistoryFail = false;
+  });
+  await retryRange.click();
   await page.waitForFunction(
     () => document.querySelectorAll('#page_history .tl-item').length === 5,
     null,
     { timeout: 10000 }
+  );
+  check(
+    (await page.locator('#page_history .hist-stat').allInnerTexts()).some((s) => /\d/.test(s)),
+    '历史：按新时间范围重试成功后恢复摘要'
   );
   await page.evaluate(() => {
     window.__crHistoryFail = true;
@@ -3016,6 +3043,7 @@ try {
     const nextChart = narrowPage.locator('.trend-hero').nth(1);
     const chartPosition = (el) => el.offsetTop;
     await capChart.locator('.chart circle.pt').first().waitFor();
+    await checkTrendNavigation(narrowPage);
     const nextChartTop = await nextChart.evaluate(chartPosition);
     // 等待采信点选中后关联入口启用，避免历史重新取数或关闭筛选时选中被清空。
     function selectAcceptedEvidence() {
@@ -3126,8 +3154,12 @@ try {
     );
     check(Math.abs(narrowAxisSize - 12) < 0.2, `会话：${lang} 窄屏刻度为 12px`);
     const slider = session.locator('md-slider.sd-scrubber input');
+    await checkSampleNavigation(session);
     await slider.press('ArrowLeft');
-    check((await slider.inputValue()) === '3', `会话：${lang} 官方采样滑块支持键盘操作`);
+    check(
+      (await session.locator('.sd-sample-position').innerText()) === '4 / 5',
+      `会话：${lang} 官方采样滑块支持键盘操作`
+    );
     await session
       .locator('dialog')
       .screenshot({ path: join(SHOTS, `session-curves-narrow-${lang}.png`) });

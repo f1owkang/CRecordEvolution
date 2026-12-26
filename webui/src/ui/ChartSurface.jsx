@@ -32,10 +32,19 @@ function ChartSurface(props) {
   function onKeyDown(e) {
     if (!interactive) return;
     const count = props.count;
-    const current = props.selected == null ? count - 1 : props.selected;
+    const current = props.selected ?? count - 1;
     if (e.key === 'Escape' && props.selected != null) {
       e.stopPropagation();
       props.onSelect(null);
+      return;
+    }
+    if (
+      props.selected == null &&
+      props.onStepMissing &&
+      (e.key === 'ArrowLeft' || e.key === 'ArrowRight')
+    ) {
+      e.preventDefault();
+      props.onStepMissing(e.key === 'ArrowLeft' ? -1 : 1);
       return;
     }
     let target;
@@ -45,7 +54,9 @@ function ChartSurface(props) {
     else if (e.key === 'End') target = count - 1;
     else return;
     e.preventDefault();
-    props.onSelect(target);
+    // 方向键与拖动一样只定位，点按同一根柱子才切换选中状态。
+    const move = props.onScrub || props.onSelect;
+    move(target);
   }
 
   function onPointerDown(e) {
