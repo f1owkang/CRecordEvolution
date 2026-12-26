@@ -187,7 +187,7 @@ function OverviewHero({ m, t }) {
         ) : m.unavailableText ? (
           <div class="hero-unavailable">{m.unavailableText}</div>
         ) : null}
-        {m.estTrend ? <EstimateTrend trend={m.estTrend} t={t} /> : null}
+        {m.pctText != null && m.estTrend ? <EstimateTrend trend={m.estTrend} t={t} /> : null}
       </div>
       {m.capacities && (
         <dl class="health-capacities">
