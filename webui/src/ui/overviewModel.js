@@ -7,12 +7,15 @@ import {
   fmtInt,
   fmtFix,
   fmtMah,
+  fmtShortDate,
   fmtTemp,
 } from '../core.js';
-import { ascByTs, pickPairs, svgLine } from '../charts.js';
+import { ascByTs, pickPairs, svgLine, svgTsLine } from '../charts.js';
 
 // 质量哨兵的四路容量口径，数组顺序即详情里的展示顺序
 const QUAL_CHANNELS = ['ema', 'mid', 'dis', 'full'];
+const EST_SPARK_W = 104;
+const EST_SPARK_H = 44;
 
 // 估算超过这个时长仍未被新会话刷新就标「已过期」：容量估算本身是慢变量，
 // 14 天足以排除一次放电校准的正常间隔，又不会把一个月不充电误报成失效。
@@ -189,6 +192,12 @@ function overviewEstMeta(doc, lang, t) {
   return parts.length ? t('overview_meta_evidence', { list: parts.join(' · ') }) : '';
 }
 
+function overviewSparkRange(lang, firstTs, lastTs) {
+  const first = fmtShortDate(lang, firstTs);
+  const last = fmtShortDate(lang, lastTs);
+  return first === last ? first : first + ' – ' + last;
+}
+
 // 健康度状态（ready/learning/unavailable/uncertain/stale）由字段推导：
 // 设计容量缺失=不可用；还没有采信估算=学习中；互检不一致=存疑；估算太久未刷新
 // =已过期；其余=正常。未知字段不猜测，按已有证据降级。
@@ -265,6 +274,34 @@ function buildOverviewModel(doc, lang, t) {
   const designOK = design != null && Number(design) > 0;
   const showEst = designOK || recent.length > 0;
   const estPoints = pickPairs(recentAsc, 'ts', 'mah');
+  // recent 已由后端按当前电池档案筛选：直接复用容量估算点，至少两点才构成走势。
+  const estTrend =
+    estPoints.length >= 2
+      ? {
+          svg: svgTsLine(
+            recentAsc,
+            EST_SPARK_W,
+            EST_SPARK_H,
+            'var(--data-capacity)',
+            'mah',
+            null,
+            null,
+            null,
+            true,
+            true
+          ),
+          label:
+            t('panel_est') +
+            ' · ' +
+            t('health_capacity_estimate') +
+            ' · ' +
+            overviewSparkRange(lang, estPoints[0].x, estPoints[estPoints.length - 1].x) +
+            ' · ' +
+            t('est_cap_latest', {
+              mah: fmtGroup(estPoints[estPoints.length - 1].y),
+            }),
+        }
+      : null;
   const latest = recent.length ? recent[0] : null;
   // 选中点高亮要重画 SVG：estSvg 返回一个按选中下标生成图的函数，
   // 组件只负责把当前下标传进来（图表数据仍全部来自这里）。
@@ -310,6 +347,7 @@ function buildOverviewModel(doc, lang, t) {
     estSvg,
     estPoints,
     estCap,
+    estTrend,
     charge: buildChargeModel(doc, lang, t),
     device: buildDeviceModel(doc?.device, t),
   };

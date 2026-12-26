@@ -4,6 +4,7 @@ import { ChartSurface } from './ChartSurface.jsx';
 import { useTr } from './context.js';
 import { Card, Progress, RowButton } from './material.jsx';
 import { buildOverviewModel } from './overviewModel.js';
+import './overviewTrend.css';
 
 function ChartCard(props) {
   const { t } = useTr();
@@ -156,6 +157,20 @@ function DeviceCard({ model }) {
   );
 }
 
+function EstimateTrend({ trend, t }) {
+  return (
+    <figure class="overview-trend" data-field="est-trend">
+      <figcaption class="overview-trend-caption">{t('panel_est')}</figcaption>
+      <div
+        class="overview-trend-plot"
+        role="img"
+        aria-label={trend.label}
+        dangerouslySetInnerHTML={{ __html: trend.svg }}
+      />
+    </figure>
+  );
+}
+
 function OverviewHero({ m, t }) {
   return (
     <Card class="hero">
@@ -163,14 +178,17 @@ function OverviewHero({ m, t }) {
         <h2>{t('health_title')}</h2>
         {m.badgeText ? <span class={m.badgeClass}>{m.badgeText}</span> : null}
       </div>
-      {m.pctText != null ? (
-        <div class="hero-line">
-          {m.pctText}
-          <span class="unit">%</span>
-        </div>
-      ) : m.unavailableText ? (
-        <div class="hero-unavailable">{m.unavailableText}</div>
-      ) : null}
+      <div class="overview-hero-reading">
+        {m.pctText != null ? (
+          <div class="hero-line">
+            {m.pctText}
+            <span class="unit">%</span>
+          </div>
+        ) : m.unavailableText ? (
+          <div class="hero-unavailable">{m.unavailableText}</div>
+        ) : null}
+        {m.estTrend ? <EstimateTrend trend={m.estTrend} t={t} /> : null}
+      </div>
       {m.capacities && (
         <dl class="health-capacities">
           {Object.entries(m.capacities).map(([key, value]) => (

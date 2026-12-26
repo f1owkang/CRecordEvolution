@@ -1,5 +1,12 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { CB_OBSERVE_MS, hostColorSupported, parseJsonResult, run, syncModuleLang } from './core.js';
+import {
+  CB_OBSERVE_MS,
+  contentFP,
+  hostColorSupported,
+  parseJsonResult,
+  run,
+  syncModuleLang,
+} from './core.js';
 
 const CB_PREFIX = '__cr_cb_';
 
@@ -270,5 +277,60 @@ describe('syncModuleLang 入参白名单', () => {
     syncModuleLang('zh ');
     syncModuleLang('');
     expect(exec).not.toHaveBeenCalled();
+  });
+});
+
+describe('contentFP 实时指纹按实际格式化去重', () => {
+  function liveDoc(live) {
+    return {
+      channel: 'stable',
+      updated: '2026-01-01 00:00:00',
+      live,
+    };
+  }
+
+  it.each([
+    ['current_ua（两位小数 A）', (v) => ({ live: { current_ua: v } }), -125000, -124000, -125001],
+    ['voltage_uv（两位小数 V）', (v) => ({ live: { voltage_uv: v } }), 3505000, 3506000, 3504999],
+    ['power_mw（一位小数 W）', (v) => ({ live: { power_mw: v } }), 1450, 1460, 1449],
+    ['temp_c（一位小数）', (v) => ({ temp_c: v }), 31.54, 31.55, 31.500001],
+  ])('%s 按显示字符串去重', (_name, make, firstValue, otherValue, sameValue) => {
+    const first = contentFP(make(firstValue));
+    expect(first).not.toBe(contentFP(make(otherValue)));
+    expect(first).toBe(contentFP(make(sameValue)));
+  });
+
+  const base = liveDoc({
+    status: 'Charging',
+    cap: 76,
+    charging: {
+      start_ts: 100,
+      start_cap: 61,
+      cap: 76,
+      acc_uah: 1234500,
+      secs: 600,
+      eta_min: 420,
+      avg_current_ua: 100000,
+      extra_field: 'a',
+    },
+  });
+  const withCharging = (patch) =>
+    liveDoc({ ...base.live, charging: { ...base.live.charging, ...patch } });
+
+  it('充电会话累计电量按原显示粒度折叠', () => {
+    expect(contentFP(withCharging({ acc_uah: 1234000 }))).not.toBe(contentFP(base));
+    expect(contentFP(withCharging({ acc_uah: 1234600 }))).toBe(contentFP(base));
+  });
+
+  it('保留状态、时间戳和其它原始字段', () => {
+    expect(contentFP(withCharging({ start_ts: 101 }))).not.toBe(contentFP(base));
+    expect(contentFP(withCharging({ avg_current_ua: 150000 }))).not.toBe(contentFP(base));
+    expect(contentFP(withCharging({ extra_field: 'b' }))).not.toBe(contentFP(base));
+    expect(contentFP({ ...base, live: { ...base.live, status: 'Full' } })).not.toBe(
+      contentFP(base)
+    );
+    expect(contentFP({ ...base, live: { ...base.live, cap: 77 } })).not.toBe(contentFP(base));
+    expect(contentFP({ ...base, cycles: 1 })).not.toBe(contentFP({ ...base, cycles: 2 }));
+    expect(contentFP({ ...base, updated: 'other' })).toBe(contentFP(base));
   });
 });

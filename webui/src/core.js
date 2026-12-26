@@ -522,12 +522,20 @@ function contentFP(doc) {
   if (doc.calib != null) out.calib = fpCalib(doc.calib);
   if (doc.live != null) out.live = fpLive(doc.live);
   if (doc.daemon != null) out.daemon = fpDaemon(doc.daemon);
-  // 温度变化要重绘，但按 0.1℃ 粒度纳入指纹，避免浮点尾数抖动让整棵树重建。
+  // 温度变化要重绘，但按展示的 0.1℃ 字符串纳入指纹，避免浮点尾数抖动让整棵树重建。
   if (doc.temp_c != null) {
     const n = Number(doc.temp_c);
-    out.temp_c = isFinite(n) ? Math.round(n * 10) / 10 : doc.temp_c;
+    out.temp_c = isFinite(n) ? fmtFix(n, 1) : doc.temp_c;
   }
   return JSON.stringify(out);
+}
+
+// 指纹必须跟卡片最终显示的字符串一致：toFixed 的进位边界不等于
+// Math.round(v / step)，例如 -125000/-124000µA 显示为 -0.13/-0.12 A，
+// 3505000/3506000µV 显示为 3.50/3.51 V，固定步长取整会把它们合并。
+function fpFixed(v, divisor, digits) {
+  const n = Number(v);
+  return isFinite(n) ? fmtFix(n / divisor, digits) : v;
 }
 
 function fpRound(v, step) {
@@ -555,13 +563,13 @@ function fpCalib(calib) {
 }
 
 // 实时值按卡片显示粒度取整（电流 10mA / 功率 0.1W / 电压 0.01V / 电量 1mAh /
-// 会话时长 1 分钟），这样显示不变时指纹也不变；cap/status 原值，充电状态切换必然触发重绘。
+// 会话时长 1 分钟），但必须与 toFixed 的实际进位一致，不能直接 Math.round(v/step)。
 function fpLive(live) {
   if (!live || typeof live !== 'object') return live;
   const out = fpCopy(live);
-  if (out.current_ua != null) out.current_ua = fpRound(out.current_ua, 10000);
-  if (out.power_mw != null) out.power_mw = fpRound(out.power_mw, 100);
-  if (out.voltage_uv != null) out.voltage_uv = fpRound(out.voltage_uv, 10000);
+  if (out.current_ua != null) out.current_ua = fpFixed(out.current_ua, 1e6, 2);
+  if (out.power_mw != null) out.power_mw = fpFixed(out.power_mw, 1000, 1);
+  if (out.voltage_uv != null) out.voltage_uv = fpFixed(out.voltage_uv, 1e6, 2);
   if (out.charging && typeof out.charging === 'object') {
     const c = fpCopy(out.charging);
     if (c.acc_uah != null) c.acc_uah = fpRound(c.acc_uah, 1000);

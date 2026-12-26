@@ -1,0 +1,49 @@
+.overview-hero-reading {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: var(--space-md);
+  min-width: 0;
+}
+
+.overview-hero-reading > .hero-line,
+.overview-hero-reading > .hero-unavailable {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.overview-trend {
+  flex: 0 1 104px;
+  min-width: 72px;
+  margin: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-xs);
+}
+
+.overview-trend-caption {
+  color: var(--mute);
+  font-size: var(--text-label);
+  line-height: 16px;
+}
+
+.overview-trend-plot {
+  min-width: 0;
+  pointer-events: none;
+}
+
+.overview-trend-plot svg {
+  display: block;
+  width: 100%;
+  height: auto;
+}
+
+@media (max-width: 360px) {
+  .overview-hero-reading {
+    gap: var(--space-sm);
+  }
+
+  .overview-trend {
+    flex-basis: 88px;
+  }
+}

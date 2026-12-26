@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { fmtShortDate } from '../core.js';
 import { translate } from '../i18n.js';
 import { buildOverviewModel } from './overviewModel.js';
 
@@ -189,5 +190,85 @@ describe('buildOverviewModel 趋势', () => {
       zh
     );
     expect(ins.trendText).toBe('数据积累中 · 5/28 天');
+  });
+});
+
+describe('buildOverviewModel 健康主卡容量估算走势', () => {
+  const recent = [
+    { ts: 1700172800, mah: 4700 },
+    { ts: 1700000000, mah: 4600 },
+    { ts: 1700086400, mah: 4650 },
+  ];
+
+  it('复用当前档案的 recent 估算点，按时间顺序生成小图与容量含义标签', () => {
+    const m = buildOverviewModel(doc({ recent }), 'zh', zh);
+    expect(m.estTrend).not.toBeNull();
+    expect(m.estTrend.svg).toContain('<svg');
+    expect(m.estTrend.svg).toContain('aria-hidden="true"');
+    expect(m.estTrend.svg).toContain('var(--data-capacity)');
+    expect(m.estTrend.svg).toContain('viewBox="0 0 104 44"');
+    expect(m.estTrend.svg).toContain('stroke-width="2"');
+    expect(m.estTrend.svg).not.toContain('<circle');
+    expect(m.estTrend.svg).not.toContain('class="pt"');
+    expect(m.estTrend.label).toBe(
+      '估算趋势 · 实测容量 · ' +
+        fmtShortDate('zh', 1700000000) +
+        ' – ' +
+        fmtShortDate('zh', 1700172800) +
+        ' · 最新 4,700 mAh'
+    );
+    const english = buildOverviewModel(doc({ recent }), 'en', en);
+    expect(english.estTrend.label).toContain('Estimate trend');
+    expect(english.estTrend.label).toContain('Estimated capacity');
+    expect(english.estTrend.label).toContain('Latest 4,700 mAh');
+  });
+
+  it('缺少估算点或只有一个有效点时隐藏走势', () => {
+    expect(buildOverviewModel(doc({ recent: [] }), 'zh', zh).estTrend).toBeNull();
+    expect(buildOverviewModel(doc({ recent: null }), 'zh', zh).estTrend).toBeNull();
+    expect(
+      buildOverviewModel(doc({ recent: [{ ts: 1700000000, mah: 4600 }] }), 'zh', zh).estTrend
+    ).toBeNull();
+    expect(
+      buildOverviewModel(
+        doc({
+          recent: [
+            { ts: null, mah: 5000 },
+            { ts: 1700000000, mah: 4600 },
+            { ts: 1700086400, mah: '' },
+          ],
+        }),
+        'zh',
+        zh
+      ).estTrend
+    ).toBeNull();
+  });
+
+  it('无效点不参与走势，但有效点达到两个时仍显示', () => {
+    const m = buildOverviewModel(
+      doc({
+        recent: [
+          { ts: 1700086400, mah: 4650 },
+          { ts: null, mah: 9999 },
+          { ts: 1700000000, mah: 4600 },
+          { ts: 1700172800, mah: '' },
+        ],
+      }),
+      'zh',
+      zh
+    );
+    expect(m.estTrend).not.toBeNull();
+    expect(m.estTrend.label).toContain('最新 4,650 mAh');
+  });
+
+  it('200 点走势使用 compact SVG，不生成逐点命中圈', () => {
+    const many = Array.from({ length: 200 }, (_, i) => ({
+      ts: 1700000000 + i * 3600,
+      mah: 4500 + (i % 11) * 10,
+    }));
+    const m = buildOverviewModel(doc({ recent: many }), 'zh', zh);
+    expect(m.estTrend).not.toBeNull();
+    expect(m.estTrend.svg).not.toContain('<circle');
+    expect(m.estTrend.svg).not.toContain('class="pt"');
   });
 });
