@@ -1378,24 +1378,42 @@ html[data-theme='my']:not([data-black='1']) .health-evidence {
 .tl-card.is-invalid {
   opacity: 0.78;
 }
+/* 尾部箭头独占固定列：320px 英文放电标题的 pill 换行时，箭头仍贴标题首行右侧。 */
 .tl-top {
-  display: flex;
-  align-items: center;
-  gap: 7px;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: start;
+  column-gap: 7px;
   font-size: var(--text-micro);
   color: var(--mute);
 }
+.tl-fields {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px 7px;
+  min-width: 0;
+}
 .tl-kind {
+  flex: none;
+  white-space: nowrap;
   font-size: var(--text-body);
   line-height: 20px;
   font-weight: var(--weight-medium);
   color: var(--fg);
 }
 .tl-time {
+  flex: none;
+  white-space: nowrap;
   font-variant-numeric: tabular-nums;
 }
+.tl-fields > .pill {
+  flex: none;
+}
 .tl-row-chevron {
-  margin-inline-start: auto;
+  display: grid;
+  place-items: center;
+  height: 20px;
 }
 .pill {
   display: inline-flex;
@@ -1654,6 +1672,13 @@ md-dialog .sd-grip:active::before {
 }
 .sd-charts {
   margin-top: var(--space-md);
+  /* 轨道几何：卡片左右 12px 内边距 + 32px 刻度列 + 4px 间隔，绘图区宽 = 内容宽 - 60px。
+     状态条与时间轴共用这些量，才能和轨迹实际 5%–95% 的绘制边界对齐。 */
+  --sd-track-scale-w: 32px;
+  --sd-track-gap: var(--space-xs);
+  --sd-track-pad: var(--space-md);
+  --sd-plot-fifth: 3px;
+  --sd-track-fifth: 1.8px;
 }
 .sd-chart-hint {
   color: var(--mute);
@@ -1756,6 +1781,7 @@ md-slider.sd-scrubber {
 }
 .sd-track-scale {
   position: relative;
+  width: 32px;
   min-width: 32px;
   font-size: var(--text-label);
   line-height: 12px;
@@ -1790,6 +1816,8 @@ md-slider.sd-scrubber {
   align-items: center;
   gap: var(--space-sm);
   margin-top: var(--space-xs);
+  margin-inline: calc(5% + var(--sd-track-scale-w) + var(--sd-track-gap) - var(--sd-track-fifth))
+    calc(5% - var(--sd-track-fifth));
   color: var(--mute);
   font-size: var(--text-micro);
   font-variant-numeric: tabular-nums;
@@ -2424,7 +2452,11 @@ svg .pt {
   position: relative;
   display: flex;
   height: 6px;
-  margin: 8px 5% 0; /* 与 svgTsLine 的横轴边距对齐。 */
+  margin: 8px calc(5% + var(--sd-track-pad) - var(--sd-plot-fifth)) 0
+    calc(
+      5% + var(--sd-track-pad) + var(--sd-track-scale-w) + var(--sd-track-gap) -
+        var(--sd-plot-fifth)
+    );
   overflow: hidden;
   border-radius: 999px;
   background: var(--border);
@@ -2555,4 +2587,85 @@ md-list-item.trend-toggle {
 }
 md-list-item.tl-toggle > .tl-sub {
   white-space: normal;
+}
+
+/* 短横屏（如 844×390）会话弹层：左侧摘要、右侧轨道两栏并排，压缩非交互留白，
+   让第一条完整轨道（标题、曲线和口径说明）落在首屏；可操作控件保持原命中高度。 */
+@media (orientation: landscape) and (max-height: 480px) and (min-width: 600px) {
+  .sd-toolbar {
+    padding-top: 4px;
+    padding-bottom: 4px;
+  }
+  .sd-scroll {
+    padding-top: 2px;
+  }
+  .sd-body {
+    padding-top: 2px;
+  }
+  .sd-body:has(> .sd-charts) {
+    display: grid;
+    grid-template-columns: minmax(200px, 240px) minmax(0, 1fr);
+    align-items: start;
+    column-gap: 16px;
+  }
+  .sd-body:has(> .sd-charts) > .sd-overview {
+    grid-column: 1;
+    min-width: 0;
+    padding: 8px 12px;
+  }
+  .sd-body:has(> .sd-charts) > .sd-charts {
+    grid-column: 2;
+    min-width: 0;
+    margin-top: 0;
+  }
+  .sd-body:has(> .sd-charts) > .sd-note {
+    grid-column: 2;
+  }
+  .sd-body:has(> .sd-charts) .sd-primary {
+    font-size: var(--text-title-lg);
+    line-height: 28px;
+  }
+  .sd-body:has(> .sd-charts) .sd-overview .sd-facts {
+    margin-top: var(--space-xs);
+  }
+  .sd-body:has(> .sd-charts) .sd-facts > div {
+    padding-block: 2px;
+  }
+  .sd-body:has(> .sd-charts) .sd-chart-hint {
+    margin-bottom: 2px;
+  }
+  .sd-body:has(> .sd-charts) .sd-inspector {
+    margin-left: 0;
+    margin-right: 0;
+    padding: 4px 0;
+  }
+  .sd-body:has(> .sd-charts) .sd-timeline {
+    grid-template-columns: auto auto minmax(0, 1fr);
+    gap: 4px 8px;
+  }
+  .sd-body:has(> .sd-charts) .sd-timeline > .sd-scrubber {
+    grid-column: auto;
+    min-width: 0;
+  }
+  .sd-body:has(> .sd-charts) .sd-screen-strip {
+    margin-top: 4px;
+  }
+  .sd-body:has(> .sd-charts) .sd-tracks-card {
+    margin-top: 4px;
+    padding-top: 4px;
+    padding-bottom: 4px;
+  }
+  .sd-body:has(> .sd-charts) .sd-track-body {
+    margin-top: 4px;
+  }
+  .sd-body:has(> .sd-charts) .sd-track + .sd-track {
+    margin-top: 4px;
+    padding-top: 4px;
+  }
+}
+
+@media (max-width: 360px) {
+  .sd-time-range {
+    gap: var(--space-xs);
+  }
 }

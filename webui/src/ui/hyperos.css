@@ -1185,6 +1185,14 @@ html[data-style='hyperos'] .tl-top {
   line-height: 18px;
 }
 
+html[data-style='hyperos'] .tl-fields {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px var(--space-sm);
+  min-width: 0;
+}
+
 html[data-style='hyperos'] .tl-kind {
   color: var(--fg);
   font-size: var(--text-body);
@@ -1848,7 +1856,11 @@ html[data-style='hyperos'] .sd-state.is-err {
 
 html[data-style='hyperos'] .sd-screen-strip {
   height: 7px;
-  margin-inline: 5%; /* 与轨道横轴的 5% 内边距对齐。 */
+  margin-inline: calc(
+      5% + var(--sd-track-pad) + var(--sd-track-scale-w) + var(--sd-track-gap) -
+        var(--sd-plot-fifth)
+    )
+    calc(5% + var(--sd-track-pad) - var(--sd-plot-fifth));
   margin-top: var(--space-sm);
   background: var(--border);
 }
@@ -1933,6 +1945,21 @@ html[data-style='hyperos'] .skeleton {
 
 html[data-style='hyperos'] .health-empty.is-err {
   color: var(--err-fg);
+}
+
+@media (orientation: landscape) and (max-height: 480px) and (min-width: 600px) {
+  html[data-style='hyperos'] .hx-dialog.sd-sheet .sd-toolbar {
+    padding-top: 10px;
+    padding-bottom: 4px;
+  }
+
+  html[data-style='hyperos'] .sd-scroll {
+    padding-top: 2px;
+  }
+
+  html[data-style='hyperos'] .sd-body {
+    padding-top: 2px;
+  }
 }
 
 @media (max-width: 360px) {

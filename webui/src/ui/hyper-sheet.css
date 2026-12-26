@@ -154,26 +154,18 @@ html[data-style='hyperos'] .sd-inspector .hx-range {
 
 html[data-style='hyperos'] input.hx-range[type='range']::-webkit-slider-runnable-track {
   box-sizing: border-box;
-  padding-inline: 4px;
-  height: 28px;
+  height: 12px;
   border-radius: 999px;
   background-color: var(--border);
-  background-image:
-    radial-gradient(circle at 50% 50%, var(--accent) 0 13.75px, transparent 14px),
-    linear-gradient(var(--accent), var(--accent));
-  background-position:
-    calc(var(--hx-progress) * 100%) 0,
-    0 0;
-  background-size:
-    28px 28px,
-    calc(14px + (100% - 28px) * var(--hx-progress)) 100%;
+  background-image: linear-gradient(var(--accent), var(--accent));
+  background-size: calc(10px + (100% - 20px) * var(--hx-progress)) 100%;
   background-repeat: no-repeat;
 }
 
 html[data-style='hyperos'] input.hx-range[type='range']::-webkit-slider-thumb {
   width: 20px;
   height: 20px;
-  margin-top: 4px;
+  margin-top: -4px;
   border: 0;
   border-radius: 50%;
   background: #ffffff;
@@ -190,13 +182,13 @@ html[data-style='hyperos'] input.hx-range[type='range']:active::-webkit-slider-t
 }
 
 html[data-style='hyperos'] input.hx-range[type='range']::-moz-range-track {
-  height: 28px;
+  height: 12px;
   border-radius: 999px;
   background: var(--outline);
 }
 
 html[data-style='hyperos'] input.hx-range[type='range']::-moz-range-progress {
-  height: 28px;
+  height: 12px;
   border-radius: 999px;
   background: var(--accent);
 }
@@ -217,7 +209,8 @@ html[data-style='hyperos'] input.hx-range[type='range']:active::-moz-range-thumb
 
 html[data-style='hyperos'] input.hx-range[type='range']:focus-visible {
   border-radius: 999px;
-  outline-offset: -6px;
+  /* 焦点环贴着 12px 轨道，而不是 48px 命中区，避免键盘聚焦时出现粗大胶囊。 */
+  outline-offset: -16px;
 }
 
 @keyframes hx-sheet-in {

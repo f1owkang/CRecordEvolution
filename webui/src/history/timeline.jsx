@@ -121,11 +121,13 @@ function TimelineEvent({ event, kind, open, preview, onToggle, onOpenDetail }) {
           onClick={onToggle}
         >
           <span class="tl-top">
-            <span class="tl-kind">{row.title}</span>
-            <span class="tl-time">{fmtClock(event.ts)}</span>
-            {row.status ? (
-              <span class={'pill ' + (row.statusOk ? 'ok' : 'warn')}>{row.status}</span>
-            ) : null}
+            <span class="tl-fields">
+              <span class="tl-kind">{row.title}</span>
+              <span class="tl-time">{fmtClock(event.ts)}</span>
+              {row.status ? (
+                <span class={'pill ' + (row.statusOk ? 'ok' : 'warn')}>{row.status}</span>
+              ) : null}
+            </span>
             <span class="tl-row-chevron">
               <Icon name={open ? 'expand-less' : 'expand-more'} />
             </span>
