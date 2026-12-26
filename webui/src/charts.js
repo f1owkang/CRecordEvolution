@@ -203,12 +203,15 @@ function minMax(vals) {
 // 颜色用 on-surface-variant（即 --mute）。图表本身仍是 aria-hidden 的装饰层，
 // 文字不新增读屏负担；但能看到量程，用户不必再把鼠标悬到点上猜单位。
 const AXIS_LABEL_PX = 12;
-const AXIS_VIEWPORT_PX = 320;
 
-// 图内文字随画布缩放：viewBox 宽度 w 在真机上约缩到 320px，viewport width 写死
-// 等于宽度的 svg 不缩放，缩略图按各自宽度等比。
-function axisFontSize(w) {
-  return Math.round(AXIS_LABEL_PX * (w / AXIS_VIEWPORT_PX) * 10) / 10;
+// viewBox 宽度为 w 的 SVG 在页面上会缩放到 renderedWidth 个 CSS 像素。
+// 按同样的比例放大用户单位，缩放后的实际字号保持 12px；未量到宽度时沿用
+// 「画布约缩到 320px」的历史假设，避免未接入测量的调用方字号变小。
+const AXIS_FALLBACK_PX = 320;
+function axisFontSize(w, renderedWidth) {
+  const width = Number(renderedWidth);
+  const scale = width > 0 && isFinite(width) ? width / w : AXIS_FALLBACK_PX / w;
+  return Math.round((AXIS_LABEL_PX / scale) * 100) / 100;
 }
 
 // 图内文字（轴标签 / 数值刻度），右对齐到 x，基线对齐到 y。
@@ -471,16 +474,21 @@ function svgEvidence(points, baseline, w, h, opts) {
       cy +
       '" r="12" fill="transparent"/>';
   }
-  const size = axisFontSize(w);
+  const size = axisFontSize(w, opts && opts.renderedWidth);
   const axes = [
-    [yMax, plotTop],
-    [yMin, plotBottom],
+    {
+      value: yMax,
+      grid: plotTop * h,
+      baseline: Math.max(plotTop * h + size * 0.35, size * 0.9),
+    },
+    {
+      value: yMin,
+      grid: plotBottom * h,
+      baseline: Math.min(plotBottom * h + size * 0.35, h - size * 0.25),
+    },
   ]
-    .map(([value, position]) => {
-      const y = position * h;
-      return (
-        chartBase(plotWidth * w, y + 0.5) + axisText(value, w - 1, y + size * 0.35, 'end', size)
-      );
+    .map(({ value, grid, baseline }) => {
+      return chartBase(plotWidth * w, grid + 0.5) + axisText(value, w - 1, baseline, 'end', size);
     })
     .join('');
   return svgOpen(w, h) + axes + baselinePath + dots + ring + '</svg>';
@@ -667,7 +675,7 @@ function svgTsLine(data, w, h, color, key, refY, sel, domain, compact, noAxis, r
   }
   // 纵轴刻度：量程上限贴着折线最高点、下限贴着基线，右对齐到图右边缘。
   // 取「最高点的 y 抬半行，不低于基线 + 1 行」；单点时上下行都落在该点。
-  const size = renderedWidth ? (AXIS_LABEL_PX * w) / renderedWidth : axisFontSize(w);
+  const size = axisFontSize(w, renderedWidth);
   const maxY = 1 - spanPad(1);
   const minY = 1 - spanPad(0);
   const topY = Math.max(maxY * h + Number(size) / 2, minY * h - 2 * Number(size));

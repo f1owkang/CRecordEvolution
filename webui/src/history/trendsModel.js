@@ -150,6 +150,8 @@ function buildTrendModel(trends, t, lang, sel, opts) {
   // 默认只看有效样本：未采信样本可能远离基线，默认展开会把有效点压扁、看起来
   // 像数据出错；想看时由 `未采信 N` 胶囊显式打开。
   const showRejected = !!(opts && opts.showRejected);
+  const renderedWidth =
+    opts && Number(opts.renderedWidth) > 0 ? Number(opts.renderedWidth) : undefined;
 
   // 容量证据：会话估算散点叠在采信基线上。保留未采信样本能看到估算的形成过程，
   // 而不是只给一条平滑曲线；开关只影响散点，采信基线始终保留。
@@ -211,12 +213,34 @@ function buildTrendModel(trends, t, lang, sel, opts) {
   const capSvg = svgEvidence(evidenceRows, baselineLine, CHART_W, CHART_H, {
     color: 'var(--accent)',
     sel: sel.cap,
+    renderedWidth,
   });
   const capVal = latestEst ? fmtMah(latestEst.mah) : '—';
   let estDelta = null;
   if (latestEst && capRows.length >= 2) {
     const diff = latestEst.mah - capRows[capRows.length - 2].mah;
     estDelta = t('hist_est_delta', { n: (diff >= 0 ? '+' : '') + fmtGroup(diff) });
+  }
+  let capSummary = null;
+  if (evidenceValid.length) {
+    const firstCounted = evidenceValid[0];
+    const lastCounted = evidenceValid[evidenceValid.length - 1];
+    let change = null;
+    if (evidenceValid.length >= 2 && firstCounted.mah > 0) {
+      const diff = lastCounted.mah - firstCounted.mah;
+      const pct = (diff / firstCounted.mah) * 100;
+      change = t('hist_cap_change', {
+        v: (diff > 0 ? '+' : '') + fmtMah(diff),
+        pct: (diff > 0 ? '+' : '') + fmtFix(pct, 1) + '%',
+      });
+    }
+    capSummary = {
+      latest: t('hist_cap_latest', {
+        date: fmtShortDate(lang, lastCounted.end_ts),
+        v: fmtMah(lastCounted.mah),
+      }),
+      change,
+    };
   }
   // 摘要给出实际数据范围。图中另有纵轴刻度，足以显示更宽的量程。
   const visibleY = evidenceRows.map(function (row) {
@@ -283,7 +307,19 @@ function buildTrendModel(trends, t, lang, sel, opts) {
   const disPair = chartPair(
     disPoints,
     function (height, selected) {
-      return svgTsLine(disAsc, CHART_W, height, 'var(--orange)', 'uah_mah', null, selected);
+      return svgTsLine(
+        disAsc,
+        CHART_W,
+        height,
+        'var(--orange)',
+        'uah_mah',
+        null,
+        selected,
+        null,
+        false,
+        false,
+        renderedWidth
+      );
     },
     tileSel(sel, 'discharge')
   );
@@ -319,7 +355,19 @@ function buildTrendModel(trends, t, lang, sel, opts) {
   const ccctPair = chartPair(
     ccctPoints,
     function (height, selected) {
-      return svgTsLine(ccctAsc, CHART_W, height, 'var(--purple)', 'secs', null, selected);
+      return svgTsLine(
+        ccctAsc,
+        CHART_W,
+        height,
+        'var(--purple)',
+        'secs',
+        null,
+        selected,
+        null,
+        false,
+        false,
+        renderedWidth
+      );
     },
     tileSel(sel, 'ccct')
   );
@@ -339,7 +387,19 @@ function buildTrendModel(trends, t, lang, sel, opts) {
   const icaPair = chartPair(
     icaPoints,
     function (height, selected) {
-      return svgTsLine(icaAsc, CHART_W, height, 'var(--orange)', 'peak_h_rel', 1, selected);
+      return svgTsLine(
+        icaAsc,
+        CHART_W,
+        height,
+        'var(--orange)',
+        'peak_h_rel',
+        1,
+        selected,
+        null,
+        false,
+        false,
+        renderedWidth
+      );
     },
     tileSel(sel, 'ica')
   );
@@ -413,6 +473,7 @@ function buildTrendModel(trends, t, lang, sel, opts) {
     capVal,
     capCaption,
     capRows: evidenceRows,
+    capSummary,
     capEvidence: chargeEvidence(allSessions, evidenceRows[sel.cap]?.end_ts),
     capFormat: function (row) {
       return evidenceReadout(lang, t, row);

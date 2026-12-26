@@ -348,4 +348,57 @@ describe('svgEvidence 容量证据散点', () => {
     expect(pointCount(svg)).toBe(1);
     expect(svg).toContain('data-i="0"');
   });
+
+  it('按实际渲染宽度补偿轴字号，窄屏缩放后仍接近 12px 且不越出画布', () => {
+    for (const renderedWidth of [256, 264, 305, 334, 390]) {
+      const svg = svgEvidence(points, baseline, 320, 110, {
+        color: ACCENT,
+        renderedWidth,
+      });
+      const labels = Array.from(
+        svg.matchAll(/<text[^>]*y="([\d.]+)"[^>]*font-size="([\d.]+)"/g),
+        (match) => ({ y: Number(match[1]), size: Number(match[2]) })
+      );
+      expect(labels).toHaveLength(2);
+      for (const label of labels) {
+        const renderedSize = (label.size * renderedWidth) / 320;
+        const renderedY = (label.y * renderedWidth) / 320;
+        const renderedHeight = (110 * renderedWidth) / 320;
+        expect(renderedSize).toBeCloseTo(12, 1);
+        expect(renderedY - renderedSize * 0.9).toBeGreaterThanOrEqual(0);
+        expect(renderedY).toBeLessThanOrEqual(renderedHeight);
+      }
+    }
+  });
+});
+
+describe('svgTsLine 轴字号随渲染宽度补偿', () => {
+  const data = [
+    { ts: 1000, v: 1 },
+    { ts: 2000, v: 3 },
+    { ts: 3000, v: 2 },
+  ];
+
+  it('320px 双主题卡片宽度下实际字号仍为 12px', () => {
+    for (const renderedWidth of [256, 264, 305, 334]) {
+      const svg = svgTsLine(
+        data,
+        320,
+        110,
+        ACCENT,
+        'v',
+        null,
+        null,
+        null,
+        false,
+        false,
+        renderedWidth
+      );
+      const sizes = Array.from(svg.matchAll(/font-size="([\d.]+)"/g), (match) => Number(match[1]));
+      expect(sizes).toHaveLength(2);
+      for (const size of sizes) {
+        expect((size * renderedWidth) / 320).toBeCloseTo(12, 1);
+      }
+    }
+  });
 });

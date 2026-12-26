@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { fmtShortDate } from '../core.js';
 import { translate } from '../i18n.js';
 import { buildTrendModel } from './trendsModel.js';
 
@@ -141,6 +142,116 @@ describe('容量证据散点', () => {
     );
     expect(model.capRows).toHaveLength(1);
     expect(model.capFormat(model.capRows[0])).toContain('原因未记录');
+  });
+});
+
+describe('容量趋势未选中摘要', () => {
+  const sessions = [
+    {
+      start_ts: 900,
+      end_ts: 1000,
+      start_cap: 20,
+      end_cap: 40,
+      delta_pct: 20,
+      est_mah: 4480,
+      valid: true,
+    },
+    {
+      start_ts: 2900,
+      end_ts: 3000,
+      start_cap: 20,
+      end_cap: 65,
+      delta_pct: 45,
+      est_mah: 4530,
+      valid: true,
+    },
+    {
+      start_ts: 3900,
+      end_ts: 4000,
+      start_cap: 20,
+      end_cap: 40,
+      delta_pct: 20,
+      est_mah: 9800,
+      valid: false,
+      invalid_reason: 'outlier',
+    },
+  ];
+  const estimates = [
+    { ts: 1000, mah: 4480 },
+    { ts: 3000, mah: 4530 },
+  ];
+
+  it('显示最近采信点与采信区间的容量变化', () => {
+    const model = buildTrendModel({ sessions, estimates }, t, 'zh', {});
+    expect(model.capSummary).toEqual({
+      latest: `最近采信 ${fmtShortDate('zh', 3000)} · 4,530 mAh`,
+      change: '区间变化 +50 mAh（+1.1%）',
+    });
+  });
+
+  it('展开未采信点不改变摘要的采信口径', () => {
+    const hidden = buildTrendModel({ sessions, estimates }, t, 'zh', {});
+    const expanded = buildTrendModel({ sessions, estimates }, t, 'zh', {}, { showRejected: true });
+    expect(expanded.capRows).toHaveLength(3);
+    expect(expanded.capSummary).toEqual(hidden.capSummary);
+  });
+
+  it('只有一个采信点时不编造区间变化', () => {
+    const model = buildTrendModel(
+      { sessions: [sessions[1]], estimates: [estimates[1]] },
+      t,
+      'zh',
+      {}
+    );
+    expect(model.capSummary.latest).toContain('4,530 mAh');
+    expect(model.capSummary.change).toBeNull();
+  });
+
+  it('没有采信点时不给摘要', () => {
+    const model = buildTrendModel(
+      { sessions: [sessions[2]], estimates: [estimates[1]] },
+      t,
+      'zh',
+      {},
+      { showRejected: true }
+    );
+    expect(model.capSummary).toBeNull();
+  });
+
+  it('英文摘要使用同一组数据的本地化文案', () => {
+    const en = (key, vars) => translate('en', key, vars);
+    const model = buildTrendModel({ sessions, estimates }, en, 'en', {});
+    expect(model.capSummary.latest).toBe(`Latest counted ${fmtShortDate('en', 3000)} · 4,530 mAh`);
+    expect(model.capSummary.change).toBe('Range change +50 mAh (+1.1%)');
+  });
+});
+
+describe('趋势图实际宽度传给轴标签', () => {
+  const sessions = [
+    { start_ts: 900, end_ts: 1000, delta_pct: 20, est_mah: 4500, valid: true },
+    { start_ts: 2900, end_ts: 3000, delta_pct: 30, est_mah: 4530, valid: true },
+  ];
+  const trends = {
+    sessions,
+    estimates: [
+      { ts: 1000, mah: 4500 },
+      { ts: 3000, mah: 4530 },
+    ],
+    discharge: [{ ts: 2000, uah_mah: 120 }],
+  };
+
+  it('容量散点与折线瓦片都按渲染宽度得到接近 12px 的轴字号', () => {
+    const model = buildTrendModel(trends, t, 'zh', {}, { renderedWidth: 264 });
+    const sizes = Array.from(model.capSvg.matchAll(/font-size="([\d.]+)"/g), (match) =>
+      Number(match[1])
+    );
+    expect(sizes).toHaveLength(2);
+    for (const size of sizes) expect((size * 264) / 320).toBeCloseTo(12, 1);
+    const tileSizes = Array.from(model.tiles[0].big.matchAll(/font-size="([\d.]+)"/g), (match) =>
+      Number(match[1])
+    );
+    expect(tileSizes).toHaveLength(2);
+    for (const size of tileSizes) expect((size * 264) / 320).toBeCloseTo(12, 1);
   });
 });
 

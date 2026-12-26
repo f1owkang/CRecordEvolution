@@ -1,0 +1,47 @@
+.trend-readout-copy {
+  min-width: 0;
+}
+
+/* 未选中时用摘要填满原来为单点读数预留的高度；按钮此时 disabled，摘要横跨两列。 */
+.trend-readout.has-summary .trend-readout-copy {
+  grid-column: 1 / -1;
+  grid-row: 1;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  min-height: 4.2em;
+  font-size: var(--text-label);
+}
+
+.trend-readout.has-summary .trend-evidence {
+  grid-column: 2;
+  grid-row: 1;
+  justify-self: end;
+  visibility: hidden;
+  pointer-events: none;
+}
+
+.trend-readout.has-summary .trend-det {
+  margin-top: 0;
+  min-height: 0;
+  line-height: 16px;
+}
+
+.trend-idle {
+  display: flex;
+  flex-direction: column;
+  color: var(--dim);
+  font-variant-numeric: tabular-nums;
+}
+
+.trend-idle-fact {
+  font-size: var(--text-micro);
+  line-height: 16px;
+  overflow-wrap: anywhere;
+}
+
+@media (max-width: 360px) {
+  .trend-readout.has-summary .trend-readout-copy {
+    min-height: calc(20px * 5);
+  }
+}

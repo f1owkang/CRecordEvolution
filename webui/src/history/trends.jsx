@@ -1,10 +1,11 @@
-import { useEffect, useState } from 'preact/hooks';
+import { useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks';
 import { selectedText } from '../chartTap.js';
 import { fmtInt } from '../core.js';
 import { ChartSurface } from '../ui/ChartSurface.jsx';
-import { useTr } from '../ui/index.js';
+import { useStyle, useTr } from '../ui/index.js';
 import { Button, Card, FilterChip } from '../ui/material.jsx';
 import { buildTrendModel } from './trendsModel.js';
+import './trendReadout.css';
 
 // 读数行：未选中显示点按提示，选中后显示该点的「时间 · 数值」。
 // aria-live 让键盘逐点查看时读屏能跟着读出新读数（普通轮询不会改这一行）。
@@ -12,6 +13,52 @@ function TrendDet({ text, hint }) {
   return (
     <div class="trend-det" aria-live="polite">
       {text == null ? <span class="hint">{hint}</span> : text}
+    </div>
+  );
+}
+
+// 卡片的图表宽度会随视口、界面风格的卡片内边距变化；同步给模型，让 SVG
+// 用户单位的轴字号按实际缩放比例补偿，渲染后仍是 12px。
+function useTrendChartWidth(trends, showRejected, style) {
+  const wrapRef = useRef(null);
+  const [width, setWidth] = useState(0);
+  useLayoutEffect(
+    function () {
+      const wrap = wrapRef.current;
+      if (!wrap) return;
+      function measure() {
+        const chart = wrap.querySelector('.chart, .trend-big');
+        if (!chart) return;
+        const next = Math.round(chart.getBoundingClientRect().width * 10) / 10;
+        if (next > 0) setWidth((old) => (old === next ? old : next));
+      }
+      measure();
+      const observer = typeof ResizeObserver === 'function' ? new ResizeObserver(measure) : null;
+      if (observer) {
+        wrap.querySelectorAll('.chart, .trend-big').forEach((chart) => observer.observe(chart));
+      }
+      window.addEventListener('resize', measure);
+      return function () {
+        observer?.disconnect();
+        window.removeEventListener('resize', measure);
+      };
+    },
+    [trends, showRejected, style]
+  );
+  return [wrapRef, width];
+}
+
+function TrendReadout({ det, hint, summary }) {
+  const idle = det == null && summary;
+  return (
+    <div class="trend-readout-copy">
+      {idle ? (
+        <div class="trend-idle" key="summary">
+          <span class="trend-idle-fact">{summary.latest}</span>
+          {summary.change ? <span class="trend-idle-fact">{summary.change}</span> : null}
+        </div>
+      ) : null}
+      <TrendDet key="det" text={det} hint={hint} />
     </div>
   );
 }
@@ -71,8 +118,8 @@ function TrendHero(props) {
         <div class="trend-empty">{props.empty}</div>
       )}
       {props.svg && props.evidenceLabel ? (
-        <div class="trend-readout">
-          <TrendDet text={props.det} hint={props.hint} />
+        <div class={'trend-readout' + (props.det == null && props.summary ? ' has-summary' : '')}>
+          <TrendReadout det={props.det} hint={props.hint} summary={props.summary} />
           <Button
             variant="outline"
             class="load-more trend-evidence"
@@ -131,10 +178,12 @@ const NO_SEL = { cap: null, archive: null, ses: null, tileKey: null, tileIndex: 
 // 并把模型排成三张 hero + 四张可交互大图。
 function TrendsView({ trends, onOpenDetail }) {
   const { t, lang } = useTr();
+  const style = useStyle();
   const [sel, setSel] = useState(NO_SEL);
   // 未采信样本默认收起：默认画面只留有效样本与基线，避免离群点压扁量程；
   // `未采信 N` 胶囊可随时打开，数据没有被删除。
   const [showRejected, setShowRejected] = useState(false);
+  const [wrapRef, chartWidth] = useTrendChartWidth(trends, showRejected, style);
   // 数据换了一份（切范围/筛选/刷新）就清空选中，避免旧下标指向新的点。
   useEffect(
     function () {
@@ -145,7 +194,10 @@ function TrendsView({ trends, onOpenDetail }) {
   );
   const selMap = { cap: sel.cap, archive: sel.archive, ses: sel.ses, tiles: {} };
   if (sel.tileKey != null) selMap.tiles[sel.tileKey] = sel.tileIndex;
-  const model = buildTrendModel(trends, t, lang, selMap, { showRejected });
+  const model = buildTrendModel(trends, t, lang, selMap, {
+    showRejected,
+    renderedWidth: chartWidth,
+  });
   if (!model.hasAnyData) return <TrendEmpty message={t('hist_empty_trends')} />;
 
   const hint = t('tap_hint');
@@ -214,6 +266,7 @@ function TrendsView({ trends, onOpenDetail }) {
     empty: t('hist_empty_trends'),
     caption: model.capCaption,
     extra: model.estDelta,
+    summary: model.capSummary,
     points: model.capRows,
     det: selectedText(model.capRows, model.capFormat, sel.cap),
     selected: sel.cap,
@@ -268,7 +321,7 @@ function TrendsView({ trends, onOpenDetail }) {
     };
   });
   return (
-    <div class="trend-wrap">
+    <div class="trend-wrap" ref={wrapRef}>
       <TrendHero {...capacityHero} />
       <TrendHero {...archiveHero} />
       <TrendHero {...sessionsHero} />
