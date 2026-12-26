@@ -1,16 +1,15 @@
 /**
- * 体积守卫：压缩 WebUI 主包，防止首屏代码/样式超出 gzip 预算。
+ * 体积守卫：逐文件压缩 WebUI 的全部交付资源。
  * 依赖：先运行 `pnpm run build` 生成 webroot/。
  * 退出码：0 = 在预算内；1 = webroot/ 缺失、运行资源缺失或总体积超限。
  */
 import { readFileSync, readdirSync, statSync } from 'node:fs';
-import { extname, join, relative } from 'node:path';
+import { join, relative } from 'node:path';
 import { gzipSync } from 'node:zlib';
 import { ROOT } from './lib/root.mjs';
 
 const OUT = join(ROOT, 'webroot');
 const LIMIT = 192 * 1024;
-const RUNTIME_EXT = new Set(['.js', '.mjs', '.css', '.wasm', '.ttf', '.otf', '.woff', '.woff2']);
 const EXPECTED = ['index.html'];
 
 function walk(dir) {
@@ -37,7 +36,8 @@ if (
   process.exit(1);
 }
 
-const found = new Set(walk(OUT).map((p) => relative(OUT, p).replaceAll('\\', '/')));
+const files = walk(OUT);
+const found = new Set(files.map((p) => relative(OUT, p).replaceAll('\\', '/')));
 const missing = EXPECTED.filter((name) => !found.has(name));
 if (missing.length) {
   console.error(`::error::WebUI 产物缺失 ${missing.join(', ')}`);
@@ -46,8 +46,7 @@ if (missing.length) {
 
 const rows = [];
 let total = 0;
-for (const path of walk(OUT)) {
-  if (!RUNTIME_EXT.has(extname(path))) continue;
+for (const path of files) {
   const file = relative(OUT, path).replaceAll('\\', '/');
   const raw = readFileSync(path);
   const gzip = gzipSync(raw, { level: 9 }).length;
@@ -56,14 +55,14 @@ for (const path of walk(OUT)) {
 }
 
 rows.sort((a, b) => b.gzip - a.gzip);
-console.log('WebUI 代码资源体积（gzip）:');
+console.log(`WebUI 全部资源体积（${rows.length} 个文件，gzip）`);
 for (const r of rows) {
   console.log(
     `  ${r.file.padEnd(38)} ${String(r.raw).padStart(8)} B raw  ${String(r.gzip).padStart(7)} B gz`
   );
 }
-console.log(`  shell: ${total} / ${LIMIT} B gzip`);
+console.log(`  合计 ${total} / ${LIMIT} B gzip`);
 if (total > LIMIT) {
-  console.error(`::error::WebUI shell gzip ${total} B 超过上限 ${LIMIT} B`);
+  console.error(`::error::WebUI gzip ${total} B 超过上限 ${LIMIT} B`);
   process.exitCode = 1;
 }
