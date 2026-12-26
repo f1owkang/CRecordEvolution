@@ -92,32 +92,71 @@ rule()
 	say "------------------------------------------------"
 }
 
-# 读一次音量键：UP / DOWN / 空。只采纳按下事件（DOWN），忽略抬起/同步事件。
+# 单调时钟（厘秒）按真实时间设截止，不用按键次数折算等待时长。
+_rk_now()
+{
+	read -r _rk_uptime _rk_ignore </proc/uptime || return 1
+	_rk_sec=${_rk_uptime%.*}
+	_rk_fraction=${_rk_uptime#*.}
+	case "$_rk_sec" in ''|*[!0-9]*) return 1 ;; esac
+	case "$_rk_fraction" in
+	[0-9][0-9]) ;;
+	[0-9]) _rk_fraction=${_rk_fraction}0 ;;
+	*) return 1 ;;
+	esac
+	printf '%s\n' "$((_rk_sec * 100 + 1$_rk_fraction - 100))"
+}
+
+# 读键结果：UP 继续、DOWN 取消、TIMEOUT 超时取消、UNAVAILABLE 工具不可用。
+# 只采纳音量键的 DOWN / 1 / 00000001，其余按键事件继续等待。
+_rk_parse()
+{
+	printf '%s\n' "$1" | awk '
+		NF >= 3 && $(NF-2) == "EV_KEY" && $NF ~ /^(DOWN|1|00000001)$/ {
+			if ($(NF-1) == "KEY_VOLUMEUP") print "UP"
+			if ($(NF-1) == "KEY_VOLUMEDOWN") print "DOWN"
+			exit
+		}'
+}
+
 read_key()
 {
-	_rk_limit=${1:-10}
-	_rk_n=0
-	while [ "$_rk_n" -lt "$_rk_limit" ]; do
-		_rk_ev=`timeout 3 getevent -qlc 1 2>/dev/null`
-		_rk_key=`printf '%s\n' "$_rk_ev" | awk '{ print $3 }'`
-		_rk_state=`printf '%s\n' "$_rk_ev" | awk '{ print $4 }'`
-		case "$_rk_key" in
-		KEY_VOLUMEUP|KEY_VOLUMEDOWN)
-			case "$_rk_state" in
-			UP|up|0|00000000) ;; # 抬起：继续等真正的按下
-			*)
-				case "$_rk_key" in
-				KEY_VOLUMEUP) echo UP ;;
-				*) echo DOWN ;;
-				esac
-				return 0
-				;;
-			esac
-			;;
+	_rk_limit=${1:-30}
+	case "$_rk_limit" in ''|*[!0-9]*) _rk_limit=30 ;; esac
+	if ! command -v getevent >/dev/null 2>&1 ||
+		! command -v timeout >/dev/null 2>&1; then
+		printf 'UNAVAILABLE\n'
+		return 0
+	fi
+	_rk_start=`_rk_now` || { printf 'UNAVAILABLE\n'; return 0; }
+	_rk_end=$((_rk_start + _rk_limit * 100))
+	while :; do
+		_rk_current=`_rk_now` || { printf 'UNAVAILABLE\n'; return 0; }
+		_rk_left=$((_rk_end - _rk_current))
+		if [ "$_rk_left" -le 0 ]; then
+			printf 'TIMEOUT\n'
+			return 0
+		fi
+		# timeout 的秒参数可能只接受整数；向上取整后用返回后的时钟复查截止时间。
+		_rk_wait=$(((_rk_left + 99) / 100))
+		_rk_status=0
+		_rk_ev=`timeout "$_rk_wait" getevent -qlc 1 2>/dev/null` || _rk_status=$?
+		_rk_current=`_rk_now` || { printf 'UNAVAILABLE\n'; return 0; }
+		# BusyBox timeout 会传回 143/137；实际到期与内部 124 都按超时处理。
+		if [ "$_rk_status" -eq 124 ] || [ "$_rk_current" -ge "$_rk_end" ]; then
+			printf 'TIMEOUT\n'
+			return 0
+		fi
+		case "$_rk_status" in
+		0) ;;
+		*) printf 'UNAVAILABLE\n'; return 0 ;;
 		esac
-		_rk_n=$((_rk_n + 1))
+		[ -n "$_rk_ev" ] || { printf 'UNAVAILABLE\n'; return 0; }
+		_rk_choice=`_rk_parse "$_rk_ev"`
+		case "$_rk_choice" in
+		UP|DOWN) printf '%s\n' "$_rk_choice"; return 0 ;;
+		esac
 	done
-	echo ""
 }
 
 say "$modname  v$modver($modcode) · arm64"
@@ -178,8 +217,10 @@ if [ "$need_confirm" = 1 ]; then
 	if command -v getevent >/dev/null 2>&1 && command -v timeout >/dev/null 2>&1; then
 		say "$(L "检测到$risk_zh（30 秒后取消）" "Detected $risk_en (30s → cancel)")"
 		say "$(L "    音量+ 继续安装 / 音量- 取消" "    Volume+ continue / Volume- cancel")"
-		case `read_key 10` in
+		_rk_result=`read_key 30`
+		case "$_rk_result" in
 		UP) ;;
+		UNAVAILABLE) say "$(L "读取音量键失败，仍继续安装" "Could not read volume keys; continuing")" ;;
 		*) die "$(L "已取消安装" "Installation cancelled")" ;;
 		esac
 	else
