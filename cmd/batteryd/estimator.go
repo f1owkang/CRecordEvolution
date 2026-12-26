@@ -36,6 +36,24 @@ func fullCapacityUAh(sr SettledSession, delta int64) int64 {
 	return sr.AccUAs * 100 / (delta * 3600)
 }
 
+func sessionCapacity(sr SettledSession) (int64, string) {
+	if tempOutOfRange(sr) {
+		return 0, "temp_out_of_range"
+	}
+	delta := sr.EndCap - sr.StartCap
+	if delta < minDeltaCap {
+		return 0, "delta_lt_20"
+	}
+	if sr.MissingSecs > 0 && sr.CounterKnown && sr.CounterUAh <= 0 {
+		return 0, "out_of_window"
+	}
+	fullUAh := fullCapacityUAh(sr, delta)
+	if !capacityInWindow(fullUAh, sr.DesignUAh) {
+		return 0, "out_of_window"
+	}
+	return fullUAh, ""
+}
+
 // SessionResult 为一次会话的估算判定结果；Accepted=false 时 Reason 给出门控原因。
 type SessionResult struct {
 	Accepted bool

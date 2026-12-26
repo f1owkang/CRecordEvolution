@@ -401,11 +401,31 @@ func TestCapacityInWindow(t *testing.T) {
 		{"高于上界", 6_000_001, 4_000_000, false},
 		// 量纲误乘 1000 倍后的中段隐含值（15592mAh）应被窗口拒绝
 		{"实测污染值", 15_592_000, 4_000_000, false},
-		{"设计容量缺失一律放行", 999_999, 0, true},
+		{"设计容量缺失放行正值", 999_999, 0, true},
+		{"设计容量缺失拒收零", 0, 0, false},
+		{"设计容量缺失拒收负值", -1, 0, false},
 	}
 	for _, c := range cases {
 		if got := capacityInWindow(c.fullUAh, c.design); got != c.want {
 			t.Errorf("%s: capacityInWindow(%d, %d) = %v, want %v", c.name, c.fullUAh, c.design, got, c.want)
+		}
+	}
+}
+
+// 无设计容量时不能把非正隐含容量当首笔基线：两拍长间隔的残缺积分会给出 0。
+func TestEvaluateStableRejectsNonPositiveCapacityWithoutDesign(t *testing.T) {
+	for _, accUAs := range []int64{0, -8_208_000_000} {
+		sr := SettledSession{
+			Session: Session{
+				StartCap: 40, EndCap: 100,
+				TempMin: 20, TempMax: 30,
+			},
+			AccUAs:    accUAs,
+			DesignUAh: 0,
+		}
+		res := evaluateStable(sr)
+		if res.Accepted || res.Reason != "out_of_window" {
+			t.Errorf("AccUAs=%d: evaluateStable = %+v, want rejected out_of_window", accUAs, res)
 		}
 	}
 }

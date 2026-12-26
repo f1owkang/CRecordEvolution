@@ -57,16 +57,9 @@ func (l *Learning) ResetModel() {
 
 // OnSession 结算一个充电会话：门控、离群剔除后更新 RLS 模型与 EMA 基线。
 func (l *Learning) OnSession(sr SettledSession) (EstUpdate, error) {
-	if tempOutOfRange(sr) {
-		return EstUpdate{}, &RejectError{Result: SessionResult{Reason: "temp_out_of_range"}}
-	}
-	delta := sr.EndCap - sr.StartCap
-	if delta < minDeltaCap {
-		return EstUpdate{}, &RejectError{Result: SessionResult{Reason: "delta_lt_20"}}
-	}
-	sFull := fullCapacityUAh(sr, delta)
-	if !capacityInWindow(sFull, sr.DesignUAh) {
-		return EstUpdate{}, &RejectError{Result: SessionResult{Reason: "out_of_window"}}
+	sFull, reason := sessionCapacity(sr)
+	if reason != "" {
+		return EstUpdate{}, &RejectError{Result: SessionResult{Reason: reason}}
 	}
 
 	samples := kvInt(l.kv, kvKeySamples)

@@ -209,10 +209,13 @@ func tempOutOfRange(sr SettledSession) bool {
 }
 
 // capacityInWindow 判隐含满容量是否落在设计容量 0.5~1.5 倍的合理窗口内。
-// designUAh 为 0（charge_full_design 缺失）时无从判定，一律放行以启动学习。
-// 会话通道与中段校准通道共用本口径：两条通道都会吃到量纲误判/脏样本，门控
-// 口径必须一致，否则校准通道会绕过会话通道的门。
+// designUAh 为 0（charge_full_design 缺失）时无从判定窗口，但非正容量仍要拒收，
+// 否则两拍长间隔、无电量计的残缺积分会把 0 学进基线。会话通道与中段校准通道
+// 共用本口径：两条通道都会吃到量纲误判/脏样本，门控口径必须一致。
 func capacityInWindow(fullUAh, designUAh int64) bool {
+	if fullUAh <= 0 {
+		return false
+	}
 	if designUAh <= 0 {
 		return true
 	}
@@ -220,16 +223,9 @@ func capacityInWindow(fullUAh, designUAh int64) bool {
 }
 
 func evaluateStable(sr SettledSession) SessionResult {
-	if tempOutOfRange(sr) {
-		return SessionResult{Reason: "temp_out_of_range"}
-	}
-	delta := sr.EndCap - sr.StartCap
-	if delta < minDeltaCap {
-		return SessionResult{Reason: "delta_lt_20"}
-	}
-	fullUAh := fullCapacityUAh(sr, delta)
-	if !capacityInWindow(fullUAh, sr.DesignUAh) {
-		return SessionResult{Reason: "out_of_window"}
+	fullUAh, reason := sessionCapacity(sr)
+	if reason != "" {
+		return SessionResult{Reason: reason}
 	}
 	return SessionResult{Accepted: true, EstUAh: fullUAh}
 }

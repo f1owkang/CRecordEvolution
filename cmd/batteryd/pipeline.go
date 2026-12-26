@@ -1218,12 +1218,12 @@ func (p *Pipeline) writeChargeSettlement(tx *chargeSettlement, s *sessionState) 
 
 // adjudicateCounter 裁决本会话采信哪一路电量，返回采信的电量计增量（µAh，
 // 0 表示回退电流积分）与日志用的口径标签。两条校验：
-//  1. 电量计在开账后才可用（counterHole）⇒ 增量只覆盖部分区间，回退电流积分；
+//  1. 电量计未覆盖首拍或末拍时回退电流积分，保证历史和估算都采用全程电量；
 //  2. 电量计与电流积分相差 3 倍以上 ⇒ 用参考满容量裁决，只有「电量计在窗内、
 //     积分在窗外」才保留电量计（两路都不在窗内时回退电流积分），见 currentcal.go。
 func (p *Pipeline) adjudicateCounter(st eventKVStore, s *sessionState, row *Session) (int64, string) {
 	counterUAh := s.counterAccUAh
-	if s.counterHole {
+	if s.counterHole || s.counterTs != s.lastTickTs {
 		if counterUAh > 0 {
 			p.log("[结算] 会话期电量计增量不完整（%dmAh，只覆盖部分区间），回退电流积分口径",
 				counterUAh/1000)

@@ -69,6 +69,33 @@ func TestLearningIQRHasMinimumBand(t *testing.T) {
 	}
 }
 
+// 无设计容量时 ML 通道同样拒收非正隐含容量（残缺积分给出 0）；正常正值仍可
+// 作为首笔会话种子写入，门控与 Stable 一致。
+func TestLearningDesignMissingRejectsNonPositiveCapacity(t *testing.T) {
+	est, _ := newTestLearning(t)
+	zero := SettledSession{Session: baseSession(), AccUAs: 0, DesignUAh: 0}
+	if _, err := est.OnSession(zero); err == nil {
+		t.Fatal("无设计容量时隐含容量为 0 应被拒收")
+	} else {
+		var re *RejectError
+		if !errors.As(err, &re) || re.Result.Reason != "out_of_window" {
+			t.Fatalf("拒绝原因 = %v, want out_of_window", err)
+		}
+	}
+	if _, ok := est.kv.KVGet(kvKeyEmaUAh); ok {
+		t.Fatal("被拒会话不应写入 EMA")
+	}
+
+	positive := SettledSession{Session: baseSession(), AccUAs: 3600 * 70 * 2000, DesignUAh: 0}
+	upd, err := est.OnSession(positive)
+	if err != nil {
+		t.Fatalf("无设计容量时正常正值应可学习: %v", err)
+	}
+	if upd.EstUAh <= 0 || upd.Samples != 1 {
+		t.Fatalf("正值种子结果 = %+v, want EstUAh>0 Samples=1", upd)
+	}
+}
+
 func TestLearningRejectsColdSeed(t *testing.T) {
 	// ML 通道同样启用温度门控：种子阶段冷/热会话不得初始化 EMA
 	est, _ := newTestLearning(t)

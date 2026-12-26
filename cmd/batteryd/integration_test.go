@@ -141,3 +141,136 @@ func TestSessionIntegrationLearnsInvertedSign(t *testing.T) {
 		}
 	}
 }
+
+// finishChargeForTest 用低电流满电去抖三拍结束当前充电会话。
+func finishChargeForTest(t *testing.T, r *pipeRig) Session {
+	t.Helper()
+	r.put(r.p.sess.lastCap, 20_000, 4_100_000)
+	for k := 0; k < 3; k++ {
+		if out := r.step("Full"); out.SessionSettled {
+			return onlySession(t, r.st)
+		}
+	}
+	t.Fatal("满电去抖三拍后未结算")
+	return Session{}
+}
+
+// 电量计末段缺测：40→100 每分钟 2.4A，每拍差分 +40000µAh，85% 后 cc 为 0。
+// 历史和估算都应采用全程积分，不能将前 45 个百分点的差分当作全段电量。
+func TestChargeCounterTailMissingUsesFullIntegral(t *testing.T) {
+	r := newPipeRig(t)
+	cc := int64(6_000_000)
+	putCounter(t, r, cc)
+	for i := int64(0); i <= 60; i++ {
+		capVal := 40 + i
+		if i > 0 && capVal <= 85 {
+			cc += 40_000
+		}
+		if capVal > 85 {
+			putCounter(t, r, 0)
+		} else {
+			putCounter(t, r, cc)
+		}
+		r.put(capVal, 2_400_000, 4_100_000)
+		r.step("Charging")
+		if i == 55 {
+			r.rebuildPipeline()
+		}
+	}
+	sess := finishChargeForTest(t, r)
+	if !sess.Valid {
+		t.Fatalf("电量计末段缺测时应采信完整积分，实际被拒 reason=%s", sess.InvalidReason)
+	}
+	if sess.CounterUAh != 0 || sess.AccUAs/3600 != 2_400_000 {
+		t.Fatalf("未回退到完整积分：%+v", sess)
+	}
+	if est := convSession(sess).EstMah; est == nil || *est != 4000 {
+		t.Fatal("历史记录应显示 4000 mAh")
+	}
+	if got := kvInt(r.st, kvKeyEmaUAh); got != 4_000_000 {
+		t.Fatalf("EMA = %d, want 4000000", got)
+	}
+}
+
+// 中间缺测后恢复：电量计的累计差分包含缺测区间，按可信差分补回，仍覆盖全段。
+// 重启发生在缺测期间时，覆盖端点与差分基线也必须随会话恢复。
+func TestChargeCounterMiddleMissingRecoverySurvivesRestart(t *testing.T) {
+	r := newPipeRig(t)
+	const cc0 = int64(6_000_000)
+	for i := int64(0); i <= 60; i++ {
+		if i >= 10 && i <= 15 {
+			putCounter(t, r, 0)
+		} else {
+			putCounter(t, r, cc0+i*40_000)
+		}
+		r.put(40+i, 2_400_000, 4_100_000)
+		r.step("Charging")
+		if i == 12 {
+			r.rebuildPipeline()
+		}
+	}
+	sess := finishChargeForTest(t, r)
+	if !sess.Valid {
+		t.Fatalf("中间缺测恢复后应采信电量计，实际被拒 reason=%s", sess.InvalidReason)
+	}
+	if sess.CounterUAh != 2_400_000 {
+		t.Fatalf("sessions.cc = %d, want 2400000（恢复后的可信差分包含缺测区间）", sess.CounterUAh)
+	}
+	if got := kvInt(r.st, kvKeyEmaUAh); got != 4_000_000 {
+		t.Fatalf("EMA = %d, want 4000000", got)
+	}
+}
+
+// 电量计末段缺测且采样中断造成积分同样缺测时，两路都不完整：既不能把部分
+// 电量除以全段 SOC，也不能用残缺积分，必须拒收而不是学进一个偏低的容量。
+func TestChargeCounterTailMissingWithIntegralGapRejected(t *testing.T) {
+	r := newPipeRig(t)
+	cc := int64(6_000_000)
+	putCounter(t, r, cc)
+	for i := int64(0); i <= 45; i++ {
+		if i > 0 {
+			cc += 40_000
+		}
+		putCounter(t, r, cc)
+		r.put(40+i, 2_400_000, 4_100_000)
+		r.step("Charging")
+	}
+	// 下一拍间隔 3660s（> sessionMaxGap）：85→100 这一段积分与电量计都缺。
+	r.cur = r.cur.Add(time.Hour)
+	putCounter(t, r, 0)
+	r.put(100, 2_400_000, 4_100_000)
+	r.step("Charging")
+	sess := finishChargeForTest(t, r)
+	if sess.Valid {
+		t.Fatal("电量计末段缺测且积分也缺测时不应采信")
+	}
+	if sess.InvalidReason != "out_of_window" {
+		t.Fatalf("invalid_reason = %q, want out_of_window", sess.InvalidReason)
+	}
+	if n := countRows(t, r.st, "estimates"); n != 0 {
+		t.Fatalf("被拒会话不应写估算, rows=%d", n)
+	}
+}
+
+// 无设计容量、无电量计，40→100 仅两拍且间隔 3600s（> sessionMaxGap）：积分
+// 未覆盖任何区间，隐含满容量为 0。旧实现因设计容量缺失而放行，把 0 采信为
+// 首笔基线；应拒收非正隐含容量。
+func TestChargeWithoutDesignRejectsZeroImpliedCapacity(t *testing.T) {
+	r := newPipeRig(t)
+	r.p.SetDesignUAh(0)
+	r.put(40, 2_400_000, 4_100_000)
+	r.step("Charging")
+	r.cur = r.cur.Add(59 * time.Minute)
+	r.put(100, 2_400_000, 4_100_000)
+	r.step("Charging")
+	sess := finishChargeForTest(t, r)
+	if sess.Valid {
+		t.Fatalf("无设计容量时隐含容量为 0 不应采信（sessions.ua=%d cc=%d）", sess.AccUAs, sess.CounterUAh)
+	}
+	if sess.InvalidReason != "out_of_window" {
+		t.Fatalf("invalid_reason = %q, want out_of_window", sess.InvalidReason)
+	}
+	if got := kvInt(r.st, kvKeySamples); got != 0 {
+		t.Fatalf("被拒会话不应推进样本计数, got %d", got)
+	}
+}
