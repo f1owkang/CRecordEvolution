@@ -2147,6 +2147,31 @@ try {
         'Per-cell reading',
     '设置：两项识别依据分行展示'
   );
+  // 折叠分组里的描边下拉没有列表项自带的留白：必须自己补齐，否则贴到卡片边缘、
+  // 上边框压在分隔线上（浮动标签被分隔线穿过）。
+  const deviceSelectInset = await page.evaluate(() => {
+    const card = document
+      .querySelector('#page_settings md-outlined-card.settings-details[data-section="device"]')
+      .getBoundingClientRect();
+    return ['cells_physical_sel', 'cells_voltage_sel'].map((id) => {
+      const select = document.getElementById(id);
+      const field = select.closest('.md-setting-field');
+      const box = select.getBoundingClientRect();
+      const divider = field.previousElementSibling?.getBoundingClientRect();
+      return {
+        start: Math.round(box.left - card.left),
+        end: Math.round(card.right - box.right),
+        gapToDivider: divider ? Math.round(box.top - divider.bottom) : null,
+      };
+    });
+  });
+  check(
+    deviceSelectInset.every(
+      (inset) => inset.start === 16 && inset.end === 16 && inset.gapToDivider === 8
+    ),
+    '设置：设备自检两个下拉与列表项同留白，并与分隔线留出间距',
+    JSON.stringify(deviceSelectInset)
+  );
   await selectOption(page, 'cells_physical_sel', '2');
   await page.waitForFunction(
     () =>

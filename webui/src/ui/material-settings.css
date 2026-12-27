@@ -58,6 +58,14 @@
   padding-bottom: var(--space-xs);
 }
 
+/* 折叠分组（设备自检/软件数据）里的下拉字段：列表项自带 16px 前后留白，描边下拉没有，
+   会贴到卡片左右边缘、上边框压在分隔线上（浮动标签被分隔线穿过）。这里补齐与列表项
+   一致的前后留白和上下间距；外观分组由卡片自身的内边距与 gap 负责，不走这条规则。 */
+#page_settings .settings-details .md-setting-field,
+#page_settings .settings-details .md-setting-field.has-supporting {
+  padding: var(--space-sm) var(--space-lg);
+}
+
 #page_settings .md-setting-switch {
   --md-list-item-leading-space: 0px;
   --md-list-item-trailing-space: 0px;
