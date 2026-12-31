@@ -244,7 +244,8 @@ func runExport(args []string) error {
 		if err := atomicWriteFile(out, b, 0o644); err != nil {
 			return fmt.Errorf("写入导出文件失败：%w", err)
 		}
-		fmt.Printf("导出完成：%s（JSON，%d 条会话，%d 条放电）\n", out, len(doc.Sessions), len(doc.Discharges))
+		fmt.Printf(uiText("导出完成：%s（JSON，%d 条会话，%d 条放电）\n",
+			"Exported: %s (JSON, %d sessions, %d discharges)\n"), out, len(doc.Sessions), len(doc.Discharges))
 	case "csv":
 		since := time.Now().AddDate(0, 0, -opt.Days).Unix()
 		b, n, err := buildExportCSV(a.st, since)
@@ -254,7 +255,7 @@ func runExport(args []string) error {
 		if err := atomicWriteFile(out, b, 0o644); err != nil {
 			return fmt.Errorf("写入导出文件失败：%w", err)
 		}
-		fmt.Printf("导出完成：%s（CSV，%d 行）\n", out, n)
+		fmt.Printf(uiText("导出完成：%s（CSV，%d 行）\n", "Exported: %s (CSV, %d rows)\n"), out, n)
 	}
 	return nil
 }
@@ -273,6 +274,7 @@ func runSQLiteExport(src, out string) error {
 	if err != nil {
 		return err
 	}
-	fmt.Printf("导出完成：%s（SQLite 快照，%d 条会话）\n", out, n)
+	fmt.Printf(uiText("导出完成：%s（SQLite 快照，%d 条会话）\n",
+		"Exported: %s (SQLite snapshot, %d sessions)\n"), out, n)
 	return nil
 }

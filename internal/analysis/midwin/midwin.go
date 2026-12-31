@@ -179,6 +179,9 @@ func midSegEnd(rows []ccseg.SampleRow, i int) int {
 //     局部区间充电的习惯把窗口算偏）；
 //   - 隐含容量 = ΣQ/Σpass × 100% 折算（Q 已是 µAh，无需再除以 3600）。
 func Implied(rows []ccseg.SampleRow, lo, hi int) (int64, bool) {
+	if lo < 0 || hi > 100 || lo >= hi {
+		return 0, false
+	}
 	hasCounter := midHasCounter(rows)
 	var acc midAccum
 	for i := 0; i < len(rows); {

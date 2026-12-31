@@ -1,6 +1,10 @@
 package main
 
-import "fmt"
+import (
+	"database/sql"
+	"errors"
+	"fmt"
+)
 
 // ICA 相对峰高基准的跨版本迁移。
 //
@@ -19,14 +23,26 @@ const (
 
 // migrateICAPeakBase 由所有命令入口的 newApp 调用（幂等、一次 kv 读短路）。
 func migrateICAPeakBase(st *Store) {
-	if v, ok := st.KVGet(kvICAPeakBaseSchema); ok && v == icaPeakBaseSchema {
+	var v string
+	err := st.db.QueryRow(`SELECT v FROM kv WHERE k = ?`, kvICAPeakBaseSchema).Scan(&v)
+	if err == nil && v == icaPeakBaseSchema {
 		return
 	}
-	if old, has := st.KVGet(kvICAPeakBase); has {
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		// 读失败不能当作「未迁移」或「已迁移」：直接放弃，下次入口重试。
+		return
+	}
+	var old string
+	err = st.db.QueryRow(`SELECT v FROM kv WHERE k = ?`, kvICAPeakBase).Scan(&old)
+	switch {
+	case err == nil:
 		if err := st.KVDel(kvICAPeakBase); err != nil {
 			return
 		}
 		_ = st.InsertEvent("ica_rebase", fmt.Sprintf("ICA 基准按段内口径重建（旧 base=%s）", old))
+	case !errors.Is(err, sql.ErrNoRows):
+		// 读旧基准失败时若仍写 schema 标记，旧口径基准会永久残留。
+		return
 	}
 	_ = st.KVSet(kvICAPeakBaseSchema, icaPeakBaseSchema)
 }

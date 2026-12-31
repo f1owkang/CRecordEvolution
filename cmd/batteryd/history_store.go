@@ -98,20 +98,20 @@ type HistoryStats struct {
 // HistoryStats 用聚合查询计算范围内摘要，避免把全部会话行读进 Go 再累加。
 func (s storeReader) HistoryStats(since, until int64) (HistoryStats, error) {
 	var st HistoryStats
+	var counterUAh, integralUAs int64
 	err := s.db.QueryRow(`
 SELECT COUNT(*),
        COALESCE(SUM(CASE WHEN valid = 1 THEN 1 ELSE 0 END), 0),
        COALESCE(SUM(CASE WHEN valid = 1 THEN end_ts - start_ts ELSE 0 END), 0),
-       COALESCE(SUM(CASE WHEN valid = 1 THEN
-           CASE WHEN cc > 0 THEN cc
-                WHEN ua / 3600 > 0 THEN ua / 3600
-                ELSE 0 END
-         ELSE 0 END), 0)
+       COALESCE(SUM(CASE WHEN valid = 1 AND cc > 0 THEN cc ELSE 0 END), 0),
+       COALESCE(SUM(CASE WHEN valid = 1 AND cc <= 0 AND ua > 0 THEN ua ELSE 0 END), 0)
 FROM sessions WHERE end_ts BETWEEN ? AND ?`, since, until).
-		Scan(&st.Sessions, &st.ValidSessions, &st.SecsSum, &st.ChargeUAh)
+		Scan(&st.Sessions, &st.ValidSessions, &st.SecsSum, &counterUAh, &integralUAs)
 	if err != nil {
 		return st, err
 	}
+	// 先求总 µA·s 再一次性折算 µAh：逐行整除会丢掉每条的不足 1µAh 余数。
+	st.ChargeUAh = counterUAh + integralUAs/3600
 	if err := s.db.QueryRow(`SELECT COUNT(*) FROM discharge WHERE end_ts BETWEEN ? AND ?`, since, until).
 		Scan(&st.Discharges); err != nil {
 		return st, err

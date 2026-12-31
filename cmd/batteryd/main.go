@@ -109,6 +109,14 @@ func printUsage(w io.Writer) {
 	fmt.Fprint(w, usageText)
 }
 
+// rejectArgs 校验无参数子命令：多余参数直接报错，避免静默忽略。
+func rejectArgs(name string, args []string, run func() error) error {
+	if len(args) > 0 {
+		return fmt.Errorf("%s 不接受参数", name)
+	}
+	return run()
+}
+
 func main() {
 	cmd := "daemon"
 	if len(os.Args) > 1 {
@@ -120,17 +128,17 @@ func main() {
 	case "daemon":
 		err = runDaemon()
 	case "once":
-		err = runOnce()
+		err = rejectArgs("once", os.Args[2:], runOnce)
 	case "json":
-		err = runJson()
+		err = rejectArgs("json", os.Args[2:], runJson)
 	case "history":
 		err = runHistory(os.Args[2:])
 	case "session":
 		err = runSession(os.Args[2:])
 	case "diag":
-		err = runDiag()
+		err = rejectArgs("diag", os.Args[2:], runDiag)
 	case "power":
-		err = runPower()
+		err = rejectArgs("power", os.Args[2:], runPower)
 	case "design":
 		err = runDesign(os.Args[2:])
 	case "cells":
@@ -369,14 +377,22 @@ func (a *app) redetectCellCount(p *Pipeline) {
 	if cells.Report == a.cellCount {
 		return
 	}
+	// ML 模型重置与重建必须先成功：留半重置状态或让新实例读到旧归一化参数
+	// 都会污染后续学习；失败时保持旧口径，等下次周期重检重试。
+	oldML, isML := a.est.(*Learning)
+	if isML {
+		if err := oldML.ResetModel(); err != nil {
+			a.reportFailure("ml_reset_fail", "重置 ML 模型失败："+err.Error(), err.Error())
+			return
+		}
+	}
 	a.cellCount = cells.Report
 	p.SetCellCount(cells.Report)
 	initCCCTVoltage(cells.Report)
 	initICAVoltage(cells.Report)
 	// 重新初始化 ML 估算器（Report 影响 VStart 归一化），并同步给正在采样的
 	// Pipeline——接口值是启动时复制进去的，不覆盖会让结算一直用旧口径。
-	if old, ok := a.est.(*Learning); ok {
-		old.ResetModel()
+	if isML {
 		a.est = NewLearning(a.st, cells.Report)
 		p.SetEstimator(a.est)
 	}
@@ -517,14 +533,19 @@ func (a *app) deviceInfo(fullUAh int64, d Design, calib *CalibInfo) *DeviceInfo 
 	if dev.CounterNode != "" && fullUAh > 0 {
 		if raw, err := a.readIntNode("charge_counter"); err == nil && raw > 0 {
 			capPct := int64(0)
-			if d.HasPct {
-				capPct = d.Pct
+			// 交叉校验必须用同拍的显示电量（capacity），不能用内核健康度
+			// （d.Pct = charge_full / charge_full_design）。
+			if cap, err := a.readIntNode("capacity"); err == nil {
+				capPct = cap
 			}
-			switch norm := normCounterUAh(raw, fullUAh, capPct); {
-			case norm == raw:
-				dev.CounterUnit = "uah"
-			case raw <= math.MaxInt64/1000 && norm == raw*1000:
+			scale, decided := counterUnitDecided(raw, fullUAh, capPct)
+			switch {
+			case !decided:
+				// 读数与电量对不上（无法判定）时保持 unknown，不能报确定的 uah。
+			case scale == 1000:
 				dev.CounterUnit = "mah"
+			default:
+				dev.CounterUnit = "uah"
 			}
 		}
 	}
@@ -867,6 +888,10 @@ func runDaemon() error {
 		if err != nil {
 			// status 读取抖动属于瞬态故障，走连败计数而非直接退出
 			failStreak = a.reportTickFailure(failStreak, "读取 status 失败："+err.Error(), err)
+			if isSettleFailure(err) {
+				ticker.Reset(10 * time.Millisecond)
+				curStep = 10 * time.Millisecond
+			}
 			continue
 		}
 		status := strings.TrimSpace(string(raw))
@@ -886,6 +911,11 @@ func runDaemon() error {
 		if err != nil {
 			failStreak = a.reportTickFailure(failStreak,
 				fmt.Sprintf("Tick(status=%s) 失败：%v", status, err), err)
+			if isSettleFailure(err) {
+				// reportTickFailure 已按退避睡过：立即重跑本拍，不等下一次采样 tick。
+				ticker.Reset(10 * time.Millisecond)
+				curStep = 10 * time.Millisecond
+			}
 			continue
 		}
 		failStreak = 0
@@ -959,10 +989,15 @@ func (a *app) reportTickFailure(prev int, msg string, err error) int {
 	return streak
 }
 
-// settleRetryMax 是结算类错误在退出前的最大尝试次数：配合 settleRetryBackoff
-// 覆盖约 85 秒的瞬时故障窗口；仍失败说明是持久故障（磁盘满/库损坏），交给
-// service.sh 的监督循环按退避重启并留下 tick_fatal 事件。
-const settleRetryMax = 3
+// settleRetryMax 是结算类错误在退出前的最大尝试次数：第 1~3 次失败分别等待
+// 5s/20s/60s 后立即重跑本拍，第 4 次仍失败说明是持久故障（磁盘满/库损坏），
+// 交给 service.sh 的监督循环按退避重启并留下 tick_fatal 事件。
+const settleRetryMax = 4
+
+func isSettleFailure(err error) bool {
+	var se *SettleError
+	return errors.As(err, &se)
+}
 
 // settleRetryBackoff 返回第 n 次结算失败后的等待时长（5s/20s/60s 递增）。
 func settleRetryBackoff(n int) time.Duration {

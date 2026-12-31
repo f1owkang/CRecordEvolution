@@ -2,6 +2,7 @@ package main
 
 import (
 	"crypto/rand"
+	"database/sql"
 	"errors"
 	"fmt"
 	"math"
@@ -76,14 +77,20 @@ const (
 	kvSessUid = "sess_uid"
 	// 会话积分的梯形端点与符号约定：上一拍的带符号电流、上一拍
 	// 原始读数绝对值、内核电流符号修正（1/-1）与因休眠/采样中断未计入的秒数。
-	kvSessLastIUA           = "sess_last_i_ua"
-	kvSessLastRawAbs        = "sess_last_raw_abs"
-	kvSessSignFix           = "sess_sign_fix"
-	kvSessMissingSecs       = "sess_missing_secs"
-	kvSessISum              = "sess_i_sum"
-	kvSessISumSq            = "sess_i_sumsq"
-	kvSessIN                = "sess_i_n"
-	sessionMaxGap     int64 = 90
+	kvSessLastIUA     = "sess_last_i_ua"
+	kvSessLastRawAbs  = "sess_last_raw_abs"
+	kvSessSignFix     = "sess_sign_fix"
+	kvSessMissingSecs = "sess_missing_secs"
+	kvSessISum        = "sess_i_sum"
+	kvSessISumSq      = "sess_i_sumsq"
+	kvSessIN          = "sess_i_n"
+	// kvSessPrevSuppressed 上一拍是否被「满电直供假电流」抑制：抑制解除后的
+	// 第一拍不把上一拍假电流带入梯形积分（见 accumulate）。
+	kvSessPrevSuppressed = "sess_prev_suppressed"
+	// kvPeakChargeUV 本次充电插入周期的电压峰值（µV）：满电后回落判据的基准。
+	// 只存内存会在重启后丢失，直供假电流会重新被当作真实充入。
+	kvPeakChargeUV       = "peak_charge_uv"
+	sessionMaxGap  int64 = 90
 )
 
 // newSessionUID 生成会话唯一标识：起始时刻 + 8 字节随机数（随机源不可用时
@@ -175,6 +182,9 @@ type sessionState struct {
 	// 会话期电流幅值统计：供 Stable 按电流稳定性调整权重。
 	// 只累计非 suppressed 拍，iSumSq 带溢出保护；持久化以支持跨重启会话。
 	iSum, iSumSq, iN int64
+	// prevSuppressed 上一拍被满电直供假电流门控拦下：本拍解除抑制时
+	// 区间 [lastTickTs, now] 含假电流，不能按梯形积分计入。
+	prevSuppressed bool
 }
 
 // Pipeline 是采样状态机：每拍读 sysfs、累计会话/放电/吞吐并在状态翻转时结算。
@@ -209,6 +219,8 @@ type Pipeline struct {
 	// peakChargeUV 本次充电插入周期内的电压峰值（µV）：满电后电压回落判据的
 	// 基准。拔出充电器（转入 Discharging）时清零，下次插入重新建立。
 	peakChargeUV int64
+	// peakChargeSaved 已落盘的峰值：只在变化时写库，避免逐拍写事务。
+	peakChargeSaved int64
 	// supLogged 已就「停计电量」打过日志（状态翻转去重）
 	supLogged bool
 	// lastCap/lastCurrentUA 最近一次成功读到的显示电量与电流幅值：供 daemon
@@ -289,6 +301,11 @@ func NewPipeline(fs SysFS, st *Store, est sessionEstimator, designUAh int64, cel
 	if err := p.restoreSession(); err != nil {
 		return nil, err
 	}
+	peak, err := readNonnegativeKVInt(st.db, kvPeakChargeUV)
+	if err != nil {
+		return nil, fmt.Errorf("恢复充电峰值电压：%w", err)
+	}
+	p.peakChargeUV, p.peakChargeSaved = peak, peak
 	p.restoreDischarge()
 	return p, nil
 }
@@ -315,6 +332,7 @@ func (p *Pipeline) onBatteryProfileChanged(gen int64) error {
 	p.restStreak = 0
 	p.lastRestUV, p.lastRestCap = 0, 0
 	p.peakChargeUV = 0
+	p.peakChargeSaved = 0
 	p.lastChargeTs = 0
 	p.lastDisSampleTs = 0
 	p.notChargStreak = 0
@@ -396,39 +414,72 @@ func (p *Pipeline) restoreSession() error {
 	if err != nil {
 		return err
 	}
+	values, err := readSessionKV(p.st.db)
+	if err != nil {
+		return fmt.Errorf("恢复充电会话状态：%w", err)
+	}
+	text := func(key string) string { return values[key] }
+	num := func(key string) int64 {
+		n, _ := strconv.ParseInt(values[key], 10, 64)
+		return n
+	}
+	real := func(key string) float64 {
+		f, _ := strconv.ParseFloat(values[key], 64)
+		return f
+	}
 	p.sess = sessionState{
 		active:         true,
 		endTs:          end,
 		endSaved:       end > 0,
-		startTs:        kvInt(p.st, kvSessStartTs),
-		uid:            kvText(p.st, kvSessUid),
-		startCap:       kvInt(p.st, kvSessStartCap),
-		vStartUV:       kvInt(p.st, kvSessVStart),
-		accUAs:         kvInt(p.st, kvSessAcc),
-		ticks:          kvInt(p.st, kvSessTicks),
-		tempMin:        kvInt(p.st, kvSessTempMin),
-		tempMax:        kvInt(p.st, kvSessTempMax),
-		tempSum:        kvFloat(p.st, kvSessTempSum),
-		tempN:          kvInt(p.st, kvSessTempN),
-		lastCap:        kvInt(p.st, kvSessLastCap),
-		lastTickTs:     kvInt(p.st, kvSessLastTs),
-		counterAccUAh:  kvInt(p.st, kvSessCounterAccUAh),
-		counterLastUAh: kvInt(p.st, kvSessCounterLastUAh),
-		counterTs:      kvInt(p.st, kvSessCounterTs),
-		counterHole:    kvInt(p.st, kvSessCounterHole) == 1,
-		rawUAs:         kvInt(p.st, kvSessRawUAs),
-		lastIUA:        kvInt(p.st, kvSessLastIUA),
-		lastRawAbs:     kvInt(p.st, kvSessLastRawAbs),
-		signFix:        kvInt(p.st, kvSessSignFix),
-		missingSecs:    kvInt(p.st, kvSessMissingSecs),
-		iSum:           kvInt(p.st, kvSessISum),
-		iSumSq:         kvInt(p.st, kvSessISumSq),
-		iN:             kvInt(p.st, kvSessIN),
+		startTs:        num(kvSessStartTs),
+		uid:            text(kvSessUid),
+		startCap:       num(kvSessStartCap),
+		vStartUV:       num(kvSessVStart),
+		accUAs:         num(kvSessAcc),
+		ticks:          num(kvSessTicks),
+		tempMin:        num(kvSessTempMin),
+		tempMax:        num(kvSessTempMax),
+		tempSum:        real(kvSessTempSum),
+		tempN:          num(kvSessTempN),
+		lastCap:        num(kvSessLastCap),
+		lastTickTs:     num(kvSessLastTs),
+		counterAccUAh:  num(kvSessCounterAccUAh),
+		counterLastUAh: num(kvSessCounterLastUAh),
+		counterTs:      num(kvSessCounterTs),
+		counterHole:    num(kvSessCounterHole) == 1,
+		rawUAs:         num(kvSessRawUAs),
+		lastIUA:        num(kvSessLastIUA),
+		lastRawAbs:     num(kvSessLastRawAbs),
+		signFix:        num(kvSessSignFix),
+		missingSecs:    num(kvSessMissingSecs),
+		iSum:           num(kvSessISum),
+		iSumSq:         num(kvSessISumSq),
+		iN:             num(kvSessIN),
+		prevSuppressed: num(kvSessPrevSuppressed) == 1,
 		// 电量计增量带上读数时刻一起恢复：重启间隙的增量按 Δ/Δt 反推电流判
 		// 可信后照常计入（物理上合理的长间隙不丢电量）；电量计在开账后才可用
 		// 才算缺口（accumulate 判）。
 	}
 	return nil
+}
+
+// readSessionKV 一次读出全部会话状态键：与逐键 kvText 不同，读库错误必须
+// 上抛，否则半场会话会被恢复成缺字段状态（cc_hole 丢失会把半段电量计当全程）。
+func readSessionKV(db *sql.DB) (map[string]string, error) {
+	rows, err := db.Query(`SELECT k, v FROM kv WHERE k LIKE 'sess_%'`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make(map[string]string)
+	for rows.Next() {
+		var k, v string
+		if err := rows.Scan(&k, &v); err != nil {
+			return nil, err
+		}
+		out[k] = v
+	}
+	return out, rows.Err()
 }
 
 func (p *Pipeline) nodePath(name string) (string, error) {
@@ -630,6 +681,9 @@ func (p *Pipeline) Tick(status string) (TickOutcome, error) {
 	// 转入放电即复位充电峰值：下次插入重新建立，避免跨充电周期沿用旧峰值
 	if status == "Discharging" {
 		p.peakChargeUV = 0
+		if err := p.persistPeakChargeUV(); err != nil {
+			return outcome, &SettleError{Err: err}
+		}
 	}
 	// 放电记录与充电会话独立：Discharging 差分累计、Charging 触发结算，
 	// 任何错误均内部消化，绝不影响充电主链路
@@ -707,6 +761,23 @@ func (p *Pipeline) chargeSuppressed(capVal, vUV int64) bool {
 	return sup
 }
 
+// persistPeakChargeUV 在峰值变化时落盘：重启后满电直供判据仍以本周期峰值为基准，
+// 否则重启首拍会把已回落的电压登记成新峰值，假电流不再被拦截。
+func (p *Pipeline) persistPeakChargeUV() error {
+	if p.peakChargeUV == p.peakChargeSaved {
+		return nil
+	}
+	value := p.peakChargeUV
+	err := p.st.withBatteryProfile(p.batteryGen, func(tx batteryProfileTx) error {
+		return tx.KVSet(kvPeakChargeUV, strconv.FormatInt(value, 10))
+	})
+	if err != nil {
+		return err
+	}
+	p.peakChargeSaved = value
+	return nil
+}
+
 // tailCurrent 读带符号电流并判别是否仍在充电方向灌入。单位归一统一走
 // currentUA（已学习刻度优先），再用会话学到的内核符号修正（signFix）判断方向：
 // 部分内核充电报负，不能直接按原始符号判「未灌入」。返回归一后的正向电流与
@@ -768,6 +839,9 @@ func (p *Pipeline) tickCharging() error {
 		vUV = 0
 	}
 	suppressed := p.chargeSuppressed(capVal, vUV)
+	if err := p.persistPeakChargeUV(); err != nil {
+		return &SettleError{Err: err}
+	}
 
 	// 吞吐累计先于会话判定：满电插入不开会话，但浮充电量照计（循环当量口径）；
 	// 假充电电流不计入，否则循环数虚增
@@ -775,6 +849,10 @@ func (p *Pipeline) tickCharging() error {
 		if err := p.chargeThroughput(iUA); err != nil {
 			return err
 		}
+	} else {
+		// 抑制拍同样推进吞吐时间基线：否则解除抑制后的首拍 dt 会覆盖整段
+		// 抑制时间并按真实电流全额累计，把假电流时段折算成充入电量。
+		p.lastChargeTs = p.now().Unix()
 	}
 
 	var tempC float64
@@ -849,10 +927,15 @@ func (p *Pipeline) tickTailCharge(iUA, rawAbs int64) error {
 	// 尾段同样受峰值回落门控：满电后系统高负载下，本路径也会读到充电器
 	// 直供系统的假电流（该场景可持续数十分钟、虚增可达 1Ah 量级）
 	suppressed := p.chargeSuppressed(capVal, vUV)
+	if err := p.persistPeakChargeUV(); err != nil {
+		return &SettleError{Err: err}
+	}
 	if !suppressed {
 		if err := p.chargeThroughput(iUA); err != nil {
 			return err
 		}
+	} else {
+		p.lastChargeTs = p.now().Unix()
 	}
 	counterUAh, counterRaw, _ := p.readChargeCounterFull(capVal)
 	var tempC float64
@@ -913,11 +996,19 @@ func (p *Pipeline) accumulate(rd tickReading) error {
 	dt, integrable := p.sessionDelta(now)
 	s.lastTickTs = now
 	p.accumulateCounter(rd.counterUAh, now, firstTick)
-	if !rd.suppressed {
-		if integrable {
+	if rd.suppressed {
+		// 假电流不参与积分，也不作为下一拍的梯形端点；端点清零并打标，
+		// 解除抑制后的首拍只重建基线、不把上一拍假电流平均进本段。
+		s.prevSuppressed = true
+		s.lastIUA, s.lastRawAbs = 0, 0
+	} else {
+		if integrable && !s.prevSuppressed {
 			s.accUAs += (s.lastIUA + rd.sessUA) * dt / 2
 			s.rawUAs += (s.lastRawAbs + rd.rawAbs) * dt / 2
 		}
+		s.prevSuppressed = false
+		s.lastIUA = rd.sessUA
+		s.lastRawAbs = rd.rawAbs
 		// 电流幅值统计：供 Stable 自适应权重判断稳定性（平方带溢出保护：
 		// 归一化异常读数可能饱和到 MaxInt64，此时跳过平方项避免溢出）。
 		s.iSum += rd.iUA
@@ -930,8 +1021,6 @@ func (p *Pipeline) accumulate(rd tickReading) error {
 		s.iN++
 		s.ticks++
 	}
-	s.lastIUA = rd.sessUA
-	s.lastRawAbs = rd.rawAbs
 	s.lastCap = rd.capVal
 	if rd.haveTemp {
 		p.accumulateTemp(rd.tempC)
@@ -1076,6 +1165,7 @@ func (p *Pipeline) persistSession() error {
 		{kvSessISum, strconv.FormatInt(s.iSum, 10)},
 		{kvSessISumSq, strconv.FormatInt(s.iSumSq, 10)},
 		{kvSessIN, strconv.FormatInt(s.iN, 10)},
+		{kvSessPrevSuppressed, strconv.FormatInt(boolToInt(s.prevSuppressed), 10)},
 	}
 	return p.st.withBatteryProfile(p.batteryGen, func(tx batteryProfileTx) error {
 		for _, pair := range pairs {
@@ -1122,6 +1212,9 @@ func (p *Pipeline) settle() error {
 		return err
 	})
 	if errors.Is(err, errSettlementCommitted) {
+		// 提交已落库但上次调用没拿到结果：内存刻度可能仍停在提交前，
+		// 以库里的已学刻度和结算幂等结果为准重新同步。
+		p.curScale = parseCurrentScale(kvText(p.st, kvCurrentScale))
 		return nil
 	}
 	if err != nil {

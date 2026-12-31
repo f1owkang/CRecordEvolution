@@ -17,13 +17,12 @@ type chargeSettlement struct {
 }
 
 func (s *Store) withChargeSettlement(gen int64, uid string, fn func(*chargeSettlement) error) error {
-	alreadyCommitted := false
 	err := s.withBatteryProfile(gen, func(tx batteryProfileTx) error {
 		var one int
 		switch err := tx.QueryRow(`SELECT 1 FROM settled_sessions WHERE uid = ?`, uid).Scan(&one); {
 		case err == nil:
-			alreadyCommitted = true
-			return clearChargeSession(tx, uid)
+			// 已结算的 uid 是纯 no-op：不改会话状态、不重复写库（返回错误触发回滚）。
+			return errSettlementCommitted
 		case !errors.Is(err, sql.ErrNoRows):
 			return err
 		}
@@ -46,9 +45,6 @@ func (s *Store) withChargeSettlement(gen int64, uid string, fn func(*chargeSettl
 		_, err := tx.Exec(`INSERT INTO settled_sessions(uid, ts) VALUES(?, ?)`, uid, time.Now().Unix())
 		return err
 	})
-	if err == nil && alreadyCommitted {
-		return errSettlementCommitted
-	}
 	return err
 }
 

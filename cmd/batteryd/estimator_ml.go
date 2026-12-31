@@ -46,13 +46,26 @@ type Learning struct {
 
 // ResetModel 清除 RLS 模型状态（theta、P 矩阵、历史直方图）。
 // 在 cellCount 变化后调用，避免旧模型在新归一化下产生错误预测。
-func (l *Learning) ResetModel() {
-	_ = l.kv.KVSet(kvKeyRlsTheta, "")
-	_ = l.kv.KVSet(kvKeyRlsPSym, "")
-	_ = l.kv.KVSet(kvKeyRatioHist, "")
-	_ = l.kv.KVSet(kvKeySFullHist, "")
-	_ = l.kv.KVSet(kvKeyRatioOutlierStreak, "0")
-	_ = l.kv.KVSet(kvKeySamples, "0")
+// 全部键在同一事务写入（KVSetMany）：任一失败必须整体不落盘并上抛错误，
+// 否则会留下半重置的模型状态被新口径的实例继续使用。
+func (l *Learning) ResetModel() error {
+	pairs := [][2]string{
+		{kvKeyRlsTheta, ""},
+		{kvKeyRlsPSym, ""},
+		{kvKeyRatioHist, ""},
+		{kvKeySFullHist, ""},
+		{kvKeyRatioOutlierStreak, "0"},
+		{kvKeySamples, "0"},
+	}
+	if batch, ok := l.kv.(interface{ KVSetMany([][2]string) error }); ok {
+		return batch.KVSetMany(pairs)
+	}
+	for _, pair := range pairs {
+		if err := l.kv.KVSet(pair[0], pair[1]); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // OnSession 结算一个充电会话：门控、离群剔除后更新 RLS 模型与 EMA 基线。

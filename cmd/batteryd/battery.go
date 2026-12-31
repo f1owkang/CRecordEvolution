@@ -48,6 +48,7 @@ var batteryResetKeys = []string{
 	kvQualityOK, kvICAPeakBase,
 	designLockKV,
 	kvChargedTotal,
+	kvPeakChargeUV,
 	// 进行中的放电累计基线（旧电池的 charge_counter 差分），不带到新档案。
 	kvDisActive, kvDisStartTs, kvDisStartCap, kvDisAcc,
 	kvDisLastCounterUAh, kvDisLastCounterTs, kvDisBatteryGen, kvDisPending,
@@ -176,6 +177,10 @@ func (s *Store) NewBatteryProfile(now int64) (int64, error) {
 // runBattery 实现 `batteryd battery [status|new --yes]`。status 展示当前档案
 // 与学习进度；new --yes 执行重置（显式确认，避免误清学习状态）。
 func runBattery(args []string) error {
+	action, perr := parseBatteryAction(args)
+	if perr != nil {
+		return perr
+	}
 	exe, err := os.Executable()
 	if err != nil {
 		return fmt.Errorf("定位可执行文件失败：%w", err)
@@ -187,10 +192,6 @@ func runBattery(args []string) error {
 	}
 	defer st.Close()
 
-	action, perr := parseBatteryAction(args)
-	if perr != nil {
-		return perr
-	}
 	switch action {
 	case "status":
 		gen := kvInt(st, kvBatteryGen)

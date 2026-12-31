@@ -119,6 +119,9 @@ func (p *Pipeline) trackDischarge(status string) {
 	if err != nil {
 		return
 	}
+	// 非充电拍也刷新显示电量，供采样间隔策略使用（否则 Full/Not charging 会
+	// 沿用上次充电末值，按满电稳定档 300s 采样）。
+	p.lastCap = capVal
 	raw, ok := p.readChargeCounterRaw()
 	if !ok {
 		if p.disCounterOff {

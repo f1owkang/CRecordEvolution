@@ -2,6 +2,7 @@ package main
 
 import (
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -38,7 +39,7 @@ CREATE TABLE IF NOT EXISTS daily(
 CREATE TABLE IF NOT EXISTS resistance(ts INTEGER PRIMARY KEY, mo REAL NOT NULL);   -- 内阻（mΩ）
 CREATE TABLE IF NOT EXISTS rest_points(ts INTEGER PRIMARY KEY, uv INTEGER NOT NULL, cap INTEGER NOT NULL); -- uv=静置电压（µV）；cap=显示电量（%）
 CREATE TABLE IF NOT EXISTS events(ts INTEGER NOT NULL, kind TEXT NOT NULL, detail TEXT); -- ts=Unix 秒
-CREATE TABLE IF NOT EXISTS samples(ts INTEGER PRIMARY KEY, ua INTEGER NOT NULL, uv INTEGER NOT NULL, cap INTEGER NOT NULL, cc INTEGER NOT NULL DEFAULT 0, raw_ua INTEGER NOT NULL DEFAULT 0, scale_milli INTEGER NOT NULL DEFAULT 0, src TEXT NOT NULL DEFAULT '', flags INTEGER NOT NULL DEFAULT 0, cal_ver INTEGER NOT NULL DEFAULT 0, cc_raw INTEGER NOT NULL DEFAULT 0, cc_scale INTEGER NOT NULL DEFAULT 1, temp_c INTEGER NOT NULL DEFAULT 0, screen INTEGER NOT NULL DEFAULT 0); -- ua=归一后电流（µA，幅值）；raw_ua=原始 current_now 幅值；scale_milli=生效刻度×1000；src=刻度来源；flags=采样与修复标记；cal_ver=写入时刻度版本；cc=归一后电量计（µAh）；cc_raw=原始读数；cc_scale=1/1000；temp_c=采样点温度（℃，0=未读到）；screen=屏幕状态（0=未知/1=灭/2=亮/3=Doze/AOD，来自 debug.tracing.screen_state）
+	CREATE TABLE IF NOT EXISTS samples(ts INTEGER PRIMARY KEY, ua INTEGER NOT NULL, uv INTEGER NOT NULL, cap INTEGER NOT NULL, cc INTEGER NOT NULL DEFAULT 0, raw_ua INTEGER NOT NULL DEFAULT 0, scale_milli INTEGER NOT NULL DEFAULT 0, src TEXT NOT NULL DEFAULT '', flags INTEGER NOT NULL DEFAULT 0, cal_ver INTEGER NOT NULL DEFAULT 0, cc_raw INTEGER NOT NULL DEFAULT 0, cc_scale INTEGER NOT NULL DEFAULT 1, temp_c INTEGER NOT NULL DEFAULT 0, screen INTEGER NOT NULL DEFAULT 0); -- ua=归一后电流（µA，带符号：放电行为负）；raw_ua=原始 current_now 幅值；scale_milli=生效刻度×1000；src=刻度来源；flags=采样与修复标记；cal_ver=写入时刻度版本；cc=归一后电量计（µAh）；cc_raw=原始读数；cc_scale=1/1000；temp_c=采样点温度（℃，0=未读到）；screen=屏幕状态（0=未知/1=灭/2=亮/3=Doze/AOD，来自 debug.tracing.screen_state）
 CREATE TABLE IF NOT EXISTS ccct(ts INTEGER PRIMARY KEY, vw_lo INTEGER NOT NULL, vw_hi INTEGER NOT NULL, secs INTEGER NOT NULL); -- vw_lo/vw_hi=穿窗电压（µV）；secs=耗时（秒）
 CREATE TABLE IF NOT EXISTS ica_peaks(session_end_ts INTEGER PRIMARY KEY, peak_uv INTEGER NOT NULL, peak_h_rel REAL NOT NULL); -- peak_uv=主峰电压（µV）；peak_h_rel=相对峰高
 CREATE TABLE IF NOT EXISTS discharge(
@@ -119,7 +120,7 @@ func queryAll[T any](q rowQueryer, query string, scan func(*sql.Rows) (T, error)
 // 列顺序必须与对应的 scan* 函数一致。
 const (
 	sessionColumns = `id,start_ts,end_ts,start_cap,end_cap,ua,cc,avg_i,c_rate,
-		temp_avg,valid,invalid_reason`
+		temp_avg,temp_min,temp_max,valid,invalid_reason`
 	dischargeColumns = `end_ts, secs, uah, start_cap, end_cap, implied, invalid_reason`
 	restPointColumns = `ts, uv, cap`
 	ccctColumns      = `ts, vw_lo, vw_hi, secs`
@@ -205,7 +206,8 @@ func scanSession(rows *sql.Rows) (Session, error) {
 	var v int64
 	var reason sql.NullString
 	if err := rows.Scan(&se.ID, &se.StartTs, &se.EndTs, &se.StartCap, &se.EndCap,
-		&se.AccUAs, &se.CounterUAh, &se.AvgI, &se.CRate, &se.TempAvg, &v, &reason); err != nil {
+		&se.AccUAs, &se.CounterUAh, &se.AvgI, &se.CRate, &se.TempAvg,
+		&se.TempMin, &se.TempMax, &v, &reason); err != nil {
 		return Session{}, err
 	}
 	se.Valid = v == 1
@@ -405,7 +407,7 @@ func OpenStoreReadOnly(path string) (*Store, error) {
 	if err != nil {
 		return nil, err
 	}
-	// 业务表共 11 张（含 sqlite_sequence 等内部表时只会更多）：数量不足说明
+	// 业务表共 12 张（含 sqlite_sequence 等内部表时只会更多）：数量不足说明
 	// 库还没建好（例如安装后 daemon 尚未启动），把错误提前到打开阶段。
 	var n int
 	if err := db.QueryRow(`SELECT COUNT(*) FROM sqlite_master
@@ -413,9 +415,9 @@ func OpenStoreReadOnly(path string) (*Store, error) {
 		_ = db.Close()
 		return nil, fmt.Errorf("只读打开数据库失败：%w", err)
 	}
-	if n < 11 {
+	if n < 12 {
 		_ = db.Close()
-		return nil, fmt.Errorf("%w（%d/11 张表）", errStoreUninitialized, n)
+		return nil, fmt.Errorf("%w（%d/12 张表）", errStoreUninitialized, n)
 	}
 	// schema 版本：旧库（升级后 daemon 还没跑过）返回「尚未初始化」，由调用方
 	// bootstrap 一次受控迁移；比程序新的库拒绝读取，避免误读未知语义。
@@ -592,6 +594,20 @@ func (s *Store) RepairCounterUnits(scale, epoch int64) error {
 				}
 			}
 		}
+		// 放电通道隐含容量与待结算放电记录同样是电量计口径：升级前排队的记录若
+		// 原样提交，历史放电与隐含容量会永久小 1000 倍。
+		if ts, ok, rerr := txKVInt(tx, kvDisImpliedTs); rerr != nil {
+			return rerr
+		} else if ok && ts > 0 && ts < epoch {
+			if err := txScaleKV(tx, kvDisImpliedUAh); err != nil {
+				return err
+			}
+		}
+		if pending, err := scalePendingDischarge(tx, epoch); err != nil {
+			return err
+		} else if pending {
+			moved = append(moved, "dis_pending 1 条")
+		}
 		detail = "charge_counter 原始单位 mAh，历史 cc 数据按 ×1000 迁移"
 		if len(moved) > 0 {
 			detail += "（" + strings.Join(moved, "、") + "）"
@@ -607,6 +623,41 @@ func (s *Store) RepairCounterUnits(scale, epoch int64) error {
 		_ = s.InsertEvent("cc_unit_repair", detail)
 	}
 	return nil
+}
+
+// scalePendingDischarge 把升级前排队的待结算放电记录按 ×1000 换算；仅当记录
+// 结束时刻早于迁移 epoch 才处理。返回是否发生了改写。
+func scalePendingDischarge(tx *sql.Tx, epoch int64) (bool, error) {
+	var raw string
+	err := tx.QueryRow(`SELECT v FROM kv WHERE k = ?`, kvDisPending).Scan(&raw)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	var pending pendingDischarge
+	if err := json.Unmarshal([]byte(raw), &pending); err != nil {
+		return false, fmt.Errorf("解析待结算放电记录：%w", err)
+	}
+	if pending.Row.TS >= epoch {
+		return false, nil
+	}
+	if pending.Row.UAh > 0 {
+		pending.Row.UAh *= 1000
+	}
+	if pending.Row.Implied != nil && *pending.Row.Implied > 0 {
+		v := *pending.Row.Implied * 1000
+		pending.Row.Implied = &v
+	}
+	data, err := json.Marshal(&pending)
+	if err != nil {
+		return false, err
+	}
+	if _, err := tx.Exec(`INSERT OR REPLACE INTO kv(k, v) VALUES(?, ?)`, kvDisPending, string(data)); err != nil {
+		return false, err
+	}
+	return true, nil
 }
 
 // Checkpoint 主动做 TRUNCATE 检查点：把 WAL 落进主库并把 -wal 清零。有并发
@@ -689,7 +740,7 @@ func migrateSamplesTemp(db *sql.DB) error {
 }
 
 // migrateSamplesScreen 给旧 samples 表补屏幕状态列（schema v6）。0=未知，
-// 1=亮屏，2=息屏；旧行一律未知，前端不显示屏幕行。
+// 1=灭屏，2=亮屏；旧行一律未知，前端不显示屏幕行。
 func migrateSamplesScreen(db *sql.DB) error {
 	has, err := hasColumn(db, "samples", "screen")
 	if err != nil || has {

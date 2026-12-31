@@ -89,7 +89,9 @@ func DetectCCSegs(samps []SampleRow, win int) []CCSeg {
 			continue
 		}
 		e := b
-		for e+1 < nblk && stat[e+1] {
+		// 相邻平稳窗须同向衔接：正电流窗与负电流窗不能合并成一条均值近 0
+		// 的伪恒流段（samples 表同时存带符号的充电/放电行）。
+		for e+1 < nblk && stat[e+1] && (meanUA[e+1] > 0) == (meanUA[e] > 0) {
 			e++
 		}
 		lo, hi := b*win, (e+1)*win

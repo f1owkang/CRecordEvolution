@@ -53,6 +53,25 @@ func runDesign(args []string) error {
 	if len(args) == 0 {
 		return fmt.Errorf("用法: batteryd design set <mAh> | clear")
 	}
+	// 先校验参数再打开数据库：无效调用不应创建/迁移数据库。
+	var mah int64
+	switch args[0] {
+	case "set":
+		if len(args) != 2 {
+			return fmt.Errorf("用法: batteryd design set <mAh>")
+		}
+		v, err := parseDesignMah(args[1])
+		if err != nil {
+			return err
+		}
+		mah = v
+	case "clear":
+		if len(args) != 1 {
+			return fmt.Errorf("用法: batteryd design clear")
+		}
+	default:
+		return fmt.Errorf("未知 design 子命令 %q（set|clear）", args[0])
+	}
 	exe, err := os.Executable()
 	if err != nil {
 		return fmt.Errorf("定位可执行文件失败：%w", err)
@@ -73,13 +92,6 @@ func runDesign(args []string) error {
 	}
 	switch args[0] {
 	case "set":
-		if len(args) != 2 {
-			return fmt.Errorf("用法: batteryd design set <mAh>")
-		}
-		mah, err := parseDesignMah(args[1])
-		if err != nil {
-			return err
-		}
 		if err := writeDesignOverride(dataDir, mah); err != nil {
 			return err
 		}
@@ -89,9 +101,6 @@ func runDesign(args []string) error {
 		fmt.Printf("已设置设计容量 %d mAh（once 立即刷新描述；采样进程在下次状态变化/周期刷新时采用新值）\n", mah)
 		return nil
 	case "clear":
-		if len(args) != 1 {
-			return fmt.Errorf("用法: batteryd design clear")
-		}
 		if err := clearDesignOverride(dataDir); err != nil {
 			return err
 		}
@@ -100,7 +109,6 @@ func runDesign(args []string) error {
 		}
 		fmt.Println("已恢复自动裁决设计容量")
 		return nil
-	default:
-		return fmt.Errorf("未知 design 子命令 %q（set|clear）", args[0])
 	}
+	return nil
 }

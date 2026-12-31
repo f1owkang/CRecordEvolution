@@ -110,14 +110,19 @@ func (a *app) readStatsSnapshot(tx *sql.Tx, d Design, full, now int64) (statsSna
 	if err != nil {
 		return data, err
 	}
-	if mos, err := reader.RecentResistanceSince(since, resDisplayN); err == nil {
-		data.snap.RMoh = medianMoh(mos)
+	mos, err := reader.RecentResistanceSince(since, resDisplayN)
+	if err != nil {
+		return data, fmt.Errorf("读取内阻样本失败：%w", err)
 	}
+	data.snap.RMoh = medianMoh(mos)
 	data.recent, err = reader.RecentEstimatesSince(since, jsonEstimateLimit)
 	if err != nil {
 		return data, err
 	}
-	data.daily = readDailyTrendPoints(reader, since)
+	data.daily, err = readDailyTrendPoints(reader, since)
+	if err != nil {
+		return data, fmt.Errorf("读取长期容量档案失败：%w", err)
+	}
 	return data, nil
 }
 
@@ -190,19 +195,27 @@ func (a *app) readHealthSnapshot(tx *sql.Tx, d Design, snap *Snapshot, fullUAh, 
 // daily 每个本地日最多一行，日间依赖仍由趋势检验修正。
 // 只取当前电池档案起点之后的行：换电池后的趋势不能带旧电池的衰减。
 func (a *app) dailyTrendPoints() []TsVal {
-	return readDailyTrendPoints(a.st.storeReader, batteryGenStart(a.st))
+	pts, _ := readDailyTrendPoints(a.st.storeReader, batteryGenStart(a.st))
+	return pts
 }
 
-func readDailyTrendPoints(reader storeReader, genStart int64) []TsVal {
+// 超过 historyArchiveLimit 点时先降采样：Theil–Sen 斜率数组为 O(n²) 内存，
+// 长期设备把 4000 个日点直接交给 FitTrend 会占用数十 MB 并拖慢每次 json。
+func readDailyTrendPoints(reader storeReader, genStart int64) ([]TsVal, error) {
 	rows, err := reader.DailyEstimates(archiveQueryLimit)
 	if err != nil {
-		return nil
+		return nil, err
 	}
-	pts := make([]TsVal, 0, len(rows))
+	kept := make([]DailyRow, 0, len(rows))
 	for _, r := range rows {
 		if r.UAh > 0 && r.TS >= genStart {
-			pts = append(pts, TsVal{TS: r.TS, V: r.UAh})
+			kept = append(kept, r)
 		}
 	}
-	return pts
+	kept = downsampleDaily(kept, historyArchiveLimit)
+	pts := make([]TsVal, 0, len(kept))
+	for _, r := range kept {
+		pts = append(pts, TsVal{TS: r.TS, V: r.UAh})
+	}
+	return pts, nil
 }

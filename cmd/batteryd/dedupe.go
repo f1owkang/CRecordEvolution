@@ -177,7 +177,9 @@ func duplicateSessionIDs(rows []sessionSig) []int64 {
 		}
 		maxID := rows[i].id
 		j := i + 1
-		for j < len(rows) && sameChargeSession(rows[i], rows[j]) {
+		// 与上一行比较而非锚点：A≈B、B≈C 但 A≉C 的链式重复也要归为同一组，
+		// 否则一趟只删一行，需多次重启才能清完。
+		for j < len(rows) && rows[j].startTs > 0 && sameChargeSession(rows[j-1], rows[j]) {
 			if rows[j].id > maxID {
 				maxID = rows[j].id
 			}
@@ -217,15 +219,28 @@ func scanDischargeSig(rows *sql.Rows) (dischargeSig, error) {
 // 重复统计；失败则回滚，下次触发时重试。
 func (s *Store) RepairDuplicateRecords(now int64) (dupResult, error) {
 	var res dupResult
-	prevSessions := kvInt(s, kvDupRemovedSessions)
-	prevDischarges := kvInt(s, kvDupRemovedDischarges)
-	prevUAs := kvInt(s, kvDupRemovedUAs)
-
 	tx, err := s.db.Begin()
 	if err != nil {
 		return res, fmt.Errorf("重复记录清理开启事务失败：%w", err)
 	}
 	defer func() { _ = tx.Rollback() }()
+
+	prevSessions, _, err := txKVInt(tx, kvDupRemovedSessions)
+	if err != nil {
+		return res, err
+	}
+	prevDischarges, _, err := txKVInt(tx, kvDupRemovedDischarges)
+	if err != nil {
+		return res, err
+	}
+	prevUAs, _, err := txKVInt(tx, kvDupRemovedUAs)
+	if err != nil {
+		return res, err
+	}
+	genStart, _, err := txKVInt(tx, kvBatteryGenTs)
+	if err != nil {
+		return res, err
+	}
 
 	// 事务内读当前累计吞吐：删除重复会话后要把它们多算的积分扣回，否则
 	// 循环当量会一直带着多 daemon 的倍数（issue #12 遗留）。
@@ -247,7 +262,9 @@ func (s *Store) RepairDuplicateRecords(now int64) (dupResult, error) {
 		removeSet[id] = true
 	}
 	for _, row := range sessions {
-		if removeSet[row.id] && row.uAs > 0 {
+		// 换电池会清零 charged_ua_total；档案起点之前的旧会话即使被删也不能
+		// 扣减新档案的累计充入（只扣除当前档案内的重复行）。
+		if removeSet[row.id] && row.uAs > 0 && (genStart <= 0 || row.endTs >= genStart) {
 			res.ChargeUAs += row.uAs
 		}
 	}
@@ -280,7 +297,6 @@ func (s *Store) RepairDuplicateRecords(now int64) (dupResult, error) {
 			kvDupRepairTs:          now,
 			kvDupRemovedSessions:   prevSessions + res.Sessions,
 			kvDupRemovedDischarges: prevDischarges + res.Discharges,
-			kvDupRemovedUAs:        prevUAs + res.ChargeUAs,
 		} {
 			if _, err := tx.Exec(`INSERT OR REPLACE INTO kv(k, v) VALUES(?, ?)`, k, strconv.FormatInt(v, 10)); err != nil {
 				return res, err
@@ -288,15 +304,21 @@ func (s *Store) RepairDuplicateRecords(now int64) (dupResult, error) {
 		}
 		// 扣回被删重复会话多算的充入电量；浮充段（不落会话）若也被多进程累加，
 		// 这里扣不到，循环当量可能仍略偏高，但不会再是 daemon 倍数级。
+		deducted := int64(0)
 		if res.ChargeUAs > 0 && prevTotalUAs > 0 {
 			newTotal := prevTotalUAs - res.ChargeUAs
 			if newTotal < 0 {
 				newTotal = 0
 			}
+			deducted = prevTotalUAs - newTotal
 			if _, err := tx.Exec(`INSERT OR REPLACE INTO kv(k, v) VALUES(?, ?)`,
 				kvChargedTotal, strconv.FormatInt(newTotal, 10)); err != nil {
 				return res, err
 			}
+		}
+		if _, err := tx.Exec(`INSERT OR REPLACE INTO kv(k, v) VALUES(?, ?)`,
+			kvDupRemovedUAs, strconv.FormatInt(prevUAs+deducted, 10)); err != nil {
+			return res, err
 		}
 	}
 	if err := tx.Commit(); err != nil {
