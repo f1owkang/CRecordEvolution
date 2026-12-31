@@ -32,8 +32,12 @@ const RULES = [
   ['remote import', /\b(?:import|from)\s*\(?\s*['"]https?:\/\//g],
   ['remote url', /https?:\/\/[^\s"'`<>)\\]+/g],
   // 协议相对 URL（//host/path）：既不是 https?:// 也不一定带 src/href 属性，
-  // 放在引号/括号/等号之后、紧跟域名才算，避免把 JS 行注释（// ...）当命中。
-  ['protocol-relative url', /['"(=]\s*\/\/[A-Za-z0-9][A-Za-z0-9.-]*\.[A-Za-z]{2,}/g],
+  // 放在引号/反引号/括号/等号之后、紧跟主机名才算，避免把 JS 行注释（// ...）
+  // 当命中；主机名匹配域名、IPv4 与 localhost，漏掉主机名片段会漏报。
+  [
+    'protocol-relative url',
+    /['"`(=]\s*\/\/(?:localhost|(?:\d{1,3}\.){3}\d{1,3}|[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+)(?::\d+)?(?=[/?#:'"`)\s]|$)/g,
+  ],
   ['external html attr', /\b(?:src|href)\s*=\s*['"](?:https?:)?\/\//g],
 ];
 

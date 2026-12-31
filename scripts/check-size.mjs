@@ -10,7 +10,7 @@ import { ROOT } from './lib/root.mjs';
 
 const OUT = join(ROOT, 'webroot');
 const LIMIT = 192 * 1024;
-const EXPECTED = ['index.html'];
+const EXPECTED = ['index.html', 'boot.js'];
 
 function walk(dir) {
   const files = [];
@@ -41,6 +41,10 @@ const found = new Set(files.map((p) => relative(OUT, p).replaceAll('\\', '/')));
 const missing = EXPECTED.filter((name) => !found.has(name));
 if (missing.length) {
   console.error(`::error::WebUI 产物缺失 ${missing.join(', ')}`);
+  process.exitCode = 1;
+}
+if (![...found].some((name) => /^assets\/[^/]+\.js$/.test(name))) {
+  console.error('::error::WebUI 产物缺失 assets/*.js 入口脚本');
   process.exitCode = 1;
 }
 

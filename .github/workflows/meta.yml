@@ -15,6 +15,7 @@ on:
       - 'module.json'
       - 'update.json'
       - 'package.json'
+      - 'scripts/test-installer-*.sh'
       - '.release-baseline'
       - 'META-INF/**'
       - '.github/workflows/meta.yml'
@@ -28,6 +29,7 @@ on:
       - 'module.json'
       - 'update.json'
       - 'package.json'
+      - 'scripts/test-installer-*.sh'
       - '.release-baseline'
       - 'META-INF/**'
       - '.github/workflows/meta.yml'
@@ -54,6 +56,20 @@ jobs:
             fi
           done
 
+      # 安装器高风险路径（按键确认/超时、旧采集器身份核对、flock 生命周期、
+      # 备份失败恢复）的回归脚本，此前仅本地手动运行。
+      - name: Setup Go for installer tests
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Installer confirmation
+        run: sh scripts/test-installer-confirmation.sh
+
+      - name: Installer migration
+        run: sh scripts/test-installer-migration.sh
+
       # 设备端 mksh 对 CRLF 零容忍：CRLF 的 .sh 会报 ": not found"/"syntax error"，
       # CRLF 的 module.prop 会让 properties 解析出带 \r 的值。
       - name: LF line endings
@@ -74,7 +90,7 @@ jobs:
       - name: module.prop keys
         run: |
           err=0
-          for k in id name version versionCode; do
+          for k in id name version versionCode author description; do
             if ! grep -q "^$k=" module.prop; then
               echo "::error::module.prop 缺少 $k"
               err=1
