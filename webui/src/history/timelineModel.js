@@ -129,6 +129,14 @@ function toTimelineRow(event, t, lang) {
   return { title, primary, status, statusOk, invalid, sub, detail, soc, socText };
 }
 
+// 可点记录的无障碍名称：标题、时间、主读数、区间文字与状态，读屏不依赖视觉排列。
+function timelineRowLabel(row, clockText) {
+  const parts = [row.title, clockText, row.primary];
+  if (row.socText && row.socText !== row.primary) parts.push(row.socText);
+  if (row.status) parts.push(row.status);
+  return parts.filter(Boolean).join(' ');
+}
+
 // 事件按「显示日」分组；同一秒的多条事件用 kind:ts:序号 作为展开状态 key。
 function groupEventsByDay(events) {
   const groups = [];
@@ -147,4 +155,4 @@ function groupEventsByDay(events) {
   return groups;
 }
 
-export { groupEventsByDay, toTimelineRow };
+export { groupEventsByDay, timelineRowLabel, toTimelineRow };

@@ -436,7 +436,7 @@ try {
   );
   check(
     heroMeta.includes('Based on') &&
-      heroMeta.includes('42 samples') &&
+      heroMeta.includes('42 counted samples') &&
       heroMeta.includes('Updated 2 h ago') &&
       !heroMeta.includes('Fuel gauge') &&
       !heroMeta.includes('Quality good'),
@@ -976,7 +976,7 @@ try {
     evidenceValues.join('|') === '42|2 h ago' &&
       (await healthEvidence.locator('.health-evidence-source dd').innerText()) === 'Fuel gauge' &&
       (await healthEvidence.locator('.health-evidence-note').innerText()).includes('fuel gauge'),
-    '健康：估算依据区分最近来源、有效样本和上次估算',
+    '健康：估算依据区分最近来源、采信样本和上次估算',
     evidenceValues.join(' · ')
   );
   check(

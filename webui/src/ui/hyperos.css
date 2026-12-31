@@ -1370,6 +1370,7 @@ html[data-style='hyperos'] .trend-head {
 }
 
 html[data-style='hyperos'] .trend-title {
+  margin: 0;
   color: var(--fg);
   font-size: var(--text-body);
   line-height: 20px;
@@ -1707,7 +1708,7 @@ html[data-style='hyperos'] .sd-chart-hint {
 
 html[data-style='hyperos'] .sd-inspector {
   top: 0;
-  margin-inline: calc(-1 * var(--sheet-gutter-right)) calc(-1 * var(--sheet-gutter-left));
+  margin-inline: calc(-1 * var(--sheet-gutter-left)) calc(-1 * var(--sheet-gutter-right));
   padding: var(--space-sm) var(--sheet-gutter-right) var(--space-sm) var(--sheet-gutter-left);
   background: var(--bg);
   border-bottom: 1px solid var(--border-soft);

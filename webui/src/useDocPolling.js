@@ -12,6 +12,7 @@ import {
   runJsonDoc,
 } from './core.js';
 import { createPollScheduler } from './pollScheduler.js';
+import { refreshReceipt } from './refreshModel.js';
 
 const HAS_HOST_EXEC = hasExec();
 
@@ -142,19 +143,15 @@ function useDocPolling() {
       const failed = !isFinite(errno) || errno !== 0;
       const unconfirmed = !!(result && result.unconfirmed);
       setTimeout(function () {
-        fetchDoc(true).then(function () {
+        fetchDoc(true).then(function (fetched) {
           if (resetRef.current) resetRef.current();
-          setHistReload(function (n) {
-            return n + 1;
-          });
+          if (fetched) {
+            setHistReload(function (n) {
+              return n + 1;
+            });
+          }
           setBusy(false);
-          setRefresh(
-            unconfirmed
-              ? { key: 'refresh_unconfirmed', error: false }
-              : failed
-                ? { key: 'refresh_fail', error: true }
-                : { key: 'refresh_done', error: false }
-          );
+          setRefresh(refreshReceipt({ fetched, failed, unconfirmed }));
         });
       }, 800);
     });

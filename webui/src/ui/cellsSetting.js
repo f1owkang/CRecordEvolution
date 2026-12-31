@@ -5,10 +5,15 @@ const BIN = '/data/adb/modules/CRecordEvolution/bin/batteryd';
 // 子命令与清除目标一一对应：物理电芯用 set/clear physical，电压口径用 voltage/clear voltage。
 const SUBCOMMAND = { physical: 'set', voltage: 'voltage' };
 const VALUES = ['auto', '1', '2'];
+// 自动识别只接受 daemon 实际下发的来源；manual 与 unknown 都不算回读成功。
+const AUTO_SOURCES = {
+  physical: ['serial_voltage', 'design_mismatch', 'model'],
+  voltage: ['vmax', 'vmin', 'vnow', 'single_voltage'],
+};
 
 // 命令拼装：只接受固定枚举，任何其它入参返回 null，不拼进 root shell。
 function buildCellsCmd(kind, value) {
-  const sub = SUBCOMMAND[kind];
+  const sub = Object.prototype.hasOwnProperty.call(SUBCOMMAND, kind) ? SUBCOMMAND[kind] : null;
   if (!sub || !VALUES.includes(value)) return null;
   if (value === 'auto') return BIN + ' cells clear ' + kind;
   return BIN + ' cells ' + sub + ' ' + value;
@@ -30,7 +35,10 @@ function cellsSelection(kind, dev) {
 function cellsReadbackOK(kind, value, dev) {
   if (!dev || typeof dev !== 'object') return false;
   const src = field(kind, dev, '_src');
-  if (value === 'auto') return src !== 'manual';
+  if (value === 'auto') {
+    const sources = AUTO_SOURCES[kind];
+    return Array.isArray(sources) && sources.includes(src);
+  }
   return src === 'manual' && Number(field(kind, dev, '')) === Number(value);
 }
 

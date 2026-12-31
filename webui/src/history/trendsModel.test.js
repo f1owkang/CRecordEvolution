@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { fmtShortDate } from '../core.js';
 import { translate } from '../i18n.js';
-import { buildTrendModel } from './trendsModel.js';
+import { buildTrendModel, setTileSelected } from './trendsModel.js';
 
 const t = (key, vars) => translate('zh', key, vars);
 
@@ -307,5 +307,81 @@ describe('buildTrendModel 长期容量档案', () => {
     const text = model.archiveFormat(model.archiveRows[0]);
     expect(text).toContain('4,600 mAh');
     expect(text).toContain('·');
+  });
+});
+
+describe('充电会话 delta_pct 缺值过滤', () => {
+  it('null/undefined/空串/非数字不进入会话柱，0 与数字字符串仍保留', () => {
+    const sessions = [
+      { end_ts: 1000, delta_pct: null, valid: true, est_mah: 4500 },
+      { end_ts: 2000, valid: true, est_mah: 4500 },
+      { end_ts: 3000, delta_pct: '', valid: true, est_mah: 4500 },
+      { end_ts: 4000, delta_pct: 'abc', valid: true, est_mah: 4500 },
+      { end_ts: 5000, delta_pct: 0, valid: true, est_mah: 4500 },
+      { end_ts: 6000, delta_pct: '20', valid: true, est_mah: 4500 },
+      { end_ts: 7000, delta_pct: 30, valid: false, est_mah: 4500 },
+    ];
+    const model = buildTrendModel({ sessions }, t, 'zh', {});
+    expect(model.sesRows.map((row) => row.end_ts)).toEqual([5000, 6000]);
+    expect(model.sesVal).toBe('电量 +20%');
+    expect(model.sesCap).toContain('2 次充电');
+    expect(model.sesBig).toContain('<svg');
+  });
+});
+
+describe('CCCT 文案走 i18n', () => {
+  const trends = { ccct: [{ ts: 1000, secs: 780 }] };
+
+  it('最新值与逐点读数都通过 health_ccct_value 本地化', () => {
+    const zhTile = buildTrendModel(trends, t, 'zh', {}).tiles.find((tile) => tile.key === 'ccct');
+    expect(zhTile.value).toBe('13.0 分钟');
+    expect(zhTile.format(zhTile.rows[0])).toContain('13.0 分钟');
+    const en = (key, vars) => translate('en', key, vars);
+    const enTile = buildTrendModel(trends, en, 'en', {}).tiles.find((tile) => tile.key === 'ccct');
+    expect(enTile.value).toBe('13.0 min');
+    expect(enTile.format(enTile.rows[0])).toContain('13.0 min');
+  });
+
+  it('使用调用方传入的 t，不按 lang 硬编码单位', () => {
+    const marked = (key, vars) => key + '=' + (vars?.n ?? '');
+    const tile = buildTrendModel(trends, marked, 'en', {}).tiles.find(
+      (item) => item.key === 'ccct'
+    );
+    expect(tile.value).toBe('health_ccct_value=13.0');
+    expect(tile.format(tile.rows[0])).toContain('health_ccct_value=13.0');
+  });
+});
+
+describe('setTileSelected 小图选中按 key 保存', () => {
+  const base = { cap: null, archive: null, ses: null, tiles: {} };
+
+  it('切换图不丢前一张选中，点空白只清当前图', () => {
+    const discharge = setTileSelected(base, 'discharge', 0);
+    const both = setTileSelected(discharge, 'rest', 1);
+    expect(both.tiles).toEqual({ discharge: 0, rest: 1 });
+    expect(discharge.tiles).toEqual({ discharge: 0 });
+    expect(setTileSelected(both, 'rest', null).tiles).toEqual({ discharge: 0 });
+    expect(setTileSelected(both, 'discharge', null).tiles).toEqual({ rest: 1 });
+    expect(setTileSelected(both, 'rest', 1)).toBe(both);
+  });
+
+  it('模型按 sel.tiles 同时高亮多张小图的选中点', () => {
+    const trends = {
+      discharge: [
+        { ts: 1000, uah_mah: 100 },
+        { ts: 2000, uah_mah: 200 },
+      ],
+      rest_points: [
+        { ts: 1000, uv: 4000000 },
+        { ts: 2000, uv: 3900000 },
+      ],
+    };
+    const model = buildTrendModel(trends, t, 'zh', { tiles: { discharge: 0, rest: 1 } });
+    const discharge = model.tiles.find((tile) => tile.key === 'discharge');
+    const rest = model.tiles.find((tile) => tile.key === 'rest');
+    expect(discharge.big).toContain('pt-sel');
+    expect(rest.big).toContain('pt-sel');
+    const onlyDischarge = buildTrendModel(trends, t, 'zh', { tiles: { discharge: 0 } });
+    expect(onlyDischarge.tiles.find((tile) => tile.key === 'rest').big).not.toContain('pt-sel');
   });
 });

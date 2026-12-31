@@ -90,15 +90,15 @@ describe('buildOverviewModel 健康度主卡', () => {
       'zh',
       zh
     );
-    expect(m.estMetaText).toBe('依据 有效样本 12 · 更新于 2 小时前');
+    expect(m.estMetaText).toBe('依据 采信样本 12 · 更新于 2 小时前');
     const minimal = buildOverviewModel(doc({}), 'zh', zh);
-    expect(minimal.estMetaText).toBe('依据 有效样本 12');
+    expect(minimal.estMetaText).toBe('依据 采信样本 12');
     const english = buildOverviewModel(
       doc({ est_source: 'integral', est_age_sec: 900, quality: { ok: false, grade: 'poor' } }),
       'en',
       en
     );
-    expect(english.estMetaText).toBe('Based on 12 samples · Updated 15 min ago');
+    expect(english.estMetaText).toBe('Based on 12 counted samples · Updated 15 min ago');
   });
 
   it('缺设计容量和内核健康度时展示原因，不把旧估算来源套给缺失值', () => {
@@ -259,6 +259,19 @@ describe('buildOverviewModel 健康主卡容量估算走势', () => {
     );
     expect(m.estTrend).not.toBeNull();
     expect(m.estTrend.label).toContain('最新 4,650 mAh');
+  });
+
+  it('乱序输入下最新读数取时间末点，与走势末点一致', () => {
+    const shuffled = [
+      { ts: 1700000000, mah: 4600 },
+      { ts: 1700172800, mah: 4700 },
+      { ts: 1700086400, mah: 4650 },
+    ];
+    const m = buildOverviewModel(doc({ recent: shuffled }), 'zh', zh);
+    expect(m.estCap).toContain('最新 4,700 mAh');
+    expect(m.estTrend.label).toContain('最新 4,700 mAh');
+    // 首元素不是时间末点：旧实现直接取 recent[0] 会显示 4,600，与趋势末点矛盾。
+    expect(m.estCap).not.toContain('最新 4,600 mAh');
   });
 
   it('200 点走势使用 compact SVG，不生成逐点命中圈', () => {

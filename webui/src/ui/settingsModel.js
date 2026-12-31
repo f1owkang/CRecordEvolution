@@ -343,30 +343,38 @@ function useDiagCopy() {
   return { diag, copyDiag };
 }
 
+// 电源轨测量结果：传输/解析/超时错误与「设备没有可用轨」分开保存，
+// 前者给统一错误回执，后者才显示设备不支持的空态。
+function powerOutcome(parsed) {
+  if (!parsed || parsed.error) return { busy: false, rails: null, error: true };
+  return {
+    busy: false,
+    rails: (parsed.doc?.rails ?? []).filter(
+      (row) =>
+        typeof row?.rail === 'string' &&
+        Number.isSafeInteger(row.energy_uj) &&
+        row.energy_uj >= 0 &&
+        Number.isSafeInteger(row.duration_ms) &&
+        row.duration_ms > 0
+    ),
+    error: false,
+  };
+}
+
 function usePowerObservation() {
   const pending = useRef(false);
-  const [state, setState] = useState({ busy: false, rails: null });
+  const [state, setState] = useState({ busy: false, rails: null, error: false });
   function sample() {
     if (pending.current) return;
     pending.current = true;
-    setState({ busy: true, rails: null });
+    setState({ busy: true, rails: null, error: false });
     runJsonDoc(
       '/data/adb/modules/CRecordEvolution/bin/batteryd power',
       { rails: 'array' },
       { singleDispatch: true }
-    ).then(({ doc }) => {
+    ).then((parsed) => {
       pending.current = false;
-      setState({
-        busy: false,
-        rails: (doc?.rails ?? []).filter(
-          (row) =>
-            typeof row?.rail === 'string' &&
-            Number.isSafeInteger(row.energy_uj) &&
-            row.energy_uj >= 0 &&
-            Number.isSafeInteger(row.duration_ms) &&
-            row.duration_ms > 0
-        ),
-      });
+      setState(powerOutcome(parsed));
     });
   }
   return { ...state, sample };
@@ -438,13 +446,17 @@ function powerItem(t, power) {
         onClick: power.sample,
       },
     ],
-    status: power.rails?.length === 0 ? message(t('power_unavailable')) : null,
+    status: power.error
+      ? message(t('power_error'), true)
+      : power.rails?.length === 0
+        ? message(t('power_unavailable'))
+        : null,
     columns: [t('power_rail'), t('power_energy'), t('power_duration')],
     rails: power.rails?.map((row) => ({
       label: row.subsystem || row.rail,
       rail: row.subsystem && row.subsystem !== row.rail ? row.rail : null,
-      energy: fmtFix(row.energy_uj / 1000, 3),
-      duration: fmtFix(row.duration_ms / 1000, 2),
+      energy: t('power_rail_value', { n: fmtFix(row.energy_uj / 1000, 3) }),
+      duration: t('power_rail_value', { n: fmtFix(row.duration_ms / 1000, 2) }),
     })),
   };
 }
@@ -680,4 +692,13 @@ function useSettings(props, t, lang) {
   return { sections };
 }
 
-export { useSettings, appearanceItems, cellsItems, diagOutcome, deviceItems, exportOutcome };
+export {
+  useSettings,
+  appearanceItems,
+  cellsItems,
+  diagOutcome,
+  deviceItems,
+  exportOutcome,
+  powerItem,
+  powerOutcome,
+};

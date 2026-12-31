@@ -4,7 +4,7 @@ import { fmtInt } from '../core.js';
 import { ChartSurface } from '../ui/ChartSurface.jsx';
 import { useStyle, useTr } from '../ui/index.js';
 import { Button, Card, FilterChip } from '../ui/material.jsx';
-import { buildTrendModel } from './trendsModel.js';
+import { buildTrendModel, setTileSelected } from './trendsModel.js';
 import './trendReadout.css';
 
 // 读数行：未选中显示点按提示，选中后显示该点的「时间 · 数值」。
@@ -70,7 +70,7 @@ function TrendTile(props) {
   return (
     <Card class="trend-tile">
       <div class="trend-head">
-        <span class="trend-title">{props.title}</span>
+        <h2 class="trend-title">{props.title}</h2>
         <span class="trend-value">{props.value}</span>
       </div>
       {interactive ? (
@@ -79,7 +79,7 @@ function TrendTile(props) {
             className="trend-big"
             html={props.big}
             count={props.bigCount}
-            scrubbable={props.det != null || !!props.onSelect}
+            scrubbable={props.det != null}
             onSelect={props.onSelect}
             onScrub={props.onSelect}
             selected={props.selected}
@@ -100,7 +100,7 @@ function TrendHero(props) {
   return (
     <Card class="trend-hero">
       <div class="trend-head">
-        <span class="trend-title">{props.title}</span>
+        <h2 class="trend-title">{props.title}</h2>
         <span class="trend-value">{props.value}</span>
       </div>
       {props.svg ? (
@@ -172,7 +172,7 @@ function TrendEmpty({ message }) {
   );
 }
 
-const NO_SEL = { cap: null, archive: null, ses: null, tileKey: null, tileIndex: null };
+const NO_SEL = { cap: null, archive: null, ses: null, tiles: {} };
 
 // 趋势视图：派生数据全部在 buildTrendModel，这里只维护「哪张图的哪个点被选中」
 // 并把模型排成三张 hero + 四张可交互大图。
@@ -192,8 +192,7 @@ function TrendsView({ trends, onOpenDetail }) {
     },
     [trends]
   );
-  const selMap = { cap: sel.cap, archive: sel.archive, ses: sel.ses, tiles: {} };
-  if (sel.tileKey != null) selMap.tiles[sel.tileKey] = sel.tileIndex;
+  const selMap = { cap: sel.cap, archive: sel.archive, ses: sel.ses, tiles: sel.tiles };
   const model = buildTrendModel(trends, t, lang, selMap, {
     showRejected,
     renderedWidth: chartWidth,
@@ -252,11 +251,7 @@ function TrendsView({ trends, onOpenDetail }) {
     setSel((old) => ({ ...old, ses: old.ses === index ? null : index }));
   }
   function selectTile(key, index) {
-    setSel((old) =>
-      index == null
-        ? { ...old, tileKey: null, tileIndex: null }
-        : { ...old, tileKey: key, tileIndex: index }
-    );
+    setSel((old) => setTileSelected(old, key, index));
   }
 
   const capacityHero = {
@@ -310,7 +305,7 @@ function TrendsView({ trends, onOpenDetail }) {
     openEvidence: model.sesEvidence ? () => onOpenDetail(model.sesEvidence) : null,
   };
   const tiles = model.tiles.map(function (tile) {
-    const selected = sel.tileKey === tile.key ? sel.tileIndex : null;
+    const selected = sel.tiles?.[tile.key] ?? null;
     return {
       ...tile,
       hint,

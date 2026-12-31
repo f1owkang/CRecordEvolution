@@ -5,7 +5,7 @@ import { Card, RowButton } from '../ui/material.jsx';
 import { Icon } from '../ui/components.jsx';
 import { sessionScreenDomain } from './sessionDetailModel.js';
 import { sessionPreviewCharts } from './sessionPreviewModel.js';
-import { toTimelineRow } from './timelineModel.js';
+import { timelineRowLabel, toTimelineRow } from './timelineModel.js';
 
 // SOC 区间条：淡色「当前电量」0~to% + 本次变化段。充电用实心绿（新增电量），
 // 放电用空心橙（已消耗，不再存在于当前电量里），所以两条不只靠颜色区分，也能
@@ -113,11 +113,7 @@ function TimelineEvent({ event, kind, open, preview, onToggle, onOpenDetail }) {
         <RowButton
           class="tl-toggle"
           aria-expanded={open}
-          aria-label={
-            row.socText && row.socText !== row.primary
-              ? row.title + ' ' + row.primary + ' ' + row.socText
-              : row.title + ' ' + row.primary
-          }
+          aria-label={timelineRowLabel(row, fmtClock(event.ts))}
           onClick={onToggle}
         >
           <span class="tl-top">

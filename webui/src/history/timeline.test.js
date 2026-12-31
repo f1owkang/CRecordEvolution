@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { translate } from '../i18n.js';
-import { toTimelineRow } from './timelineModel.js';
+import { timelineRowLabel, toTimelineRow } from './timelineModel.js';
 
 const t = (key, vars) => translate('zh', key, vars);
 
@@ -155,5 +155,38 @@ describe('toTimelineRow 放电时长缺失/非法', () => {
     const row = dischargeRow(20);
     expect(row.sub).toEqual(['80→58%']);
     expect(hasDuration(row)).toBe(false);
+  });
+});
+
+describe('timelineRowLabel 记录行无障碍名称', () => {
+  it('包含标题、时间、主读数、区间文字与状态', () => {
+    expect(
+      timelineRowLabel(
+        {
+          title: '放电记录',
+          primary: '2,100 mAh',
+          socText: '电量 80% → 58%',
+          status: '已记录',
+        },
+        '10:00'
+      )
+    ).toBe('放电记录 10:00 2,100 mAh 电量 80% → 58% 已记录');
+  });
+
+  it('区间文字与主读数相同或缺失时不重复', () => {
+    expect(
+      timelineRowLabel(
+        {
+          title: '充电会话',
+          primary: '电量 20% → 80%',
+          socText: '电量 20% → 80%',
+          status: '采信',
+        },
+        '14:05'
+      )
+    ).toBe('充电会话 14:05 电量 20% → 80% 采信');
+    expect(
+      timelineRowLabel({ title: '充电会话', primary: '电量 +25%', status: '采信' }, '09:00')
+    ).toBe('充电会话 09:00 电量 +25% 采信');
   });
 });

@@ -470,15 +470,19 @@ html[data-scrolled='1'] .topbar-bg {
   mask-image: url('./assets/icons/settings.svg');
 }
 .icon-expand-more {
+  -webkit-mask-image: url('./assets/icons/expand-more.svg');
   mask-image: url('./assets/icons/expand-more.svg');
 }
 .icon-expand-less {
+  -webkit-mask-image: url('./assets/icons/expand-less.svg');
   mask-image: url('./assets/icons/expand-less.svg');
 }
 .icon-close {
+  -webkit-mask-image: url('./assets/icons/close.svg');
   mask-image: url('./assets/icons/close.svg');
 }
 .icon-chevron-right {
+  -webkit-mask-image: url('./assets/icons/chevron-right.svg');
   mask-image: url('./assets/icons/chevron-right.svg');
 }
 
@@ -1915,6 +1919,9 @@ md-slider.sd-scrubber {
 }
 .trend-title {
   /* title-small 14/20 Medium：卡片标题。 */
+  margin: 0;
+  padding: 0;
+  font: inherit;
   font-size: var(--text-body);
   line-height: 20px;
   font-weight: var(--weight-medium);

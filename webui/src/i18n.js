@@ -29,7 +29,7 @@ const LANGS = {
     hist_load_more: '加载更早记录',
     hist_all_loaded: '已显示全部记录',
     hist_empty_records: '还没有充电或放电记录',
-    hist_empty_sessions_chart: '该范围内没有有效充电会话',
+    hist_empty_sessions_chart: '该范围内没有采信充电会话',
     hist_empty_discharge_chart: '该范围内没有放电记录',
     hist_empty_filter: '该筛选下暂无记录',
     hist_empty_trends: '趋势数据还不够，继续使用后会出现',
@@ -96,7 +96,7 @@ const LANGS = {
     sd_samples: '采样点 {n}',
     sd_samples_one: '采样点 {n}',
     sd_empty: '该会话没有可用采样',
-    sd_error: '详情加载失败',
+    sd_error: '详情加载失败，请关闭后重新打开重试；仍失败请在设置页刷新数据',
     // 历史页：记录详情与趋势卡片副标题
     hist_est_delta: '较上次 {n} mAh',
     // 历史趋势：容量证据散点（有效 / 未采信 / 采信基线）
@@ -257,6 +257,8 @@ const LANGS = {
     power_sample: '测量能耗',
     power_busy: '测量中…',
     power_unavailable: '未读到电源轨数据（需要 Android 15+ 且支持 ODPM 的 Pixel）',
+    power_error: '未能读取电源轨数据，请重试；仍失败可复制诊断反馈',
+    power_rail_value: '{n}',
     power_rail: '电源轨',
     power_energy: '能耗 (mJ)',
     power_duration: '时长 (s)',
@@ -268,6 +270,7 @@ const LANGS = {
     refresh_done: '已刷新',
     refresh_fail: '刷新失败，请稍后重试；仍失败可复制诊断反馈',
     refresh_unconfirmed: '刷新结果未确认，数据会自动更新',
+    refresh_data_fail: '未能读取最新数据，请重试；仍失败可复制诊断反馈',
     // 设置页：关于
     settings_about: '关于',
     settings_about_desc: '通过 root 读取电量计，结合充电会话估算电池健康度与容量。',
@@ -336,8 +339,8 @@ const LANGS = {
     rmoh_collecting: '采集中',
     // 概览页：估算解释行（样本/来源/更新时间/质量）
     overview_meta_evidence: '依据 {list}',
-    overview_meta_samples: '有效样本 {n}',
-    overview_meta_samples_one: '有效样本 {n}',
+    overview_meta_samples: '采信样本 {n}',
+    overview_meta_samples_one: '采信样本 {n}',
     overview_meta_updated: '更新于 {age}',
     overview_age_min: '{n} 分钟前',
     overview_age_hour: '{n} 小时前',
@@ -357,7 +360,7 @@ const LANGS = {
     health_kernel_reading: '内核报告',
     health_capacity_estimate: '实测容量',
     health_capacity_design: '设计容量',
-    health_meta_samples: '有效样本',
+    health_meta_samples: '采信样本',
     health_evidence_title: '估算依据',
     health_evidence_source: '最近采信会话的电量来源',
     health_evidence_update_source: '最近估算更新来源',
@@ -381,7 +384,7 @@ const LANGS = {
     health_archive_caption_one: '每日汇总 · {n} 个点',
     health_loading: '加载中…',
     health_archive_empty: '还没有长期容量档案',
-    health_archive_error: '长期档案加载失败',
+    health_archive_error: '长期档案加载失败，请重试；仍失败请在设置页刷新数据',
     health_archive_stale: '档案刷新失败，下方可能是旧数据',
     health_retry: '重试',
     health_advanced_title: '高级观测',
@@ -479,7 +482,7 @@ const LANGS = {
     hist_load_more: 'Load earlier records',
     hist_all_loaded: 'All records loaded',
     hist_empty_records: 'No charge or discharge records yet',
-    hist_empty_sessions_chart: 'No valid charge sessions in this range',
+    hist_empty_sessions_chart: 'No counted charge sessions in this range',
     hist_empty_discharge_chart: 'No discharge records in this range',
     hist_empty_filter: 'No records for this filter',
     hist_empty_trends: 'Not enough trend data yet; keep using the module',
@@ -546,7 +549,8 @@ const LANGS = {
     sd_samples: '{n} samples',
     sd_samples_one: '1 sample',
     sd_empty: 'No samples for this record',
-    sd_error: 'Could not load this record. Close it and reopen to retry.',
+    sd_error:
+      'Could not load this record. Close it and reopen to retry; if it still fails, refresh in Settings.',
     // 历史页：记录详情与趋势卡片副标题
     hist_est_delta: '{n} mAh vs previous',
     // History trends: capacity evidence scatter (accepted / rejected / baseline)
@@ -715,6 +719,9 @@ const LANGS = {
     power_sample: 'Measure energy',
     power_busy: 'Measuring…',
     power_unavailable: 'No power rail data — this needs a Pixel on Android 15+ with ODPM support',
+    power_error:
+      'Could not read power rail data — try again, or copy diagnostics if it keeps failing',
+    power_rail_value: '{n}',
     power_rail: 'Power rail',
     power_energy: 'Energy (mJ)',
     power_duration: 'Time (s)',
@@ -726,6 +733,8 @@ const LANGS = {
     refresh_done: 'Refreshed',
     refresh_fail: 'Refresh failed — try again, or copy diagnostics if it keeps failing',
     refresh_unconfirmed: 'Refresh unconfirmed — data keeps updating automatically',
+    refresh_data_fail:
+      'Could not load the latest data — try again, or copy diagnostics if it keeps failing',
     // 设置页：关于
     settings_about: 'About',
     settings_about_desc:
@@ -796,8 +805,8 @@ const LANGS = {
     rmoh_collecting: 'Collecting',
     // Overview: estimate explanation (samples/source/updated/quality)
     overview_meta_evidence: 'Based on {list}',
-    overview_meta_samples: '{n} samples',
-    overview_meta_samples_one: '1 sample',
+    overview_meta_samples: '{n} counted samples',
+    overview_meta_samples_one: '{n} counted sample',
     overview_meta_updated: 'Updated {age}',
     overview_age_min: '{n} min ago',
     overview_age_hour: '{n} h ago',
@@ -817,7 +826,7 @@ const LANGS = {
     health_kernel_reading: 'Kernel reading',
     health_capacity_estimate: 'Estimated capacity',
     health_capacity_design: 'Design capacity',
-    health_meta_samples: 'Accepted samples',
+    health_meta_samples: 'Counted samples',
     health_evidence_title: 'Estimate evidence',
     health_evidence_source: 'Latest counted session',
     health_evidence_update_source: 'Latest estimate update',
@@ -842,7 +851,8 @@ const LANGS = {
     health_archive_caption_one: 'Daily summary · {n} point',
     health_loading: 'Loading…',
     health_archive_empty: 'No long-term archive yet',
-    health_archive_error: 'Failed to load the long-term archive',
+    health_archive_error:
+      'Failed to load the long-term archive — tap Retry; if it persists, refresh in Settings.',
     health_archive_stale: 'Refresh failed — the chart below may show older data',
     health_retry: 'Retry',
     health_advanced_title: 'Advanced observations',
@@ -932,8 +942,8 @@ function translate(lang, key, vars) {
 }
 
 function plural(lang, n, oneKey, manyKey, vars, zeroKey) {
-  vars = vars || {};
-  vars.n = n;
+  vars = { ...(vars || {}) };
+  if (vars.n == null) vars.n = n;
   if (Number(n) === 0 && zeroKey) return translate(lang, zeroKey, vars);
   return translate(lang, Number(n) === 1 ? oneKey : manyKey, vars);
 }

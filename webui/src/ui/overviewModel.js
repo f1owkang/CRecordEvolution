@@ -302,7 +302,7 @@ function buildOverviewModel(doc, lang, t) {
             }),
         }
       : null;
-  const latest = recent.length ? recent[0] : null;
+  const latest = recentAsc.length ? recentAsc[recentAsc.length - 1] : null;
   // 选中点高亮要重画 SVG：estSvg 返回一个按选中下标生成图的函数，
   // 组件只负责把当前下标传进来（图表数据仍全部来自这里）。
   const estSvg = function (sel) {

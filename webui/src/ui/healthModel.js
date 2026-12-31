@@ -11,7 +11,7 @@ function isPositive(value) {
 }
 
 function capacityText(value) {
-  return isPositive(value) ? fmtGroup(value) + ' mAh' : '—';
+  return isPositive(value) ? fmtMah(value) : '—';
 }
 
 // 保留原始 mAh，柱长以同组最大容量为基准，仅辅助比较。

@@ -52,7 +52,10 @@ function App({ initialStyle, fallback }) {
 
   async function changeStyle(next) {
     requested.current = next;
-    if (next === style) return;
+    if (next === style) {
+      setStyleError(false);
+      return;
+    }
     try {
       await loadStyle(next);
     } catch {

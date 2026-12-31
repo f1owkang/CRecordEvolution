@@ -16,4 +16,20 @@ function adoptModuleLang(touched, detected) {
   return detected === 'zh' || detected === 'en';
 }
 
-export { parseModuleLang, adoptModuleLang };
+// 语言写入请求代际：只有最后一次切换的回调能决定 langError；同值重选也会
+// 作废更早的在途回调并清除旧错误。
+function createLangSyncGate() {
+  let current = 0;
+  return {
+    begin: function () {
+      current += 1;
+      return current;
+    },
+    settle: function (id, ok) {
+      if (id !== current) return null;
+      return !ok;
+    },
+  };
+}
+
+export { parseModuleLang, adoptModuleLang, createLangSyncGate };

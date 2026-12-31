@@ -126,7 +126,7 @@ function SessionCharts({ samples, screenSummary, screenDomain, lang, t }) {
       <div class="sd-inspector">
         <label class="sd-timeline" onKeyDown={onSliderKeyDown}>
           <span>{t('sd_time')}</span>
-          <strong>{time}</strong>
+          <strong aria-live="polite">{time}</strong>
           {sliderActive &&
             (style === 'hyperos' ? (
               <input
@@ -164,7 +164,7 @@ function SessionCharts({ samples, screenSummary, screenDomain, lang, t }) {
           selectedTs={selected.ts}
         />
         <div class="sd-inspector-meta">
-          <span class="sd-screen">
+          <span class="sd-screen" aria-live="polite">
             {t('sd_screen')} · {screenText}
           </span>
           <span class="sd-sample-position" aria-hidden="true">
@@ -192,7 +192,9 @@ function SessionCharts({ samples, screenSummary, screenDomain, lang, t }) {
               <div class="sd-track" key={config.field} data-series={config.field}>
                 <div class="sd-track-head">
                   <h3>{t(config.label)}</h3>
-                  <span class="sd-last">{seriesValue(point, config, t, digits)}</span>
+                  <span class="sd-last" aria-live="polite">
+                    {seriesValue(point, config, t, digits)}
+                  </span>
                 </div>
                 <div class="sd-track-body">
                   <div class="sd-track-scale" aria-hidden="true">

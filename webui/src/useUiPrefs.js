@@ -23,7 +23,7 @@ import {
   syncModuleLang,
 } from './core.js';
 import { writePref } from './prefs.js';
-import { adoptModuleLang, parseModuleLang } from './langPref.js';
+import { adoptModuleLang, createLangSyncGate, parseModuleLang } from './langPref.js';
 import { STYLE_KEY, STYLES, applyStyleDocument } from './stylePref.js';
 
 const HAS_HOST_EXEC = hasExec();
@@ -45,6 +45,8 @@ function useUiPrefs(initialStyle) {
   const [style, setStyleState] = useState(initialStyle);
   // 用户是否手动切过语言：挂载时 cat data/lang 的迟到响应不能覆盖用户刚选的档位。
   const langTouched = useRef(false);
+  const langGate = useRef(null);
+  if (!langGate.current) langGate.current = createLangSyncGate();
   // null = 尚未探测完；true/false = 宿主是否注入 Material You 调色板。
   const [dynamicColor, setDynamicColor] = useState(null);
 
@@ -145,13 +147,18 @@ function useUiPrefs(initialStyle) {
     if (next !== 'zh' && next !== 'en') return;
     // 用户点过语言档就算“已表达偏好”：之后 data/lang 的迟到响应一律作废。
     langTouched.current = true;
-    if (next === lang) return;
+    const request = langGate.current.begin();
+    if (next === lang) {
+      setLangError(false);
+      return;
+    }
     setLang(next);
     savePref(LANG_KEY, next);
     setLangError(false);
     // 写入 data/lang（决定模块描述与 once 输出）可能失败：给设置页一个回执。
     syncModuleLang(next, function (ok) {
-      if (!ok) setLangError(true);
+      const error = langGate.current.settle(request, ok);
+      if (error != null) setLangError(error);
     });
   }
 

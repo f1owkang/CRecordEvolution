@@ -81,12 +81,8 @@ function restReadout(lang, row) {
   return timeValue(lang, row.ts, (Number(row.uv) / 1e6).toFixed(3) + ' V');
 }
 
-function ccctReadout(lang, row) {
-  return timeValue(
-    lang,
-    row.ts,
-    fmtFix(Number(row.secs) / 60, 1) + (lang === 'en' ? ' min' : ' 分钟')
-  );
+function ccctReadout(lang, t, row) {
+  return timeValue(lang, row.ts, t('health_ccct_value', { n: fmtFix(Number(row.secs) / 60, 1) }));
 }
 
 function icaReadout(lang, row) {
@@ -273,8 +269,14 @@ function buildTrendModel(trends, t, lang, sel, opts) {
     : '';
 
   // 充电会话：只取结算有效、且有涨幅的会话，值优先展示最近一次的涨幅。
+  // delta_pct 为 null/undefined/'' 时 Number() 会得到 0，不能当成 0 涨幅参与排序。
   const sessions = allSessions.filter(
-    (session) => session && session.valid && isFinite(Number(session.delta_pct))
+    (session) =>
+      session &&
+      session.valid &&
+      session.delta_pct != null &&
+      session.delta_pct !== '' &&
+      isFinite(Number(session.delta_pct))
   );
   // svgBars 按传入顺序画柱，data-i 即数组下标：这里显式按结束时间升序，
   // 与图表从左到右的时间轴一致。
@@ -373,7 +375,7 @@ function buildTrendModel(trends, t, lang, sel, opts) {
   );
   const latestCcct = ccctAsc.length ? ccctAsc[ccctAsc.length - 1] : null;
   const ccctVal = latestCcct
-    ? fmtFix(Number(latestCcct.secs) / 60, 1) + (lang === 'en' ? ' min' : ' 分钟')
+    ? t('health_ccct_value', { n: fmtFix(Number(latestCcct.secs) / 60, 1) })
     : '—';
 
   // ICA：峰值相对高度，参考线固定在 1。
@@ -449,7 +451,7 @@ function buildTrendModel(trends, t, lang, sel, opts) {
       ...ccctPair,
       rows: ccctAsc,
       format: function (row) {
-        return ccctReadout(lang, row);
+        return ccctReadout(lang, t, row);
       },
       cap: pointsCaption(lang, ccctPoints),
       empty: t('hist_empty_trends'),
@@ -506,4 +508,18 @@ function buildTrendModel(trends, t, lang, sel, opts) {
   };
 }
 
-export { buildTrendModel };
+// 小多图选中状态按 tile key 保存：切换图时保留前一张的选中，清空一张不影响其它图。
+function setTileSelected(sel, key, index) {
+  const base = sel && typeof sel === 'object' ? sel : {};
+  const tiles = base.tiles && typeof base.tiles === 'object' ? base.tiles : {};
+  if (index == null) {
+    if (!(key in tiles)) return base;
+    const nextTiles = { ...tiles };
+    delete nextTiles[key];
+    return { ...base, tiles: nextTiles };
+  }
+  if (tiles[key] === index) return base;
+  return { ...base, tiles: { ...tiles, [key]: index } };
+}
+
+export { buildTrendModel, setTileSelected };

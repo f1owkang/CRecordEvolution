@@ -21,4 +21,17 @@ function selectedText(rows, format, index) {
   return format(rows[index]);
 }
 
-export { tapIndex, selectedText };
+// 图表键盘导航：Escape 始终由图表消费（避免宿主 dialog 因此关闭），
+// 其余键按选中下标逐点移动，未选中从末点开始，与点按/拖动的选中语义一致。
+function chartKeyCommand(key, selected, count) {
+  if (key === 'Escape') return { type: 'clear' };
+  if (!Number.isInteger(count) || count <= 0) return null;
+  const current = selected ?? count - 1;
+  if (key === 'ArrowLeft') return { type: 'move', index: Math.max(0, current - 1) };
+  if (key === 'ArrowRight') return { type: 'move', index: Math.min(count - 1, current + 1) };
+  if (key === 'Home') return { type: 'move', index: 0 };
+  if (key === 'End') return { type: 'move', index: count - 1 };
+  return null;
+}
+
+export { tapIndex, selectedText, chartKeyCommand };

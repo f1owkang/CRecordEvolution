@@ -22,6 +22,11 @@ describe('buildCellsCmd 命令拼装', () => {
       ['voltage', ''],
       ['cells', '1'],
       [undefined, '1'],
+      // 原型链键不是合法子命令，不能借 SUBCOMMAND[kind] 判真进入拼装分支。
+      ['__proto__', '1'],
+      ['constructor', '1'],
+      ['toString', 'auto'],
+      ['hasOwnProperty', '1'],
     ]) {
       expect(buildCellsCmd(kind, value)).toBe(null);
     }
@@ -65,11 +70,27 @@ describe('cellsReadbackOK 回读校验', () => {
     );
   });
 
-  it('恢复自动识别要求依据不再是 manual', () => {
+  it('恢复自动识别要求依据是该项的合法自动来源', () => {
     expect(cellsReadbackOK('physical', 'auto', { cells_physical_src: 'model' })).toBe(true);
+    expect(cellsReadbackOK('physical', 'auto', { cells_physical_src: 'serial_voltage' })).toBe(
+      true
+    );
+    expect(cellsReadbackOK('physical', 'auto', { cells_physical_src: 'design_mismatch' })).toBe(
+      true
+    );
     expect(cellsReadbackOK('physical', 'auto', { cells_physical_src: 'manual' })).toBe(false);
     expect(cellsReadbackOK('voltage', 'auto', { cells_report_src: 'single_voltage' })).toBe(true);
+    expect(cellsReadbackOK('voltage', 'auto', { cells_report_src: 'vmax' })).toBe(true);
+    expect(cellsReadbackOK('voltage', 'auto', { cells_report_src: 'vmin' })).toBe(true);
+    expect(cellsReadbackOK('voltage', 'auto', { cells_report_src: 'vnow' })).toBe(true);
     expect(cellsReadbackOK('voltage', 'auto', undefined)).toBe(false);
+    // src 缺失、空串、unknown、未知值或串到另一项的来源都不算确认。
+    for (const src of [undefined, null, '', 'unknown', 'mystery', 'vmax']) {
+      expect(cellsReadbackOK('physical', 'auto', { cells_physical_src: src })).toBe(false);
+    }
+    for (const src of [undefined, null, '', 'unknown', 'mystery', 'model']) {
+      expect(cellsReadbackOK('voltage', 'auto', { cells_report_src: src })).toBe(false);
+    }
   });
 });
 

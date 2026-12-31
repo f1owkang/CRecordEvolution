@@ -1,5 +1,5 @@
 import { useRef } from 'preact/hooks';
-import { tapIndex } from '../chartTap.js';
+import { chartKeyCommand, tapIndex } from '../chartTap.js';
 import { clientXToViewBox, hitCenters, nearestIndex } from '../chartScrub.js';
 
 // 图表交互面：点按选点 + 选中后横向拖动切换点/柱（seekbar 式）。
@@ -32,12 +32,6 @@ function ChartSurface(props) {
   function onKeyDown(e) {
     if (!interactive) return;
     const count = props.count;
-    const current = props.selected ?? count - 1;
-    if (e.key === 'Escape' && props.selected != null) {
-      e.stopPropagation();
-      props.onSelect(null);
-      return;
-    }
     if (
       props.selected == null &&
       props.onStepMissing &&
@@ -47,16 +41,17 @@ function ChartSurface(props) {
       props.onStepMissing(e.key === 'ArrowLeft' ? -1 : 1);
       return;
     }
-    let target;
-    if (e.key === 'ArrowLeft') target = Math.max(0, current - 1);
-    else if (e.key === 'ArrowRight') target = Math.min(count - 1, current + 1);
-    else if (e.key === 'Home') target = 0;
-    else if (e.key === 'End') target = count - 1;
-    else return;
+    const command = chartKeyCommand(e.key, props.selected, count);
+    if (!command) return;
     e.preventDefault();
+    if (command.type === 'clear') {
+      e.stopPropagation();
+      if (props.selected != null) props.onSelect(null);
+      return;
+    }
     // 方向键与拖动一样只定位，点按同一根柱子才切换选中状态。
     const move = props.onScrub || props.onSelect;
-    move(target);
+    move(command.index);
   }
 
   function onPointerDown(e) {
