@@ -82,7 +82,7 @@ WebUI 四页（概览 / 健康 / 历史 / 设置）一览。截图中的电池�
 
 ```sh
 pnpm install --frozen-lockfile
-pnpm run verify   # 构建 + 离线扫描 + 64 KiB gzip 上限
+pnpm run verify   # 构建 + 离线扫描 + 192 KiB gzip 上限
 
 go test ./... -count=1
 CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -trimpath -ldflags "-s -w" -o bin/batteryd ./cmd/batteryd

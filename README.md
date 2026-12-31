@@ -82,7 +82,7 @@ Build the WebUI with the Node.js and pnpm versions specified by the project.
 
 ```sh
 pnpm install --frozen-lockfile
-pnpm run verify   # build + offline scan + 64 KiB gzip ceiling
+pnpm run verify   # build + offline scan + 192 KiB gzip ceiling
 
 go test ./... -count=1
 CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -trimpath -ldflags "-s -w" -o bin/batteryd ./cmd/batteryd
