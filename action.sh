@@ -1,7 +1,7 @@
 #!/system/bin/sh
 DIR=${0%/*}
 
-# Action 提示文案语言：优先模块语言偏好 data/lang（安装时选择 / WebUI 切换写入），
+# Action 提示文案语言：优先模块语言偏好 data/lang（WebUI 切换写入），
 # 没有偏好时回退系统语言探测（与 batteryd 同口径）；探测不到按英文处理
 # （与 i18n.go / 安装器 / boot.js 的兜底一致）。
 T=en
@@ -43,8 +43,8 @@ if "$DIR/bin/batteryd" once; then
 	fi
 else
 	if [ "$T" = en ]; then
-		echo "Refresh failed; check the events table in the module's data/battery.db"
+		echo "Refresh failed. Open the module WebUI, tap Refresh in Settings, and copy diagnostics if it still fails."
 	else
-		echo "刷新失败，请查看模块 data/battery.db 的 events 表"
+		echo "刷新失败。请在模块 WebUI 设置页点击「立即刷新」；仍失败时在该页复制诊断信息。"
 	fi
 fi

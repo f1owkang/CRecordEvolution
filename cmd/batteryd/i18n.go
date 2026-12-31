@@ -132,7 +132,7 @@ func resolveSystemUILang() string {
 	return langEn
 }
 
-// uiLangPrefFile 模块语言偏好文件（安装器与 WebUI 写入，内容 zh/en）。
+// uiLangPrefFile 模块语言偏好文件（WebUI 写入，内容 zh/en）。
 // 由 newApp 按模块目录设置；空表示不读（单测直接调用描述函数时）。
 var uiLangPrefFile string
 
@@ -168,7 +168,7 @@ var uiLangOverride string
 // uiLang 返回当前界面语言（zh/en）。优先级：
 //  1. uiLangOverride（测试/调试）
 //  2. CRECORD_LANG 环境变量（调试）
-//  3. data/lang 偏好文件（安装时选择 / WebUI 里切换）
+//  3. data/lang 偏好文件（WebUI 里切换写入）
 //  4. 系统语言探测（缓存）
 func uiLang() string {
 	if uiLangOverride != "" {

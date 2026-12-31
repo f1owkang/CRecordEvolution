@@ -162,7 +162,7 @@ read_key()
 say "$modname  v$modver($modcode) · arm64"
 say "$(L "用充电会话估算电池健康与容量" "Battery health & capacity from charge sessions")"
 rule
-say "$(L "设备：" "Device: ")${device:-unknown}${android:+ · $android}"
+say "$(L "设备：" "Device: ")$(L "${device:-未知}" "${device:-unknown}")${android:+ · $android}"
 
 # 安装确认按风险分级：普通升级、同版本重刷、首次安装直接进行（管理器自己
 # 已有一次安装确认）；只有「降级」或「stable ↔ ML 跨通道」才要求音量键确认，
