@@ -2097,6 +2097,15 @@ md-slider.sd-scrubber {
   font-size: var(--text-display);
   margin-block: var(--space-md);
 }
+@media (max-width: 360px) {
+  /* 英文采信样本说明在 320px 可能换行：主卡与占位都按两行预留。 */
+  .hero-meta {
+    min-height: 32px;
+  }
+  .hero-loading {
+    min-height: 211px;
+  }
+}
 .charge-loading {
   min-height: 189px;
 }
